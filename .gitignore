@@ -1,0 +1,27 @@
+# Site-specific data: never commit (endpoints, model ids, keys)
+site.json
+*.local.json
+.env
+
+# Generated or runtime output
+out/
+runs/
+queue/
+backups/
+feedback-*.txt
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
