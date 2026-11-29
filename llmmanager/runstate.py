@@ -5,21 +5,28 @@ Layout of ``<runs root>/<run id>/``::
     state.json                  current run state (replaced atomically)
     results.jsonl               one JSON line per settled task
     tasks/<task id>/attempt-<n>/  briefs, agent output, check logs
+
+Runs of the queue are direct children of the runs root. Runs started by a
+strategy command live one level down, in ``<runs root>/adhoc/<run id>/``.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from llmmanager.contracts import TaskResult
 from llmmanager.errors import LlmManagerError
 
 STATE_FILE = "state.json"
 RESULTS_FILE = "results.jsonl"
+ADHOC_DIR = "adhoc"
+
+_NUMBERED_ID = re.compile(r"^(\d{8}-\d{6})-(\d+)$")
 
 
 def new_run_id(now: Optional[datetime] = None) -> str:
@@ -63,6 +70,8 @@ class RunDir:
             state = json.loads(file.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return {}
+        except OSError as exc:
+            raise LlmManagerError("cannot read run state file %s: %s" % (file, exc.strerror or exc))
         except ValueError as exc:
             raise LlmManagerError("run state file %s is not valid JSON: %s" % (file, exc))
         if not isinstance(state, dict):
@@ -78,10 +87,13 @@ class RunDir:
 
     def read_results(self) -> List[dict]:
         """Every recorded task result, oldest first. A line cut off by an interruption is skipped."""
+        file = self.path / RESULTS_FILE
         try:
-            data = (self.path / RESULTS_FILE).read_bytes()
+            data = file.read_bytes()
         except FileNotFoundError:
             return []
+        except OSError as exc:
+            raise LlmManagerError("cannot read run results file %s: %s" % (file, exc.strerror or exc))
         rows: List[dict] = []
         # Records end with "\n" only: text inside a record may hold U+2028 and other
         # characters that str.splitlines() treats as line ends. Each line is decoded on
@@ -104,12 +116,41 @@ class RunDir:
         return path
 
 
+def new_run_dir(runs_root: Path, now: Optional[datetime] = None, adhoc: bool = False) -> RunDir:
+    """Create a fresh run folder; ``-2``, ``-3`` ... is added to the id when that folder exists."""
+    root = Path(runs_root) / ADHOC_DIR if adhoc else Path(runs_root)
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise LlmManagerError("cannot create runs folder %s: %s" % (root, exc.strerror or exc))
+    base = new_run_id(now)
+    number = 1
+    while True:
+        run = RunDir(root, base if number == 1 else "%s-%d" % (base, number))
+        try:
+            # Creating the folder is the claim: two runs started together never share one.
+            run.path.mkdir()
+        except FileExistsError:
+            number += 1
+        except OSError as exc:
+            raise LlmManagerError("cannot create run folder %s: %s" % (run.path, exc.strerror or exc))
+        else:
+            return run
+
+
+def _run_order(run_id: str) -> Tuple[str, int]:
+    """Sort key that puts ``<id>-10`` after ``<id>-2`` and before the next second."""
+    numbered = _NUMBERED_ID.match(run_id)
+    return (numbered.group(1), int(numbered.group(2))) if numbered else (run_id, 1)
+
+
 def list_runs(runs_root: Path) -> List[str]:
-    """Sorted run ids found under ``runs_root``; ``[]`` when the folder is missing."""
+    """Run ids under ``runs_root``, oldest first, without the adhoc folder; ``[]`` when the folder is missing."""
     root = Path(runs_root)
     if not root.is_dir():
         return []
-    return sorted(entry.name for entry in root.iterdir() if entry.is_dir())
+    run_ids = [entry.name for entry in root.iterdir() if entry.is_dir() and entry.name != ADHOC_DIR]
+    return sorted(run_ids, key=_run_order)
 
 
 def latest_run(runs_root: Path) -> Optional[RunDir]:

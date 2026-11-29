@@ -91,8 +91,8 @@ def _run_attempt(
         log_dir=attempt_dir,
         variant="think" if site.model(model).thinking == THINKING_TOGGLE else "",
     )
-    record.engine_ok = run.ok
-    engine_failure = "" if run.ok else _engine_failure(run, timeout_s)
+    record.engine_ok = run.ok and not run.error  # an error means the agent never started, whatever ``ok`` says
+    engine_failure = "" if record.engine_ok else _engine_failure(run, timeout_s)
 
     # The checks run even after a bad agent exit: the work itself may be complete.
     report = ctx.checker(task, workdir)
@@ -143,7 +143,7 @@ def _engine_failure(run: EngineResult, timeout_s: int) -> str:
         headline = "agent could not run: %s" % " ".join(run.error.split())
     else:
         headline = "agent exited with code %s" % run.returncode
-    output = "\n".join(part.strip() for part in (run.text or run.raw_stdout, run.raw_stderr) if part.strip())
+    output = "\n".join(part.strip() for part in (run.text.strip() or run.raw_stdout, run.raw_stderr) if part.strip())
     if not output:
         return headline
     return "%s\nEnd of the agent output:\n%s" % (headline, output[-OUTPUT_TAIL_CHARS:])

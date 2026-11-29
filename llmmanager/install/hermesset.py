@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Any, List, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 
 from llmmanager.contracts import HermesSetting, ProcResult, RunCommand
 
@@ -29,10 +29,15 @@ def format_value(value: Any) -> str:
     return str(value)
 
 
-def is_available(run: RunCommand, hermes_cmd: str = "hermes") -> bool:
-    """Return True when the ``hermes`` CLI is installed and responds to ``--version``."""
-    result = run([hermes_cmd, "--version"], timeout=15)
-    return bool(result.ok)
+def is_available(
+    run: RunCommand,
+    hermes_cmd: str = "hermes",
+    *,
+    env: Optional[Dict[str, str]] = None,
+) -> bool:
+    """Return True when the ``hermes`` CLI can be started (``ProcResult.error`` empty)."""
+    result = run([hermes_cmd, "--version"], timeout=15, env=env)
+    return not result.error and not result.timed_out
 
 
 def apply_settings(
@@ -40,12 +45,13 @@ def apply_settings(
     run: RunCommand,
     *,
     hermes_cmd: str = "hermes",
+    env: Optional[Dict[str, str]] = None,
 ) -> List[SetResult]:
     """Run ``hermes config set <key> <value>`` for each setting without stopping on refusal."""
     outcomes: List[SetResult] = []
     for setting in settings:
         argv = [hermes_cmd, "config", "set", setting.key, format_value(setting.value)]
-        result = run(argv, timeout=30)
+        result = run(argv, timeout=30, env=env)
         if result.ok:
             outcomes.append(SetResult(key=setting.key, ok=True, message=result.stdout.strip()))
         else:
@@ -59,6 +65,11 @@ def apply_settings(
     return outcomes
 
 
-def run_config_check(run: RunCommand, *, hermes_cmd: str = "hermes") -> ProcResult:
+def run_config_check(
+    run: RunCommand,
+    *,
+    hermes_cmd: str = "hermes",
+    env: Optional[Dict[str, str]] = None,
+) -> ProcResult:
     """Run ``hermes config check`` and return its process result."""
-    return run([hermes_cmd, "config", "check"], timeout=30)
+    return run([hermes_cmd, "config", "check"], timeout=30, env=env)

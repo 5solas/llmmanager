@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import signal
 import tempfile
 import threading
 import time
 import unittest
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest import mock
 
 from llmmanager.contracts import (
     AGENT_REVIEWER,
@@ -175,6 +175,7 @@ class RunPanelTests(PanelTestCase):
         self.assertEqual([call["agent"] for call in calls], [AGENT_REVIEWER] * 3)
         self.assertEqual([call["model"] for call in calls], ["strong", "fast", "strong"])
         self.assertEqual([call["timeout_s"] for call in calls], [600] * 3)
+        self.assertEqual([call["variant"] for call in calls], [""] * 3)  # thinking is for workers only
         self.assertEqual([call["workdir"] for call in calls], [self.workdir] * 3)
         self.assertEqual(len(set(call["log_dir"] for call in calls)), 3)
 
@@ -214,6 +215,18 @@ class RunPanelTests(PanelTestCase):
         panel.run_panel(self.task(options={"lenses": " , "}), self.ctx(engine), self.workdir, self.tmp / "logs")
         self.assertEqual(sorted(call["lens"] for call in engine.calls), ["correctness", "edge-cases", "simplicity"])
 
+    def test_lenses_option_that_is_not_a_string(self):
+        engine = FakeEngine()
+        panel.run_panel(self.task(options={"lenses": 7}), self.ctx(engine), self.workdir, self.tmp / "logs")
+        self.assertEqual([call["lens"] for call in engine.calls], ["7"])
+
+    def test_pass_without_a_reasons_block_counts(self):
+        engine = FakeEngine(lens=lambda call: "No blocking problem through this lens.\nVERDICT: PASS")
+        ok, reasons, text = panel.run_panel(self.task(), self.ctx(engine), self.workdir, self.tmp / "logs")
+        self.assertTrue(ok)
+        self.assertEqual(reasons, [])
+        self.assertNotIn("FAIL", text)
+
     def test_malformed_lens_output_is_a_fail(self):
         engine = FakeEngine(lens=scripted({"simplicity": ["I think it is fine."]}))
         ok, reasons, text = panel.run_panel(self.task(), self.ctx(engine), self.workdir, self.tmp / "logs")
@@ -229,6 +242,31 @@ class RunPanelTests(PanelTestCase):
         ok, reasons, _ = panel.run_panel(self.task(), self.ctx(engine), self.workdir, self.tmp / "logs")
         self.assertFalse(ok)
         self.assertIn("timed out", reasons[0])
+
+    def test_lens_whose_process_failed_is_a_fail_whatever_it_printed(self):
+        task = self.task(options={"lenses": "correctness"})
+        for number, (outcome, expected) in enumerate(
+            (
+                (EngineResult(ok=False, text=PASS_TEXT, timed_out=True), "The reviewer timed out."),
+                (EngineResult(ok=False, text=PASS_TEXT, returncode=2), "The reviewer exited with code 2."),
+                (
+                    EngineResult(ok=False, text="", raw_stdout=PASS_TEXT, error="opencode\nnot found"),
+                    "The reviewer could not run: opencode not found",
+                ),
+                # An error means the reviewer never started, whatever ``ok`` says.
+                (
+                    EngineResult(ok=True, text=PASS_TEXT, error="opencode\nnot found"),
+                    "The reviewer could not run: opencode not found",
+                ),
+            )
+        ):
+            engine = FakeEngine(lens=lambda call, outcome=outcome: outcome)
+            log_dir = self.tmp / ("logs%d" % number)
+            ok, reasons, text = panel.run_panel(task, self.ctx(engine), self.workdir, log_dir)
+            self.assertFalse(ok, expected)
+            self.assertEqual(reasons, ["[correctness] " + expected])
+            self.assertIn("판정: FAIL", text)
+            self.assertNotIn("matches the goal", text)
 
     def test_verdict_is_read_from_raw_stdout_when_text_has_none(self):
         raw = EngineResult(ok=True, text="", raw_stdout='{"text":"REASONS:\\n- fine\\nVERDICT: PASS"}')
@@ -260,18 +298,6 @@ class RunPanelTests(PanelTestCase):
         self.assertFalse(ok)
         self.assertEqual(reasons[0], "[correctness] no verdict in the reviewer output")
 
-    def test_timed_out_lens_that_only_echoed_the_format_says_so(self):
-        def echoing(call):
-            raw = json.dumps({"tool": "read", "output": call["prompt"]}) + "\n"
-            return EngineResult(ok=False, text="", raw_stdout=raw, timed_out=True)
-
-        engine = FakeEngine(lens=echoing)
-        ok, reasons, _ = panel.run_panel(self.task(), self.ctx(engine), self.workdir, self.tmp / "logs")
-        self.assertFalse(ok)
-        self.assertIn("no verdict", reasons[0])
-        self.assertIn("timed out", reasons[0])
-        self.assertNotIn("<one reason per line>", "\n".join(reasons))
-
     def test_a_verdict_given_after_the_echoed_format_still_counts(self):
         def echo_then(reply):
             def respond(call):
@@ -291,12 +317,23 @@ class RunPanelTests(PanelTestCase):
         self.assertFalse(ok)
         self.assertEqual(reasons, ["[edge-cases] empty input crashes"])
 
+        # The reviewer's own verdict has no REASONS block: the placeholder of the echoed format is not its reason.
+        engine = FakeEngine(lens=echo_then("The work is fine.\nVERDICT: PASS"))
+        ok, reasons, _ = panel.run_panel(self.task(), self.ctx(engine), self.workdir, self.tmp / "logs3")
+        self.assertTrue(ok)
+        self.assertEqual(reasons, [])
+
+        engine = FakeEngine(lens=echo_then("The parser is wrong.\nVERDICT: FAIL"))
+        ok, reasons, text = panel.run_panel(task, self.ctx(engine), self.workdir, self.tmp / "logs4")
+        self.assertFalse(ok)
+        self.assertEqual(reasons, ["[edge-cases] the reviewer answered FAIL without giving a reason"])
+        self.assertNotIn("<one reason per line>", text)
+
     def test_fail_without_reasons_still_reports_the_lens(self):
         engine = FakeEngine(lens=scripted({"correctness": ["VERDICT: FAIL"]}))
         ok, reasons, _ = panel.run_panel(self.task(), self.ctx(engine), self.workdir, self.tmp / "logs")
         self.assertFalse(ok)
-        self.assertEqual(len(reasons), 1)
-        self.assertTrue(reasons[0].startswith("[correctness] "))
+        self.assertEqual(reasons, ["[correctness] the reviewer answered FAIL without giving a reason"])
 
     def test_concurrency_limit_respected(self):
         task = self.task(options={"lenses": "a, b, c, d, e"})
@@ -344,31 +381,43 @@ class RunPanelTests(PanelTestCase):
         self.assertEqual(len(engine.calls), 1)
 
     def test_interrupt_while_waiting_starts_no_queued_lens(self):
-        # Ctrl-C reaches the main thread while it waits for the first lens, which is still running.
-        started = threading.Event()
+        # A real Ctrl-C arrives while the main thread waits for the running lenses.
+        # The lenses end only after the main thread has handled it (or, when it never does, after 2 seconds).
+        if threading.current_thread() is not threading.main_thread():
+            self.skipTest("Python handles a signal only in the main thread")
+        task = self.task(options={"lenses": "a, b, c, d"})
+        for concurrency, expected in ((1, ["a"]), (2, ["a", "b"])):
+            handled = threading.Event()
+            both_started = threading.Barrier(concurrency)
+            sent = []
 
-        def slow(call):
-            started.set()
-            time.sleep(0.2)
-            return PASS_TEXT
+            def on_interrupt(signum, frame, handled=handled):
+                handled.set()
+                raise KeyboardInterrupt()
 
-        def interrupted_wait(timeout=None):
-            started.wait(5)
-            raise KeyboardInterrupt()
+            def slow(call, handled=handled, both_started=both_started, sent=sent):
+                try:
+                    both_started.wait(2)
+                except threading.BrokenBarrierError:
+                    pass  # a queued lens started alone: the assertion below reports it
+                if call["lens"] == "a" and not sent:
+                    sent.append(True)
+                    signal.raise_signal(signal.SIGINT)
+                handled.wait(2)
+                time.sleep(0.1)  # the main thread is leaving run_panel now
+                return PASS_TEXT
 
-        class InterruptedPool(ThreadPoolExecutor):
-            def submit(self, fn, *args, **kwargs):
-                future = super().submit(fn, *args, **kwargs)
-                future.result = interrupted_wait
-                return future
-
-        engine = FakeEngine(lens=slow)
-        ctx = self.ctx(engine, limits={"concurrency": 1})
-        with mock.patch.object(panel, "ThreadPoolExecutor", InterruptedPool):
-            with self.assertRaises(KeyboardInterrupt):
-                panel.run_panel(self.task(), ctx, self.workdir, self.tmp / "logs")
-        self.assertEqual([call["lens"] for call in engine.calls], ["correctness"])
-        self.assertFalse((self.tmp / "logs" / "panel.md").exists())
+            engine = FakeEngine(lens=slow)
+            ctx = self.ctx(engine, limits={"concurrency": concurrency})
+            log_dir = self.tmp / ("logs%d" % concurrency)
+            before = signal.signal(signal.SIGINT, on_interrupt)
+            try:
+                with self.assertRaises(KeyboardInterrupt):
+                    panel.run_panel(task, ctx, self.workdir, log_dir)
+            finally:
+                signal.signal(signal.SIGINT, before)
+            self.assertEqual(sorted(call["lens"] for call in engine.calls), expected)
+            self.assertFalse((log_dir / "panel.md").exists())
 
     def test_panel_md_written(self):
         engine = FakeEngine(lens=scripted({"edge-cases": [fail_text("empty input crashes")]}))
@@ -416,9 +465,17 @@ class ExecuteTests(PanelTestCase):
         self.assertIn("Write the parser.", worker["prompt"])
         self.assertEqual(checker.calls, [self.workdir])
         self.assertIn("[PASS]", (self.task_dir / "attempt-1" / "checks.txt").read_text(encoding="utf-8"))
-        report = Path(result.extra["panel_report"])
+        report = Path(result.extra["panel_file"])
         self.assertEqual(report, self.task_dir / "attempt-1" / "panel" / "panel.md")
         self.assertTrue(report.is_file())
+
+    def test_panel_file_is_an_absolute_path(self):
+        os.chdir(str(self.tmp))
+        self.addCleanup(os.chdir, str(Path(__file__).resolve().parent))  # runs before the temp folder is removed
+        result = panel.execute(self.task(), self.ctx(FakeEngine()), self.workdir, Path("run") / "tasks" / "t1")
+        self.assertEqual(result.status, STATUS_PASSED)
+        self.assertTrue(os.path.isabs(result.extra["panel_file"]))
+        self.assertTrue(os.path.isfile(result.extra["panel_file"]))
 
     def test_failed_lens_reasons_reach_the_next_attempt(self):
         engine = FakeEngine(lens=scripted({"edge-cases": [fail_text("empty input crashes"), PASS_TEXT]}))
@@ -435,7 +492,7 @@ class ExecuteTests(PanelTestCase):
         self.assertIn(FIX_MARK, briefs[1])
         self.assertIn("Panel findings:", briefs[1])
         self.assertIn("[edge-cases] empty input crashes", briefs[1])
-        self.assertEqual(Path(result.extra["panel_report"]), self.task_dir / "attempt-2" / "panel" / "panel.md")
+        self.assertEqual(Path(result.extra["panel_file"]), self.task_dir / "attempt-2" / "panel" / "panel.md")
 
     def test_checks_failing_skips_the_panel_and_feeds_the_summary_back(self):
         engine = FakeEngine()
@@ -499,6 +556,33 @@ class ExecuteTests(PanelTestCase):
         self.assertEqual(result.status, STATUS_PASSED)
         record = result.attempts[0]
         self.assertEqual((record.engine_ok, record.checks_ok, record.review_ok), (False, True, True))
+
+    def test_worker_that_could_not_start_fails_whatever_the_checks_say(self):
+        for ok in (False, True):  # an error means the agent never started, whatever ``ok`` says
+            engine = FakeEngine(worker=lambda call, ok=ok: EngineResult(ok=ok, text="", error="opencode not found"))
+            result = self.execute(self.task(), self.ctx(engine))  # the checks and every lens would pass
+            self.assertEqual(result.status, STATUS_FAILED)
+            self.assertEqual(result.reason, "The agent could not run: opencode not found")
+            self.assertEqual(len(result.attempts), 3)
+            for record in result.attempts:
+                self.assertEqual((record.engine_ok, record.checks_ok, record.review_ok), (False, True, None))
+                self.assertEqual(record.failure, result.reason)
+            self.assertEqual(engine.of(AGENT_REVIEWER), [])  # no work was done, so there is nothing to review
+            self.assertNotIn("panel_file", result.extra)
+            self.assertIn("could not run: opencode not found", engine.of(AGENT_WORKER)[1]["prompt"])
+
+    def test_engine_failure_feedback_skips_blank_text_for_the_raw_output(self):
+        outcomes = [
+            EngineResult(ok=False, text="  \n", raw_stdout="OOM killed\n", returncode=137),
+            EngineResult(ok=True, text="DONE"),
+        ]
+        engine = FakeEngine(worker=lambda call: outcomes.pop(0))
+        checker = FakeChecker(failing_report(), CheckReport())
+        result = self.execute(self.task(), self.ctx(engine, checker))
+        self.assertEqual(result.status, STATUS_PASSED)
+        second_brief = engine.of(AGENT_WORKER)[1]["prompt"]
+        self.assertIn("code 137", second_brief)
+        self.assertIn("OOM killed", second_brief)
 
     def test_engine_failure_is_described_in_the_next_brief(self):
         outcomes = [
@@ -570,7 +654,18 @@ class ReviewOnlyTests(PanelTestCase):
         self.assertEqual(len(result.attempts), 1)
         record = result.attempts[0]
         self.assertEqual((record.number, record.checks_ok, record.review_ok), (1, True, True))
-        self.assertTrue(Path(result.extra["panel_report"]).is_file())
+        self.assertTrue(Path(result.extra["panel_file"]).is_file())
+
+    def test_review_only_set_as_an_integer(self):
+        engine = FakeEngine()
+        result = self.execute(self.review_task(options={"review_only": 1}), self.ctx(engine))
+        self.assertEqual(result.status, STATUS_PASSED)
+        self.assertEqual(engine.of(AGENT_WORKER), [])
+        self.assertEqual(len(engine.of(AGENT_REVIEWER)), 3)
+
+        engine = FakeEngine()
+        self.execute(self.review_task(options={"review_only": 0}), self.ctx(engine))
+        self.assertEqual(len(engine.of(AGENT_WORKER)), 1)
 
     def test_checks_are_not_run_when_the_task_has_none(self):
         engine = FakeEngine()

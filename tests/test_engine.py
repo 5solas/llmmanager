@@ -10,6 +10,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Union
+from unittest import mock
 
 from llmmanager.brief import file_reference_prompt
 from llmmanager.contracts import AGENT_REVIEWER, AGENT_WORKER, ProcResult
@@ -222,6 +223,23 @@ class ExtractTextTest(unittest.TestCase):
         with self.assertRaises(EngineError):
             extract_text("hello", "xml")
 
+    def test_json_lines_sanitizes_lone_surrogates_and_preserves_valid_emoji(self):
+        stdout = '{"type":"text","text":"REASONS:\\n- emoji cut \\ud83d and ok \\ud83d\\ude00\\nVERDICT: FAIL"}\n'
+        extracted = extract_text(stdout, "json-lines")
+        extracted.encode("utf-8")
+        self.assertIn("VERDICT: FAIL", extracted)
+        self.assertIn("\U0001f600", extracted)
+
+    def test_json_lines_does_not_split_on_unicode_line_separators(self):
+        stdout = (
+            '{"type": "text", "text": "REASONS:\\n- fine\u2028more\u2029end\u0085ok\\nVERDICT: PASS"}\r\n'
+            '{"type": "text", "text": "second line"}\r\n'
+        )
+        self.assertEqual(
+            extract_text(stdout, "json-lines"),
+            "REASONS:\n- fine\u2028more\u2029end\u0085ok\nVERDICT: PASS\nsecond line",
+        )
+
 
 class EngineRunAgentTest(unittest.TestCase):
     def test_file_reference_mode_writes_logs_and_passes_reference_prompt(self):
@@ -407,7 +425,10 @@ class EngineRunAgentTest(unittest.TestCase):
             self.assertEqual((log_dir / "stderr.log").read_text(encoding="utf-8"), "still running")
 
     def test_start_failure_returns_not_ok_with_error_without_raising(self):
+        recorded: Dict[str, Any] = {}
+
         def fake_run(cmd, *, cwd=None, timeout=None, env=None, shell=False, input_text=None):
+            recorded["cmd"] = list(cmd)
             return ProcResult(
                 argv=list(cmd),
                 returncode=None,
@@ -428,8 +449,53 @@ class EngineRunAgentTest(unittest.TestCase):
                 timeout_s=30,
             )
             self.assertFalse(result.ok)
+            self.assertEqual(recorded["cmd"][0], "opencode")
             self.assertEqual(result.error, "command not found: opencode")
             self.assertIsNone(result.returncode)
+
+    def test_run_agent_handles_lone_surrogate_in_prompt_and_feedback_in_both_modes(self):
+        surrogate_event = '{"type":"text","text":"REASONS:\\n- emoji cut \\ud83d\\nVERDICT: FAIL"}\n'
+
+        def fake_run(cmd, *, cwd=None, timeout=None, env=None, shell=False, input_text=None):
+            return ProcResult(
+                argv=list(cmd),
+                returncode=0,
+                stdout=surrogate_event,
+                stderr="err \ud83d\n",
+                duration_s=0.1,
+            )
+
+        for prompt_mode in ("file-reference", "inline"):
+            with self.subTest(prompt_mode=prompt_mode):
+                site = make_site({"engines": {"opencode": {"prompt_mode": prompt_mode}}})
+                engine = Engine(site, run=fake_run)
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    first_log = root / "attempt-1"
+                    first = engine.run_agent(
+                        agent=AGENT_REVIEWER,
+                        model_alias="fast",
+                        prompt="Review \ud83d prompt",
+                        workdir=root,
+                        timeout_s=30,
+                        log_dir=first_log,
+                    )
+                    self.assertTrue(first.ok)
+                    first.text.encode("utf-8")
+
+                    second_log = root / "attempt-2"
+                    second = engine.run_agent(
+                        agent=AGENT_WORKER,
+                        model_alias="strong",
+                        prompt="Previous feedback:\n" + first.text,
+                        workdir=root,
+                        timeout_s=30,
+                        log_dir=second_log,
+                    )
+                    self.assertTrue(second.ok)
+                    self.assertIn("VERDICT: FAIL", (second_log / "brief.md").read_text(encoding="utf-8"))
+                    command_payload = json.loads((second_log / "command.json").read_text(encoding="utf-8"))
+                    self.assertIsInstance(command_payload["argv"], list)
 
     def test_start_oserror_from_runner_returns_not_ok_and_writes_logs(self):
         def fake_run(cmd, *, cwd=None, timeout=None, env=None, shell=False, input_text=None):
@@ -706,6 +772,71 @@ class FakeAgentRoundTripTest(unittest.TestCase):
             ]
             self.assertEqual(len(calls), 2)
             self.assertEqual(sorted(call["step_index"] for call in calls), [0, 1])
+
+    def test_file_lock_retries_permission_error_on_delete_pending(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lock_path = Path(tmp) / "scenario.json.lock"
+            real_open = os.open
+            attempts = {"count": 0}
+
+            def flaky_open(path, flags, *args, **kwargs):
+                attempts["count"] += 1
+                if attempts["count"] <= 2:
+                    raise PermissionError(13, "Access is denied")
+                return real_open(path, flags, *args, **kwargs)
+
+            with mock.patch("tests.fakes.fake_agent.os.open", side_effect=flaky_open):
+                with fake_agent._file_lock(lock_path, timeout_s=2.0):
+                    self.assertTrue(lock_path.exists())
+            self.assertEqual(attempts["count"], 3)
+            self.assertFalse(lock_path.exists())
+
+    def test_fake_agent_high_concurrency_does_not_fail(self):
+        runner = _get_real_runner()
+        worker_count = 12
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scenario_path = root / "scenario.json"
+            steps = [{"say": "STEP %d" % index} for index in range(worker_count)]
+            scenario_path.write_text(json.dumps(steps), encoding="utf-8")
+            site = make_site({"engines": {"opencode": {"command": fake_agent.command()}}})
+            engine = Engine(site, run=runner)
+
+            previous_env = os.environ.get("FAKE_AGENT_SCENARIO")
+            os.environ["FAKE_AGENT_SCENARIO"] = str(scenario_path)
+            try:
+                with ThreadPoolExecutor(max_workers=worker_count) as pool:
+                    futures = [
+                        pool.submit(
+                            engine.run_agent,
+                            agent=AGENT_REVIEWER,
+                            model_alias="strong",
+                            prompt="prompt %d" % index,
+                            workdir=root,
+                            timeout_s=30,
+                        )
+                        for index in range(worker_count)
+                    ]
+                    results = [future.result() for future in futures]
+
+                self.assertTrue(all(item.ok for item in results), [r.raw_stderr for r in results if not r.ok])
+                self.assertEqual(
+                    sorted(item.text for item in results),
+                    sorted("STEP %d" % index for index in range(worker_count)),
+                )
+            finally:
+                if previous_env is None:
+                    os.environ.pop("FAKE_AGENT_SCENARIO", None)
+                else:
+                    os.environ["FAKE_AGENT_SCENARIO"] = previous_env
+
+            calls = [
+                json.loads(line)
+                for line in Path(str(scenario_path) + ".calls.jsonl").read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            self.assertEqual(len(calls), worker_count)
+            self.assertEqual(sorted(call["step_index"] for call in calls), list(range(worker_count)))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,602 @@
+# llmmanager 사용 안내
+
+이 문서는 `llmmanager`를 사내 PC나 서버에 처음 설치하고, 일상 업무와 야간 자동 실행에 쓰는 절차를 순서대로 정리합니다.
+
+사내 모델 서버와 에이전트 환경은 외부에서 접속해 확인할 수 없으므로, 이 도구는 가짜 서버와 가짜 에이전트로만 검증했습니다. 설치 과정의 점검 명령을 반드시 직접 실행해 실제 환경을 확인하세요.
+
+---
+
+## 1. 처음 설치하기
+
+### 1.1 `site.json` 만들기
+
+저장소 루트의 `site.example.json`을 `site.json`으로 복사합니다. `site.json`은 모든 설정 생성과 실행의 유일한 입력입니다.
+
+```bash
+# Linux / macOS
+cp site.example.json site.json
+```
+
+```powershell
+# Windows PowerShell
+Copy-Item site.example.json site.json
+```
+
+`site.json`의 각 항목은 다음과 같습니다.
+
+**`models.strong` / `models.fast`**
+
+사내에서 쓰는 모델 두 개를 별칭 `strong`(강한 모델)과 `fast`(빠른 모델)에 배치합니다.
+
+- `provider_id`: 프로바이더 식별자입니다. 영문자, 숫자, `-`, `_`만 쓸 수 있습니다. 두 모델이 같은 주소와 같은 키 환경변수를 쓰면 같은 값(예: `"corp"`)을, 주소나 키 환경변수가 다르면 서로 다른 값을 지정합니다.
+- `base_url`: OpenAI 호환 API 주소입니다(보통 `/v1`로 끝납니다). 사내 모델 서버 안내 문서나 담당자에게 확인합니다.
+- `api_key_env`: API 키 문자열 자체를 적지 않고, 키가 들어 있는 환경변수 이름만 적습니다(예: `"CORP_LLM_API_KEY"`). 키가 필요 없는 서버라면 `""`로 둡니다.
+- `model_id`: 서버에 등록된 실제 모델 ID입니다. 정확히 모르면 임시 값을 넣고 다음 단계의 `probe`를 돌리면 서버의 `/models` 응답에 있는 ID 목록이 출력됩니다.
+- `display_name`: 에이전트 화면에 표시할 이름입니다.
+- `family`: `"nemotron"`, `"gemma"`, `"other"` 중 하나입니다. `"nemotron"`이고 `thinking`이 `"toggle"`이면 OpenCode에 `medium` 추론 변형이 함께 생성됩니다.
+- `context` / `output`: 실제 컨텍스트 토큰 한도와 최대 출력 토큰 수입니다. `output`은 `context`보다 작아야 합니다. OpenCode는 미등록 모델의 컨텍스트를 200000으로 가정하므로 서버의 실제 `max_model_len`을 적어야 합니다.
+- `image_input`: 모델이 이미지 입력을 받으면 `true`, 아니면 `false`입니다.
+- `thinking`: `"toggle"`(`chat_template_kwargs.enable_thinking` 전환 지원), `"off"`(항상 `enable_thinking: false` 전송), `"none"`(추론 관련 필드를 보내지 않음) 중 하나입니다.
+- `sampling`: 모델 요청 `body`에 넣을 샘플링 기본값입니다(예: `{"temperature": 1.0, "top_p": 0.95}`).
+
+**`roles`**
+
+역할별 모델 배치입니다. 기본값은 판단이 필요한 작업(`plan`, `execute`, `vision`, `delegate`)에 `strong`, 탐색·제목(`explore`, `title`)에 `fast`를 둡니다.
+
+- `review`: 기본값 `"opposite"`는 실제 작업을 수행한 모델의 반대쪽 모델로 교차 리뷰합니다.
+- `compaction`: 기본값 `"auto"`는 `fast`의 컨텍스트가 `strong` 이상이면 `fast`, 작으면 `strong`을 고릅니다(Hermes는 요약 모델 컨텍스트가 메인보다 작으면 압축이 실패합니다).
+
+**`limits`**
+
+- `max_attempts`: 작업당 최대 시도 횟수(기본 `3`).
+- `attempt_order`: 시도별 모델 순서(기본 `["strong", "strong", "fast"]`).
+- `execute_timeout_s`, `review_timeout_s`, `check_timeout_s`, `plan_timeout_s`: 단계별 제한 시간(초).
+- `agent_steps`: OpenCode 작업 에이전트(`llmm-worker`)의 스텝 상한(기본 `60`).
+- `concurrency`: 한 작업 안에서 후보·표본·패널 리뷰어를 동시에 실행하는 상한이자 OmO/Hermes 동시 실행 설정값(기본 `2`). 대기열의 작업 사이는 항상 하나씩 순서대로 실행합니다.
+- `hermes_max_turns`, `hermes_delegation_max_iterations`: Hermes 턴·위임 반복 상한.
+
+**`engines.opencode`**
+
+하네스가 OpenCode를 무인 호출할 때 쓰는 명령 틀(`command`), 지시서 전달 방식(`prompt_mode`: `"file-reference"` 또는 `"inline"`), 출력 형식(`output`: `"json-lines"` 또는 `"text"`)입니다. 사내 OpenCode 버전의 CLI 플래그가 다르면 이 항목만 수정합니다.
+
+**`paths`, `omo`, `queue_dir`, `runs_dir`**
+
+- `paths`: 각 에이전트 설정 폴더와 상태 저장 폴더(`~/.llmmanager`) 경로입니다. `~` 경로를 다른 곳으로 돌리려면 환경변수 `LLMMANAGER_HOME`을 설정합니다.
+- `omo.refs`: OmO Native에 등록된 `provider/model` 이름이 기본값(`<provider_id>/<model_id>`)과 다를 때 덮어쓰는 맵입니다.
+- `queue_dir`, `runs_dir`: 대기열 폴더(기본 `"queue"`)와 실행 기록 폴더(기본 `"runs"`).
+
+### 1.2 사내 모델 서버 점검 (`probe`)
+
+API 키가 필요하다면 먼저 환경변수에 설정한 뒤 `probe`를 실행합니다.
+
+```bash
+python -m llmmanager probe
+```
+
+옵션은 다음과 같습니다.
+
+```bash
+python -m llmmanager probe --site site.json --timeout 60
+python -m llmmanager probe --json
+```
+
+`probe`는 두 모델에 대해 순서대로 `models`, `chat`, `tools`, `thinking`, `image` 다섯 항목을 점검합니다. 하나가 실패해도 나머지를 끝까지 실행하며, 실패가 하나라도 있으면 종료 코드 `1`을 반환합니다.
+
+- `models`에서 모델 ID 불일치가 나오면 출력된 서버 모델 목록을 보고 `site.json`의 `model_id`를 고칩니다.
+- `context`가 서버의 `max_model_len`보다 크다는 경고가 나오면 `site.json`의 `context`를 서버 값 이하로 낮춥니다.
+- `tools`가 실패하면 서버에 구조화된 도구 호출 파싱 옵션이 꺼져 있는 것입니다. 서버 담당자에게 vLLM 도구 호출 파서 옵션을 요청해야 합니다.
+
+### 1.3 설정 파일 생성 (`render`)
+
+```bash
+python -m llmmanager render
+```
+
+기본으로 `out/` 폴더에 세 에이전트 설정, 공용 스킬, 프로젝트용 `out/templates/AGENTS.md`, 그리고 안내 문서 `out/INSTALL.md`와 `out/omo/SETUP.md`, `out/hermes/cron-examples.md`를 생성합니다. 다른 폴더로 내보내려면 `--out DIR`을 붙입니다.
+
+`render`는 홈 폴더를 건드리지 않습니다. 생성된 `out/INSTALL.md`를 먼저 읽어 어떤 파일이 어디에 설치되는지와 "사내 확인 필요" 항목을 확인하세요.
+
+### 1.4 설정 설치 (`install`)
+
+먼저 `--dry-run`으로 아무것도 쓰지 않은 채 바뀔 파일과 키를 확인합니다.
+
+```bash
+python -m llmmanager install --dry-run
+```
+
+내용에 문제가 없으면 실제 설치를 실행합니다.
+
+```bash
+python -m llmmanager install
+```
+
+특정 대상만 설치하려면 `--only`에 쉼표로 골라 적습니다.
+
+```bash
+python -m llmmanager install --only opencode,skills
+```
+
+사용 가능한 대상은 `opencode`, `hermes`, `omo`, `skills`입니다. 설정 폴더가 존재하지 않는 에이전트(미설치 에이전트)는 자동으로 건너뜁니다. `install`은 건드리는 파일을 먼저 `~/.llmmanager/backups/`에 백업합니다.
+
+### 1.5 OmO Native 모델 등록 (`omo setup`)
+
+`llmmanager`는 `~/.omo/agent/models.json`을 생성하지 않습니다. 이 파일의 키 이름이 공식 문서에 없기 때문입니다.
+
+OmO Native를 사용한다면 OpenCode 설정을 먼저 설치한 뒤 `omo setup`으로 두 모델을 등록합니다.
+
+```bash
+omo setup --dry-run
+omo setup
+```
+
+`omo setup`이 OpenCode 2 설정을 읽지 못하거나 가져올 항목이 없으면, `omo setup`이 출력하는 설정 예시 또는 `out/omo/SETUP.md`를 보고 `~/.omo/agent/models.json`을 작성한 뒤 OmO 안에서 `/login <프로바이더>`로 키를 등록합니다.
+
+등록된 `provider/model` 이름이 `out/omo/SETUP.md`에 적힌 이름과 다르면 `site.json`의 `omo.refs`에 등록된 이름을 적고 `python -m llmmanager install`을 다시 실행합니다.
+
+### 1.6 설치 후 확인 명령
+
+설치한 에이전트에 해당하는 명령만 실행합니다.
+
+```bash
+hermes config check
+omo doctor --models
+opencode run --agent llmm-worker --model corp/strong "Reply with the single word OK."
+```
+
+마지막 줄의 `corp/strong` 부분은 `site.json`에서 정한 `<provider_id>/strong`으로 맞춥니다(정확한 명령은 `out/INSTALL.md`에 자동으로 채워져 있습니다). `OK`가 돌아오면 OpenCode와 사내 모델 연결이 정상입니다.
+
+---
+
+## 2. 재설치, 업그레이드, 되돌리기
+
+### 2.1 새 버전 받아서 재설치하기
+
+저장소에서 `llmmanager`의 새 버전을 받은 뒤에는 기존 `site.json`을 그대로 두고 아래 두 줄만 실행합니다. `install`은 내부에서 `render`를 다시 수행합니다.
+
+```bash
+python -m llmmanager install --dry-run
+python -m llmmanager install
+```
+
+`install`은 멱등(idempotent)하게 동작합니다. 같은 상태로 두 번 실행해도 파일 내용은 변하지 않으며 두 번째 실행에서는 변경 없음으로 표시됩니다.
+
+### 2.2 유지되는 것과 교체되는 것
+
+`install`은 설치 기록(`~/.llmmanager/manifest.json`)을 바탕으로 파일 종류에 따라 다르게 처리합니다.
+
+- **전용 파일** (`llmm-protocol.md`, `agents/llmm-*.md`, `commands/llmm-*.md`, 공용 스킬 `SKILL.md`, Hermes `llmmanager-run/SKILL.md`): 통째로 교체합니다. 새 버전에서 빠진 전용 파일은 설치 기록에 있는 것만 삭제합니다. 사용자가 전용 파일을 직접 수정했다면 백업한 뒤 교체하고, 어떤 파일이 덮어쓰였는지 결과에 알립니다. 설치 기록에 없는 사용자 파일은 삭제하지 않습니다.
+- **공유 JSON/JSONC 파일** (`opencode.jsonc`, `omo.jsonc`): 기존 파일을 읽어 `llmmanager`가 관리하는 키만 병합하고, 사용자가 직접 넣은 키와 목록 항목은 유지합니다. 단, 다시 쓰는 과정에서 기존 파일의 주석은 사라지며 백업에 남습니다. 기존 JSON 파일이 문법 오류로 파싱되지 않으면 덮어쓰지 않고 건너뜁니다.
+- **Hermes `config.yaml`**: 관리 키마다 `hermes config set <키> <값>`을 실행해 기존 설정을 유지한 채 반영합니다. `hermes` 명령이 없거나 특정 키가 거부되면 그 키만 건너뛰고 `out/hermes/config.yaml`을 참고해 수동 반영하도록 안내합니다.
+- **작업 데이터**: `queue/`와 `runs/` 폴더는 재설치로 건드리지 않습니다.
+
+### 2.3 백업으로 되돌리기 (`restore`)
+
+`install`이 파일을 바꾸기 전에 만든 백업 목록을 봅니다.
+
+```bash
+python -m llmmanager restore --list
+```
+
+가장 최근 백업으로 되돌립니다. 설치 전 상태의 파일을 복원하고, 그 설치가 새로 만든 파일은 지웁니다.
+
+```bash
+python -m llmmanager restore
+```
+
+특정 백업을 지정해 되돌릴 수도 있습니다.
+
+```bash
+python -m llmmanager restore --backup <백업_폴더_이름>
+```
+
+---
+
+## 3. 일상적인 대화형 사용
+
+대화형 세션에서는 코드가 아니라 프롬프트와 스킬이 작업 절차를 이끕니다. **약한 모델은 대화형 규약을 무시할 수 있습니다.** 대화형에서 실제로 강제되는 것은 권한 규칙(`git push`, `git reset --hard`, `git clean`, `rm -rf /*`, `sudo *` 거부 등)과 스텝 상한뿐입니다. 확실한 기계 검증이 필요한 작업은 4장의 대기열(`run`)이나 `verify`를 사용하세요.
+
+### 3.1 생성된 작업 규약
+
+OpenCode에는 `~/.config/opencode/llmm-protocol.md`가 설치되고 `opencode.jsonc`의 `instructions`에 등록됩니다. 이 규약은 에이전트에게 다음 순서를 요구합니다.
+
+1. 파일을 고치기 전에 3~5줄의 짧은 계획을 먼저 적습니다.
+2. 한 번에 한 단계씩만 수정합니다.
+3. 수정할 때마다 테스트·빌드·린트 같은 검사 명령을 실행하고 전체 출력을 읽습니다.
+4. 같은 문제를 고치다 두 번 연속 실패하면 멈추고 시도한 내용과 정확한 오류를 보고합니다.
+5. 검사 출력을 보여 주지 않고 완료라고 말하지 않습니다.
+6. 완료 선언 전에 읽기 전용 `llmm-reviewer` 하위 에이전트를 호출해 검토받습니다.
+
+프로젝트별 빌드·테스트 명령과 금지 사항을 고정하려면 `out/templates/AGENTS.md`를 프로젝트 루트에 `AGENTS.md`로 복사하고 `<fill in ...>` 부분을 채워 넣습니다. Hermes에는 `out/hermes/SOUL-addendum.md` 내용을 `~/.hermes/SOUL.md` 끝에 덧붙여 같은 규약을 적용할 수 있습니다.
+
+### 3.2 OpenCode 슬래시 명령
+
+OpenCode 대화형 세션에서 다음 네 가지 명령을 쓸 수 있습니다.
+
+- `/llmm-spec <요청>`: 코드를 바로 고치지 않고 요청을 목표·비목표·산출물·검사 명령·완료 기준 5개 항목의 짧은 명세로 정리한 뒤 사용자 확인을 기다립니다.
+- `/llmm-split <명세 파일>`: `llmm-planner` 에이전트가 명세를 읽어 작업 파일 초안 여러 개를 `queue/draft/`에 만듭니다. 작업 자체는 수행하지 않습니다.
+- `/llmm-verify <작업 파일>`: `python -m llmmanager verify`를 실행해 결과를 프롬프트에 넣고, 실패한 검사 항목을 하나씩 설명하고 수정하게 합니다.
+- `/llmm-review <작업 파일 또는 설명>`: 읽기 전용 `llmm-reviewer` 하위 에이전트를 실행해 완료 기준별 근거(파일·줄 번호)와 `VERDICT: PASS|FAIL` 판정을 받습니다.
+
+### 3.3 공용 스킬 8종
+
+`install`은 8개 스킬을 `~/.agents/skills/`(OpenCode와 Hermes 공용)와 `~/.omo/agent/skills/`(OmO Native용)에 설치합니다.
+
+**작업 절차 스킬**
+
+- `llmm-stepwise`: 여러 단계가 필요한 작업에서 계획을 글로 쓰고 한 단계씩 확인하며 진행할 때 씁니다.
+- `llmm-split`: 한 세션에 끝내기 큰 요청을 대기열용 작은 작업 파일로 쪼갤 때 씁니다.
+- `llmm-debug`: 테스트나 명령이 실패했을 때 원인을 재현하고 가설을 하나씩 검증하며 고칠 때 씁니다(2회 실패 시 중단).
+- `llmm-verify-before-done`: 완료나 수정 완료를 선언하기 직전에 최신 검사 출력과 리뷰 판정을 확인하도록 할 때 씁니다.
+
+**품질 전략 스킬** (각 스킬은 먼저 `llmmanager` CLI 실행법을 안내하고, 도구를 쓸 수 없을 때의 수동 절차를 함께 담고 있습니다)
+
+- `llmm-compete`: 설계 선택지가 여럿이거나 중요한 작업에서 후보 여러 개를 병렬로 만들어 비교할 때 씁니다.
+- `llmm-refine`: 문서, 분석, 테스트가 없는 코드를 반대 모델의 결함 지적을 받아 여러 번 다듬을 때 씁니다.
+- `llmm-vote`: 원인 분석이나 분류처럼 답이 짧은 질문의 확신도를 높이고 싶을 때 씁니다.
+- `llmm-panel-review`: 완료 전에 정확성·경계 조건·단순성 등 여러 관점으로 동시 리뷰를 받을 때 씁니다.
+
+---
+
+## 4. 대기열(Queue)로 무인 실행하기
+
+대기열 실행기(`run`)는 흐름 제어와 완료 판정을 모델 밖의 Python 코드로 빼냅니다.
+
+### 4.1 작업 파일 형식
+
+작업 하나가 Markdown 파일 하나입니다.
+
+```markdown
+---
+id: 003-add-retry
+workdir: /absolute/path/to/repo
+depends: 002-http-client
+---
+# HTTP 클라이언트에 재시도 추가
+
+## Goal
+src/http/client.py의 요청 실패 시 최대 3회까지 지수 백오프로 재시도한다.
+재시도 횟수와 초기 대기 시간은 설정 객체에서 읽는다.
+
+## Context
+먼저 src/http/client.py와 tests/test_http.py를 읽는다.
+기존 공개 함수의 인자 이름과 반환 타입은 바꾸지 않는다.
+
+## Deliverables
+- src/http/retry.py
+
+## Checks
+python -m unittest tests.test_http -v
+ruff check src/http
+
+## Criteria
+- 재시도 횟수와 대기 시간이 설정으로 바뀐다
+- 기존 공개 함수의 서명이 바뀌지 않았다
+```
+
+형식 규칙은 다음과 같습니다.
+
+- 프런트매터(`---` 사이): `id`, `workdir`, `depends`, `strategy`와 전략 옵션(`candidates`, `rounds`, `samples`, `pick`, `lenses`, `review_only`)을 적을 수 있습니다. `id`를 생략하면 파일 이름(확장자 제외)을 씁니다. `depends`는 `a, b` 또는 `[a, b]` 형식을 받습니다.
+- 본문 제목(`## `): 대소문자를 가리지 않으며 한국어 제목(`목표`, `맥락`, `산출물`, `검사`, `완료 기준`)도 인식합니다.
+- 검증 기준: `Goal`은 필수입니다. `Deliverables`, `Checks`, `Criteria` 중 최소 하나가 있어야 하며, `Checks`가 없으면 `Criteria`가 필수입니다(문서·분석 작업은 `Deliverables` + `Criteria`로 정의합니다).
+- `Checks`: 한 줄에 명령 하나를 적습니다. 파이프(`|`)나 연결(`&&`) 없이 단일 명령으로 적는 것을 권장합니다. 모든 명령이 종료 코드 `0`으로 끝나야 통과합니다.
+- `Deliverables`: 나열된 파일이 존재하고 크기가 0바이트보다 커야 통과합니다.
+
+### 4.2 대기열 폴더 구조
+
+대기열 폴더(기본 `queue/`) 아래 네 폴더로 상태를 관리합니다.
+
+- `queue/draft/`: `plan`이나 `/llmm-split`이 만든 초안이 놓이는 곳입니다. `run`은 이 폴더를 실행하지 않습니다.
+- `queue/ready/`: 사람이 검토해 승인한 작업 파일만 옮겨 두는 곳입니다. `run`의 실행 대상입니다.
+- `queue/done/`: 통과한 작업 파일이 자동으로 이동합니다.
+- `queue/failed/`: 최대 시도 횟수를 넘겨 실패했거나 오류가 난 작업 파일이 자동으로 이동합니다. 사람이 문제를 고쳐 `queue/ready/`로 되돌리기 전에는 다시 실행하지 않습니다.
+
+`depends`에 적힌 선행 작업이 `queue/done/`에 없고 이번 실행에서도 아직 통과하지 않았으면, 해당 작업은 건너뜀(`skipped`)으로 기록되고 `queue/ready/`에 그대로 남습니다.
+
+### 4.3 초안 생성과 승인 (`plan`)
+
+큰 요청을 Markdown 파일(`request.md`)로 작성한 뒤 `plan`을 실행합니다.
+
+```bash
+python -m llmmanager plan request.md --workdir /absolute/path/to/repo
+```
+
+`llmm-planner` 에이전트가 `queue/draft/`에 작업 파일 초안들을 작성하고, `plan`이 각 파일의 형식을 검사해 유효한 파일과 오류가 있는 파일을 나눠 출력합니다.
+
+초안을 직접 읽고 목표·검사 명령·완료 기준이 맞는지 확인·수정한 뒤, 실행할 파일만 `queue/ready/`로 옮깁니다.
+
+### 4.4 실행, 검사, 상태, 보고서
+
+대기열을 실행합니다.
+
+```bash
+python -m llmmanager run
+```
+
+자주 쓰는 옵션입니다.
+
+```bash
+python -m llmmanager run --only 002-http-client 003-add-retry
+python -m llmmanager run --base main
+python -m llmmanager run --stop-on-failure
+python -m llmmanager run --skip-preflight
+```
+
+`run`은 시작할 때 설치된 `opencode.jsonc`의 사이트 지문이 현재 `site.json`과 일치하는지 사전 점검합니다. 일치하지 않으면 `install`을 다시 돌리라고 안내하며 멈춥니다(`--skip-preflight`로 건너뛸 수 있습니다).
+
+각 작업은 다음 순서로 진행됩니다.
+
+1. 작업 지시서를 파일로 쓰고 새 세션의 `llmm-worker`로 실행합니다.
+2. 실행기가 직접 `Deliverables`와 `Checks`를 검사합니다. 에이전트의 완료 선언은 믿지 않습니다.
+3. 검사가 통과하고 `Criteria`가 있으면, 작업한 모델의 반대쪽 모델로 `llmm-reviewer`를 호출해 교차 리뷰합니다.
+4. 검사나 리뷰가 실패하면 실패 로그 끝부분과 리뷰 지적을 지시서에 붙여 새 세션으로 재시도합니다. 같은 모델 재시도는 기존 변경 위에서 수정(`fix`)하게 하고, 모델이 바뀌는 시도(예: 3회차 `fast`)는 git 저장소라면 이전 변경을 패치로 저장하고 되돌린 뒤 처음부터(`fresh`) 다시 시킵니다.
+
+실행 중이나 완료 후에는 다음 명령으로 확인합니다.
+
+```bash
+python -m llmmanager verify queue/ready/003-add-retry.md --workdir /absolute/path/to/repo
+python -m llmmanager status
+python -m llmmanager report
+```
+
+특정 실행의 상태나 보고서를 보려면 `--run <실행_ID>`를 붙입니다. 보고서는 `runs/<실행_ID>/report.md`에도 한국어 Markdown으로 저장됩니다.
+
+### 4.5 Git 안전 규칙
+
+작업 폴더가 git 저장소일 때 `run`은 저장소 루트(`toplevel`) 단위로 다음 규칙을 지킵니다.
+
+- 실행 전에 `queue/`와 `runs/` 경로를 `.git/info/exclude`에 자동으로 추가합니다. 그래서 대기열 파일이나 실행 로그가 작업 트리를 더럽히지 않고 커밋·패치에도 섞이지 않습니다.
+- 시작 시 작업 트리가 깨끗해야 합니다. 커밋되지 않은 변경이나 추적되지 않은 파일이 남아 있으면 그 저장소의 작업은 전부 건너뛰고 아무것도 건드리지 않습니다.
+- 현재 커밋(또는 `--base REF`)에서 전용 실행 브랜치 `llmmanager/<실행_ID>`를 만들어 그 브랜치에서만 작업합니다.
+- 통과한 작업마다 실행 브랜치에 커밋합니다.
+- 실패로 확정된 작업은 변경 내용을 `runs/<실행_ID>/tasks/<작업_ID>/failed.patch`로 저장한 뒤 마지막 커밋으로 되돌립니다.
+- 실행이 끝나면 원래 브랜치로 돌아옵니다. 원래 브랜치에는 커밋하지 않으며, 자동 병합이나 `git push`도 하지 않습니다.
+- 병합은 사람이 `report.md`의 "병합할 브랜치" 목록과 `git diff`를 검토한 뒤 직접 수행합니다.
+
+git 저장소가 아닌 일반 폴더에서는 되돌릴 수 없으므로, 한 작업이 실패하면 같은 폴더를 쓰는 나머지 작업은 안전을 위해 건너뜁니다.
+
+### 4.6 중단 후 이어서 실행
+
+실행 상태는 `runs/<실행_ID>/state.json`에 기록됩니다. `Ctrl+C` 등으로 실행이 중단되면 진행 중이던 변경을 `interrupted.patch`로 저장하고 되돌린 뒤 원래 브랜치로 복귀합니다(되돌리기 자체가 실패하면 원래 브랜치를 오염시키지 않기 위해 실행 브랜치에 머무릅니다).
+
+같은 `python -m llmmanager run` 명령을 다시 실행하면 중단된 실행을 감지해 `queue/ready/`에 남은 작업부터 이어서 진행합니다.
+
+---
+
+## 5. 품질 전략 5종 (`single`, `refine`, `vote`, `panel`, `compete`)
+
+각 전략은 작업 파일 프런트매터에 `strategy:`로 지정해 대기열(`run`)에서 돌리거나, 독립 명령으로 바로 실행할 수 있습니다. 독립 명령의 결과 폴더는 `<runs_dir>/adhoc/<실행_ID>/` 아래에 만들어지며, 명령이 끝날 때 결과 파일 경로를 출력합니다.
+
+전략은 우연한 실수를 줄여 주지만 두 모델 모두가 해결하지 못하는 문제를 풀지는 못합니다. 기계 검사(`Checks`)가 함께 있을 때 효과가 가장 확실합니다.
+
+### 5.1 `single` (기본)
+
+4장에서 설명한 기본 전략(실행 → 기계 검사 → 교차 리뷰 → 재시도)입니다. 통과 기준이 명확한 일반 코드·작업에 씁니다. 작업 파일에 `strategy:`를 적지 않으면 `single`이 적용됩니다.
+
+### 5.2 `refine`
+
+초안을 작성하고, 검사 후 반대 모델이 막는 결함을 지적(`critique-N.md`)하면 그 지적을 반영해 수정하는 과정을 최대 `rounds`회(기본 `3`) 반복합니다. 문서, 분석, 테스트가 없는 코드에 적합합니다.
+
+작업 파일 프런트매터 설정:
+
+```yaml
+---
+id: 010-migration-guide
+strategy: refine
+rounds: 3
+---
+```
+
+독립 명령 실행:
+
+```bash
+python -m llmmanager refine TASK.md --workdir /path/to/repo --rounds 3
+```
+
+### 5.3 `vote`
+
+같은 질문을 서로 볼 수 없는 독립 읽기 전용 세션 `samples`번(기본 `3`, `strong`과 `fast` 교대)에 물어 각자의 근거와 한 줄 답(`ANSWER: ...`)을 모읍니다. 전체 표본의 과반이 같은 답을 내면 통과하고, 합의가 없으면 실패(`합의 없음`)로 기록해 사람이 판단하도록 `answer.md`에 모든 답과 근거를 남깁니다. 원인 분석, 분류, 예/아니오 판단처럼 답이 짧은 질문에 씁니다.
+
+작업 파일 프런트매터 설정:
+
+```yaml
+---
+id: 011-timeout-cause
+strategy: vote
+samples: 3
+---
+```
+
+독립 명령 실행:
+
+```bash
+python -m llmmanager vote TASK.md --workdir /path/to/repo --samples 3
+```
+
+### 5.4 `panel`
+
+서로 다른 관점(기본 `correctness, edge-cases, simplicity`, `lenses` 옵션으로 변경 가능)을 맡은 리뷰어 여러 명을 동시에 실행해 `panel.md`에 결과를 합칩니다. 모든 관점이 `PASS`해야 통과합니다. 완료 전 집중 검토에 씁니다.
+
+작업 파일 프런트매터 설정(작업 후 패널 리뷰):
+
+```yaml
+---
+id: 012-auth-change
+strategy: panel
+lenses: correctness, edge-cases, simplicity
+---
+```
+
+수정 없이 현재 작업 폴더를 검사·패널 리뷰만 하려면 프런트매터에 `review_only: 1`을 추가하거나 독립 명령을 실행합니다(독립 `panel` 명령은 `review_only=1`로 동작합니다).
+
+```bash
+python -m llmmanager panel TASK.md --workdir /path/to/repo
+```
+
+### 5.5 `compete`
+
+후보 `candidates`개(기본 `2`)를 서로 다른 작업 공간(git 저장소면 `git worktree`, 아니면 별도 임시 폴더)에서 서로 다른 접근 지시와 교대 모델로 동시에 만듭니다. 먼저 기계 검사를 통과한 후보만 남기고, 통과 후보가 2개 이상이면 작성자 모델 이름을 가린 채 장단점 비교서(`comparison.md`)를 작성해 1개를 채택합니다. 설계 선택지가 여럿이거나 중요한 작업에 씁니다.
+
+작업 파일 프런트매터 설정:
+
+```yaml
+---
+id: 013-retry-design
+strategy: compete
+candidates: 2
+pick: model
+---
+```
+
+독립 명령 실행:
+
+```bash
+python -m llmmanager compete TASK.md --workdir /path/to/repo --candidates 2 --pick model
+```
+
+판정 모델이 아니라 사람이 직접 고르고 싶으면 `--pick human`을 줍니다. 이 경우 `comparison.md`와 후보별 패치 파일만 남기고 작업 폴더에는 아무것도 적용하지 않습니다.
+
+---
+
+## 6. Hermes로 야간 자동 실행하기
+
+Hermes에 설치된 `llmmanager-run` 스킬은 `python -m llmmanager run`과 `python -m llmmanager report`만 실행하고 보고서를 요약해 전달합니다. Hermes가 작업 파일을 직접 고치거나 수동 재시도를 하지 않도록 제한합니다.
+
+### 6.1 사전 조건
+
+1. `python -m llmmanager install`로 `llmmanager-run` 스킬을 설치합니다.
+2. 예약하려는 작업 폴더에서 `python -m llmmanager run`이 손으로 한 번 정상 실행되는지 확인합니다.
+3. **Hermes 게이트웨이가 실행 중이어야 합니다.** 게이트웨이가 60초마다 스케줄을 확인하므로 꺼져 있으면 예약 작업이 실행되지 않습니다.
+
+### 6.2 예약 등록 및 관리
+
+평일 밤 22시에 실행하도록 등록하는 예시입니다. `--workdir`에는 이미 존재하는 폴더의 절대 경로를 적어야 합니다.
+
+```bash
+hermes cron create "0 22 * * 1-5" "Run the llmmanager queue and relay the report." --skill llmmanager-run --workdir /absolute/path/to/repo --name "llmmanager nightly" --timezone Asia/Seoul
+```
+
+등록한 예약은 다음 명령으로 확인·시험·관리합니다.
+
+```bash
+hermes cron list
+hermes cron status
+hermes cron run "llmmanager nightly"
+hermes cron runs "llmmanager nightly" --limit 20
+hermes cron pause "llmmanager nightly"
+hermes cron resume "llmmanager nightly"
+hermes cron remove "llmmanager nightly"
+```
+
+예약 없이 한 번만 바로 돌려 보려면 작업 폴더로 이동한 뒤 `hermes -z`를 쓸 수 있습니다(단, `hermes -z`가 지시문에 적힌 스킬을 불러오는지는 사내 확인이 필요합니다). 자세한 예시는 `out/hermes/cron-examples.md`에 있습니다.
+
+---
+
+## 7. 피드백 루프 (`feedback`)
+
+사내에서 쓰면서 겪은 문제를 정리해 도구 개선에 반영할 때 `feedback` 명령으로 텍스트 묶음을 만듭니다.
+
+```bash
+python -m llmmanager feedback --out feedback.txt
+```
+
+특정 실행을 지정하려면 `--run <실행_ID>`를 붙입니다. 실패한 작업의 검사·오류 로그 끝부분까지 포함하려면 `--include-logs`를 명시적으로 추가합니다.
+
+```bash
+python -m llmmanager feedback --run 20261130-220000 --out feedback.txt --include-logs
+```
+
+**포함되는 내용**
+
+- `llmmanager`, Python, OS, 설치된 에이전트 버전
+- URL과 키를 뺀 `site.json` 요약(모델 ID, 컨텍스트·출력 한도, 추론 모드, 역할, 한도, 엔진 명령 틀)
+- `probe` 결과와 설정 확인 명령 출력
+- 지정한(또는 최근) 실행의 상태 집계와 작업 ID를 `task-1`, `task-2` 등으로 익명화한 `results.jsonl` 요약
+
+**제외되거나 가려지는 내용**
+
+- 작업 제목, 작업 본문, 프로젝트 소스코드는 포함하지 않습니다.
+- 실패 작업의 로그 끝부분(`checks.txt`, `stderr.log`)은 작업 내용이 섞일 수 있으므로 **기본으로 제외**하며 `--include-logs`를 줄 때만 포함합니다.
+- 서버 호스트 주소는 `<host>`, API 키 값과 `Authorization`/`Bearer` 토큰은 `<key>`, 사용자 홈 폴더 경로는 `~`로 가립니다.
+
+**전달 전 주의:** 생성된 파일을 반드시 직접 열어 사내 반출 금지 정보가 남아 있지 않은지 확인하고, 필요한 부분만 남긴 뒤 전달하세요. 개선된 새 버전을 받으면 2.1절대로 `python -m llmmanager install`을 다시 실행하면 됩니다.
+
+---
+
+## 8. 사내에서 직접 확인해야 하는 항목
+
+공개 문서만으로 확정할 수 없었던 항목입니다. `python -m llmmanager render`를 실행하면 현재 `site.json` 기준으로 확인해야 할 정확한 목록이 `out/INSTALL.md`의 "사내 확인 필요" 절에 정리됩니다.
+
+**OmO Native**
+
+- `~/.omo/agent/models.json`의 스키마가 공개 문서에 없어 자동 생성하지 않습니다. `omo setup`으로 등록하거나 수동 작성해야 합니다.
+- `omo setup`이 OpenCode 2 형식의 `opencode.jsonc`를 정상적으로 읽는지 확인이 필요합니다.
+- `omo.jsonc` 최상위의 `model_profile`과 `reasoning: "high"`가 실제 OmO Native에서 적용되는지 `omo doctor --models`로 확인하세요.
+- `~/.omo/agent/skills/`에 설치된 `llmm-*` 스킬이 OmO Native 스킬 목록에 실제로 표시되는지 확인하세요.
+- OmO Native의 무인 실행 명령은 문서에 없으므로 `llmmanager run`은 OpenCode만 호출합니다.
+
+**OpenCode 2**
+
+- `opencode run --format json`의 이벤트 JSON 구조와 종료 코드 동작은 공개 문서에 예시가 없습니다. `opencode run` 시험 호출이 실패하거나 출력 추출이 어긋나면 `site.json`의 `engines.opencode`에서 `command`나 `output`을 `"text"`로 조정합니다.
+- `opencode.jsonc`의 `instructions` 경로에서 `~`가 홈 폴더로 풀리지 않으면 절대 경로로 바꿔야 합니다.
+- `/llmm-verify`에서 `python -m llmmanager verify`가 종료 코드 `1`로 실패했을 때도 출력이 프롬프트에 그대로 주입되는지 확인이 필요합니다.
+
+**Hermes**
+
+- `delegation.*`, 두 번째 프로바이더의 `providers.<id>.*`, 리스트 값 `skills.external_dirs`는 `hermes config set`에서 키 이름이나 리스트 형식이 거부될 수 있습니다. `hermes config check`로 확인하고, 거부된 키는 `out/hermes/config.yaml`을 참고해 `~/.hermes/config.yaml`에 직접 넣습니다.
+- `auxiliary.<task>.api_key`는 파일에 쓰지 않습니다. 환경변수가 보조 모델에 전달되지 않으면 해당 키를 수동으로 설정해야 합니다.
+- Hermes의 메인 타임아웃과 도구 축소(`agent.disabled_toolsets`)는 자동 생성하지 않으므로 필요 시 사내에서 직접 조정합니다.
+- `hermes -z` 단발 실행이 지시문에 적힌 스킬을 불러오는지 확인이 필요합니다.
+
+---
+
+## 9. 문제 해결
+
+**`probe`에서 `tools` 항목이 실패할 때**
+
+서버가 구조화된 `tool_calls` 대신 일반 텍스트로 도구 호출을 돌려주고 있습니다. 서버 측에 자동 도구 호출 파서 옵션을 켜야 합니다(vLLM 예시: `--enable-auto-tool-choice --tool-call-parser ...`).
+
+**`probe`에서 `models` 실패 또는 `context` 경고가 나올 때**
+
+`probe` 출력에 표시된 실제 모델 ID와 `max_model_len`을 `site.json`에 반영한 뒤 `python -m llmmanager install`을 다시 실행합니다.
+
+**`run` 시작 시 `site file changed since the last install` 또는 `OpenCode config not found`가 나올 때**
+
+`site.json`을 고친 뒤 `install`을 다시 하지 않았거나 `opencode.jsonc`가 아직 설치되지 않았습니다.
+
+```bash
+python -m llmmanager install
+```
+
+를 실행한 뒤 `run`을 다시 돌립니다. 임시로 점검만 건너뛰려면 `--skip-preflight`를 씁니다.
+
+**`run`이 저장소의 모든 작업을 `work folder has uncommitted changes`로 건너뛸 때**
+
+작업 폴더에 커밋되지 않은 변경이나 추적되지 않은 파일이 있습니다. `git status`로 확인해 커밋하거나 정리한 뒤 `run`을 다시 실행합니다.
+
+**`install`이 `opencode.jsonc`나 `omo.jsonc`를 건너뛸 때**
+
+기존 파일에 JSON/JSONC 문법 오류가 있어 덮어쓰지 않고 보호한 것입니다. 해당 파일의 문법을 고치거나 직접 백업한 뒤 삭제하고 `python -m llmmanager install`을 다시 실행합니다.
+
+**`install`이 특정 에이전트를 통째로 건너뛸 때**
+
+해당 에이전트의 설정 폴더(`~/.config/opencode`, `~/.hermes`, `~/.omo`)가 아직 없어 미설치로 판단한 것입니다. 그 에이전트를 한 번 실행해 초기 설정 폴더를 만들거나 폴더를 생성한 뒤 `install`을 다시 실행합니다.
+
+**`command not found: opencode` 등 실행 파일을 찾지 못할 때**
+
+해당 에이전트 CLI가 `PATH`에 있는지 터미널에서 직접 확인합니다. Windows에서 npm으로 설치한 `.cmd`/`.bat` 래퍼는 `llmmanager`가 `PATH`에서 자동으로 찾지만, `PATH`에 없는 위치에 설치되어 있다면 `site.json`의 `engines.opencode.command` 첫 항목에 실행 파일의 전체 경로를 적습니다.
+
+**작업 파일이 실행되지 않거나 형식 오류가 날 때**
+
+`run` 또는 `plan`이 출력하는 오류 메시지에 파일 이름과 누락된 항목이 모두 나열됩니다. `## Goal`이 비어 있지 않은지, `Checks`가 없으면 `Criteria`가 있는지, 프런트매터에 오타 키가 없는지 고친 뒤 `queue/ready/`에 둡니다.
+
+**검사 명령이 멈추고 `timed out`으로 실패할 때**
+
+검사 명령이 사용자 입력을 기다리거나 서버를 띄운 채 종료되지 않으면 제한 시간(`check_timeout_s`) 후 프로세스 트리가 강제 종료되고 실패 처리됩니다. 반드시 스스로 종료되는 단일 명령으로 바꾸고, 원래 오래 걸리는 테스트라면 `site.json`의 `limits.check_timeout_s`를 늘립니다.
+
+**설치 후 에이전트가 이상하게 동작할 때**
+
+```bash
+python -m llmmanager restore
+```
+
+로 직전 백업 상태로 되돌린 뒤 `python -m llmmanager feedback --out feedback.txt`로 상태를 모아 원인을 확인합니다.

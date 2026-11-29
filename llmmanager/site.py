@@ -11,6 +11,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
@@ -34,6 +35,9 @@ ROLE_OPPOSITE = "opposite"  # review only: the model that did not do the work
 ROLE_AUTO = "auto"  # compaction only: fast if its context >= strong's, else strong
 
 FINGERPRINT_MARKER = "llmmanager-fingerprint:"
+
+# Provider ids become config keys ("providers.<id>.base_url"), so no dots or spaces.
+_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 DEFAULT_ROLES: Dict[str, str] = {
     "plan": ALIAS_STRONG,
@@ -280,6 +284,10 @@ def _parse_model(alias: str, data: Any, problems: List[str]) -> Optional[ModelSp
     sampling = data.get("sampling", {})
     if not isinstance(sampling, dict):
         problems.append("%s.sampling must be an object" % where)
+        ok = False
+    provider_id = data.get("provider_id") or "corp"
+    if not isinstance(provider_id, str) or not _ID_RE.match(provider_id):
+        problems.append("%s.provider_id may only contain letters, digits, '-' and '_'" % where)
         ok = False
     if not ok:
         return None

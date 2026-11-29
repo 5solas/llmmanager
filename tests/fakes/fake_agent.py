@@ -68,13 +68,13 @@ def command(python: str = sys.executable) -> List[str]:
 
 def _write_utf8(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8", newline="\n") as handle:
+    with path.open("w", encoding="utf-8", errors="replace", newline="\n") as handle:
         handle.write(text)
 
 
 def _append_utf8(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8", newline="\n") as handle:
+    with path.open("a", encoding="utf-8", errors="replace", newline="\n") as handle:
         handle.write(text)
 
 
@@ -88,7 +88,9 @@ def _file_lock(lock_path: Path, timeout_s: float = 10.0) -> Iterator[None]:
             os.close(file_descriptor)
             acquired = True
             break
-        except FileExistsError:
+        except (FileExistsError, PermissionError):
+            # On Windows, unlinking a lock file leaves a brief delete-pending
+            # window where another process's O_CREAT|O_EXCL raises PermissionError.
             if time.monotonic() >= deadline:
                 raise TimeoutError("timed out waiting for lock file: %s" % lock_path)
             time.sleep(0.01)

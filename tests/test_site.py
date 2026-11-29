@@ -136,6 +136,11 @@ class SiteValidationTest(unittest.TestCase):
         data["models"]["fast"]["base_url"] = "http://other/v1"
         self.assert_problem(data, "different provider_id")
 
+    def test_provider_id_with_a_dot_is_rejected(self):
+        data = example_site_dict()
+        data["models"]["strong"]["provider_id"] = "corp.main"
+        self.assert_problem(data, "provider_id may only contain")
+
     def test_engine_command_needs_prompt_placeholder(self):
         data = example_site_dict()
         data["engines"]["opencode"]["command"] = ["opencode", "run"]

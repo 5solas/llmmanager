@@ -21,6 +21,7 @@ from llmmanager.contracts import (
     KIND_OWNED,
     Artifact,
 )
+from llmmanager.errors import SiteError
 from llmmanager.site import ALIAS_FAST, THINKING_OFF, THINKING_TOGGLE, ModelSpec, Provider, Site
 
 SCHEMA_URL = "https://opencode.ai/config.json"
@@ -28,16 +29,28 @@ PROVIDER_PACKAGE = "@opencode/ai/providers/openai-compatible"
 DENIED_SHELL = ("git push *", "git reset --hard *", "git clean *", "rm -rf /*", "sudo *")
 COMMANDS = ("llmm-spec", "llmm-split", "llmm-verify", "llmm-review")
 
-CONFIG_NOTE = (
-    "모델 variants의 body가 모델 body와 합쳐지는지 문서에 없어 샘플링 값을 각 변형에도 넣었다. "
-    "instructions 경로의 ~ 가 홈 폴더로 풀리는지도 문서에 없다. 풀리지 않으면 절대 경로로 바꾼다."
-)
+CONFIG_NOTE = "instructions 경로의 ~ 가 홈 폴더로 풀리는지 문서에 없다. 풀리지 않으면 절대 경로로 바꾼다."
 VERIFY_NOTE = (
     "검사가 실패해 `python -m llmmanager verify`가 0이 아닌 코드로 끝날 때도 "
     "그 출력이 프롬프트에 들어가는지는 문서에 없다."
 )
 
-_PLAIN_SCALAR = re.compile(r"[A-Za-z0-9_./#-]+")
+
+# The site file's rule for provider ids, matched against the whole string. The id is written
+# unquoted into agent frontmatter and used as a config key, so build() does not rely on the
+# site file check alone.
+_PROVIDER_ID = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def _check_provider_ids(site: Site) -> None:
+    problems = [
+        "models.%s.provider_id may only contain letters, digits, '-' and '_'" % spec.alias
+        for provider in site.providers()
+        for spec in provider.models
+        if not _PROVIDER_ID.fullmatch(provider.id)
+    ]
+    if problems:
+        raise SiteError(problems)
 
 
 def _rule(action: str, resource: str, effect: str) -> Dict[str, str]:
@@ -119,6 +132,8 @@ def _config(site: Site) -> Dict[str, Any]:
             "compaction": {"model": _role_ref(site, "compaction")},
         },
         "instructions": [_under(site.paths["opencode_dir"], "llmm-protocol.md")],
+        # Explicit entry, so a skills folder outside the default locations is still discovered.
+        "skills": [site.paths["skills_dir"]],
         "compaction": {"auto": True, "buffer": "20%"},
         "permissions": [_rule("external_directory", "*", "ask")] + _shell_denies(),
     }
@@ -150,7 +165,7 @@ def _agent_text(
         "# " + site.fingerprint_line(),
         "description: " + description,
         "mode: " + mode,
-        "model: " + (model if _PLAIN_SCALAR.fullmatch(model) else json.dumps(model)),
+        "model: " + model,
     ]
     if steps is not None:
         lines.append("steps: %d" % steps)
@@ -165,7 +180,8 @@ def _agent_text(
 
 
 def build(site: Site) -> List[Artifact]:
-    """All OpenCode artifacts for this site."""
+    """All OpenCode artifacts for this site. Raises :class:`SiteError` for a provider id it cannot write."""
+    _check_provider_ids(site)
     opencode_dir = site.paths["opencode_dir"]
     queue = _queue_dir(site)
     draft_dir = queue + "/draft"

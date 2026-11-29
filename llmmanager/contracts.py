@@ -158,17 +158,26 @@ class CheckReport:
         return [item for item in self.items if not item.ok]
 
     def summary(self, max_chars: int = 4000) -> str:
-        """Text for feeding failures back to the model, truncated at the head."""
+        """Text for feeding results back to the model.
+
+        Every check keeps its header line and the first line of its detail
+        (exit code, timeout or reason). Only the output below that is cut, to
+        its tail, sharing ``max_chars`` between the failing checks.
+        """
+        failing = [item for item in self.items if not item.ok and item.detail]
+        budget = max(200, max_chars // len(failing)) if failing else 0
         lines: List[str] = []
         for item in self.items:
             mark = "PASS" if item.ok else "FAIL"
             lines.append("[%s] %s: %s" % (mark, item.kind, item.target))
             if not item.ok and item.detail:
-                lines.append(item.detail.rstrip())
-        text = "\n".join(lines)
-        if len(text) > max_chars:
-            text = "...(truncated)...\n" + text[-max_chars:]
-        return text
+                first, _, rest = item.detail.rstrip().partition("\n")
+                lines.append(first)
+                if rest:
+                    if len(rest) > budget:
+                        rest = "...(truncated)...\n" + rest[-budget:]
+                    lines.append(rest)
+        return "\n".join(lines)
 
 
 # --------------------------------------------------------------------------
@@ -227,9 +236,31 @@ class Verdict:
 
 
 class GitWorkspaceProtocol(Protocol):
-    """Safe git operations on one working directory. ``llmmanager.gitsafe.GitWorkspace`` implements it."""
+    """Safe git operations on one repository. ``llmmanager.gitsafe.GitWorkspace`` implements it.
+
+    A workspace is created from any folder inside a work tree, and every
+    operation applies to the WHOLE repository (git runs at ``toplevel()``),
+    never to the sub-folder alone. Callers that handle several work folders
+    must use one workspace per ``toplevel()``.
+    """
 
     def is_repo(self) -> bool: ...
+
+    def toplevel(self) -> Path:
+        """The root folder of the work tree."""
+        ...
+
+    def head_commit(self) -> str:
+        """Full hash of the current commit."""
+        ...
+
+    def ensure_excluded(self, paths: Sequence[Path]) -> None:
+        """Make git ignore these paths locally by adding them to ``.git/info/exclude``.
+
+        Paths outside the work tree are skipped. Used for the queue and run
+        folders, so they never make the tree dirty and are never cleaned.
+        """
+        ...
 
     def is_clean(self) -> bool: ...
 
@@ -243,8 +274,14 @@ class GitWorkspaceProtocol(Protocol):
         """Stage everything and commit. Returns the commit hash, or "" when there was nothing to commit."""
         ...
 
-    def save_patch(self, dest: Path) -> bool:
-        """Write uncommitted changes (tracked and untracked) as a patch. False when there are none."""
+    def save_patch(self, dest: Path, base: Optional[str] = None) -> bool:
+        """Write changes as a patch. False (and no file) when there are none.
+
+        Without ``base``: uncommitted changes, tracked and untracked.
+        With ``base`` (a commit): everything that differs from that commit,
+        including commits made since, plus uncommitted and untracked changes.
+        Paths in the patch are relative to ``toplevel()``.
+        """
         ...
 
     def discard_changes(self) -> None:
@@ -264,7 +301,7 @@ class GitWorkspaceProtocol(Protocol):
     def remove_worktree(self, path: Path, delete_branch: bool = True) -> None: ...
 
     def apply_patch(self, patch: Path) -> None:
-        """Apply a patch written by ``save_patch`` to this working directory. Raises GitError on conflict."""
+        """Apply a patch written by ``save_patch`` at ``toplevel()``. Raises GitError on conflict."""
         ...
 
 
@@ -301,6 +338,7 @@ class TaskResult:
     attempts: List[AttemptRecord] = field(default_factory=list)
     duration_s: float = 0.0
     reason: str = ""
+    workdir: str = ""  # the work folder the task ran in
     branch: str = ""
     commit: str = ""
     extra: Dict[str, Any] = field(default_factory=dict)  # strategy-specific (comparison path, vote tally ...)

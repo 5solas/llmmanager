@@ -52,6 +52,27 @@ class RedactTest(TempHomeCase):
         out = redact("proxy http://user:pw@proxy.example:3128/ used", self.site)
         self.assertEqual(out, "proxy http://<host>/ used")
 
+    def test_punctuation_after_a_url_without_a_path_is_kept(self):
+        out = redact("failed (http://other.corp:8000), retrying", self.site)
+        self.assertEqual(out, "failed (http://<host>), retrying")
+        out = redact("see http://other.corp. Then [https://10.1.2.3:8443]; done", self.site)
+        self.assertEqual(out, "see http://<host>. Then [https://<host>]; done")
+
+    def test_bracketed_ipv6_host_is_replaced_whole(self):
+        out = redact("GET http://[::1]:8000/v1 and (http://[fe80::1]).", self.site)
+        self.assertEqual(out, "GET http://<host>/v1 and (http://<host>).")
+
+    def test_urls_in_a_list_without_spaces_all_lose_their_hosts(self):
+        for sep in (",", ";", "|"):
+            out = redact("list http://a.corp:1%shttp://b.corp:2 end" % sep, self.site)
+            self.assertNotIn("a.corp", out, msg=repr(sep))
+            self.assertNotIn("b.corp", out, msg=repr(sep))
+        out = redact("list http://a.corp:1,http://b.corp:2 end", self.site)
+        self.assertEqual(out, "list http://<host>,http://<host> end")
+        out = redact("--endpoints=http://a:2379;HTTPS://b.corp:2379/v3;http://u:p@c.corp,", self.site)
+        self.assertEqual(out, "--endpoints=http://<host>;HTTPS://<host>/v3;http://<host>,")
+        self.assertEqual(redact(out, self.site), out)
+
     def test_model_host_without_scheme_is_replaced(self):
         out = redact("connection refused: %s:8000 (LLM.Corp.Example)" % HOST, self.site)
         self.assertNotIn(HOST, out.lower())
@@ -89,6 +110,19 @@ class RedactTest(TempHomeCase):
         with mock.patch.object(Path, "home", return_value=real):
             out = redact("cwd %s" % (real / "work"), self.site)
         self.assertEqual(out, "cwd ~%swork" % os.sep)
+
+    def test_home_path_is_not_replaced_inside_a_longer_folder_name(self):
+        with mock.patch.object(Path, "home", return_value=self.home):
+            for tail in ("stead", "2", "_old", "-old", ".bak"):
+                sibling = "%s%s%sfile.py" % (self.home, tail, os.sep)
+                self.assertEqual(redact("open %s" % sibling, self.site), "open %s" % sibling)
+                sibling = "%s%s/file.py" % (self.home.as_posix(), tail)
+                self.assertEqual(redact("open %s" % sibling, self.site), "open %s" % sibling)
+
+    def test_home_path_followed_by_punctuation_becomes_tilde(self):
+        with mock.patch.object(Path, "home", return_value=self.home):
+            out = redact("cd %s. Then (%s), '%s': %s" % ((self.home,) * 4), self.site)
+        self.assertEqual(out, "cd ~. Then (~), '~': ~")
 
     def test_authorization_header_value_is_replaced(self):
         out = redact("Authorization: Bearer abc.DEF-123_x\nnext line", self.site)
@@ -165,10 +199,13 @@ class BuildFeedbackTest(TempHomeCase):
                 handle.write(json.dumps(row, ensure_ascii=False) + "\n")
         return run
 
+    def write_task_file(self, run, task_id, rel, text):
+        path = run / "tasks" / task_id / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
     def write_log(self, run, task_id, attempt, name, text):
-        folder = run / "tasks" / task_id / ("attempt-%d" % attempt)
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / name).write_text(text, encoding="utf-8")
+        self.write_task_file(run, task_id, "attempt-%d/%s" % (attempt, name), text)
 
     def mixed_run(self, run_id="20261130-010203"):
         rows = [
@@ -279,11 +316,12 @@ class BuildFeedbackTest(TempHomeCase):
 
     def test_task_ids_are_replaced_and_private_fields_left_out(self):
         self.mixed_run()
-        text = self.build()
-        for alias in ("task-1", "task-2", "task-3"):
-            self.assertIn('"task": "%s"' % alias, text)
-        for hidden in ("001-setup", LONG_ID, "004-docs", "Titan", "waiting for", "private-extra-value", "abc1234"):
-            self.assertNotIn(hidden, text)
+        for include_logs in (False, True):
+            text = self.build(include_logs=include_logs)
+            for alias in ("task-1", "task-2", "task-3"):
+                self.assertIn('"task": "%s"' % alias, text)
+            for hidden in ("001-setup", LONG_ID, "004-docs", "Titan", "waiting for", "private-extra-value", "abc1234"):
+                self.assertNotIn(hidden, text)
 
     def test_result_lines_keep_status_strategy_models_durations_and_first_failure_lines(self):
         self.mixed_run()
@@ -304,18 +342,69 @@ class BuildFeedbackTest(TempHomeCase):
 
     def test_failed_task_log_tails_come_from_the_last_attempt(self):
         self.mixed_run()
-        text = self.build()
+        text = self.build(include_logs=True)
         self.assertIn("LAST-CHECKS-LINE for task-2", text)
         self.assertIn("LAST-STDERR-LINE", text)
         self.assertIn("connect http://<host>/v1 refused", text)
         self.assertNotIn("FIRST-ATTEMPT-LOG", text)
         self.assertNotIn("PASSED-TASK-LOG", text)
 
+    def test_failed_task_logs_are_left_out_unless_asked_for(self):
+        self.mixed_run()
+        text = self.build()
+        for hidden in ("LAST-CHECKS-LINE", "LAST-STDERR-LINE", "(tail)"):
+            self.assertNotIn(hidden, text)
+        note = text.split("==")[0]
+        self.assertIn("로그는 넣지 않았습니다", note)
+        self.assertIn("--include-logs", note)
+
+    def test_note_says_that_logs_are_included_when_asked_for(self):
+        note = self.build(include_logs=True).split("==")[0]
+        self.assertIn("공유하기 전에", note.splitlines()[0])
+        self.assertIn("checks.txt", note)
+        self.assertIn("stderr.log", note)
+        self.assertIn("끝부분을 넣었습니다", note)
+        self.assertNotIn("넣지 않았습니다", note)
+
+    def test_logs_are_found_wherever_a_strategy_wrote_them(self):
+        run = self.write_run("r1", [{"task_id": "t", "status": "failed", "attempts": []}])
+        logs = {
+            "attempt-2/checks.txt": "REFINE-CHECKS",
+            "attempt-2/critique/retry/stderr.log": "CRITIC-STDERR",
+            "attempt-2/lens-1/stderr.log": "LENS-STDERR",
+            "cand-A/checks.txt": "CAND-A-CHECKS",
+            "cand-B/stderr.log": "CAND-B-STDERR",
+            "judge/stderr.log": "JUDGE-STDERR",
+            "sample-2/stderr.log": "SAMPLE-STDERR",
+        }
+        for rel, mark in logs.items():
+            self.write_task_file(run, "t", rel, mark)
+        self.write_task_file(run, "t", "attempt-1/lens-1/stderr.log", "OLD-ATTEMPT-LOG")
+        self.write_task_file(run, "t", "attempt-2/brief.md", "BRIEF-TEXT")
+        text = self.build(include_logs=True)
+        for rel, mark in logs.items():
+            self.assertIn("--- task-1 %s (tail) ---\n%s\n" % (rel, mark), text)
+        self.assertNotIn("OLD-ATTEMPT-LOG", text)
+        self.assertNotIn("BRIEF-TEXT", text)
+        self.assertEqual([line for line in text.splitlines() if line.endswith("(tail) ---")],
+                         ["--- task-1 %s (tail) ---" % rel for rel in logs])
+
+    def test_checkouts_of_the_work_below_a_task_folder_are_not_searched(self):
+        run = self.write_run("r1", [{"task_id": "t", "status": "failed", "attempts": []}])
+        self.write_task_file(run, "t", "cand-A/stderr.log", "CAND-A-STDERR")
+        for rel in ("cand-A/wt/checks.txt", "cand-A/wt/src/stderr.log", "cand-B/work/checks.txt",
+                    "cand-B/work/logs/stderr.log", "cand-C/tree/stderr.log", "cand-C/tree/src/checks.txt"):
+            self.write_task_file(run, "t", rel, "USER-FILE")
+        self.write_task_file(run, "t", "cand-C/tree/.git", "gitdir: elsewhere")
+        text = self.build(include_logs=True)
+        self.assertIn("CAND-A-STDERR", text)
+        self.assertNotIn("USER-FILE", text)
+
     def test_last_attempt_is_chosen_by_number_not_by_name_order(self):
         run = self.write_run("r1", [{"task_id": "t", "status": "error", "attempts": []}])
         self.write_log(run, "t", 9, "checks.txt", "NINTH")
         self.write_log(run, "t", 10, "checks.txt", "TENTH")
-        text = self.build()
+        text = self.build(include_logs=True)
         self.assertIn("TENTH", text)
         self.assertNotIn("NINTH", text)
         self.assertIn("error=1", text)
@@ -323,7 +412,7 @@ class BuildFeedbackTest(TempHomeCase):
     def test_log_tail_is_limited_to_max_log_chars(self):
         run = self.write_run("r1", [{"task_id": "t", "status": "failed", "attempts": []}])
         self.write_log(run, "t", 1, "checks.txt", "HEAD-MARK " + "x" * 500 + " TAIL-MARK")
-        text = self.build(max_log_chars=50)
+        text = self.build(max_log_chars=50, include_logs=True)
         self.assertIn("TAIL-MARK", text)
         self.assertNotIn("HEAD-MARK", text)
         self.assertNotIn("x" * 51, text)
@@ -333,7 +422,7 @@ class BuildFeedbackTest(TempHomeCase):
         run = self.write_run("r1", [{"task_id": "001-x", "status": "failed", "attempts": []}])
         self.write_log(run, "001-x", 1, "stderr.log", "padding " * 20 + KEY + " end")
         with mock.patch.dict(os.environ, {"CORP_LLM_API_KEY": KEY}):
-            text = self.build(max_log_chars=len(" end") + 6)
+            text = self.build(max_log_chars=len(" end") + 6, include_logs=True)
         self.assertNotIn(KEY[-6:], text)
         self.assertIn("<key> end", text)
 
@@ -341,7 +430,7 @@ class BuildFeedbackTest(TempHomeCase):
         run = self.write_run("r1", [{"task_id": "value", "status": "failed", "attempts": []}])
         self.write_log(run, "value", 1, "checks.txt", "token %s rejected" % KEY)
         with mock.patch.dict(os.environ, {"CORP_LLM_API_KEY": KEY}):
-            text = self.build()
+            text = self.build(include_logs=True)
         self.assertIn("token <key> rejected", text)
         self.assertNotIn("s3cr3t", text)
 
@@ -373,7 +462,7 @@ class BuildFeedbackTest(TempHomeCase):
         run = self.write_run("r1", [{"task_id": "test", "status": "failed", "attempts": [attempt]}])
         self.write_log(run, "test", 1, "checks.txt", checks)
         self.write_log(run, "test", 1, "stderr.log", "open test.py, latest.txt and my-test-file: exit 1.5")
-        text = self.build()
+        text = self.build(include_logs=True)
         self.assertIn(checks, text)
         self.assertIn("open test.py, latest.txt and my-test-file: exit 1.5", text)
         row = [json.loads(line) for line in text.splitlines() if line.startswith('{"task"')][0]
@@ -389,7 +478,7 @@ class BuildFeedbackTest(TempHomeCase):
             "read ready/test.md\nwrote tasks\\test\\attempt-1\\brief.md\nllmmanager: test Add a thing\n"
             "task test: stopped in test.\nwaiting for test...\ntest",
         )
-        text = self.build()
+        text = self.build(include_logs=True)
         for expected in (
             "read ready/task-1.md",
             "wrote tasks\\task-1\\attempt-1\\brief.md",
@@ -403,7 +492,7 @@ class BuildFeedbackTest(TempHomeCase):
     def test_task_id_in_a_candidate_branch_name_is_replaced(self):
         run = self.write_run("r1", [{"task_id": LONG_ID, "status": "failed", "attempts": []}])
         self.write_log(run, LONG_ID, 1, "stderr.log", "fatal: 'llmmanager/r1-%s-B' is already checked out" % LONG_ID)
-        text = self.build()
+        text = self.build(include_logs=True)
         self.assertIn("fatal: 'llmmanager/r1-task-1-B' is already checked out", text)
         self.assertNotIn(LONG_ID, text)
 
@@ -424,14 +513,14 @@ class BuildFeedbackTest(TempHomeCase):
         run = self.write_run("r1", rows)
         self.write_log(run, "b-second", 1, "checks.txt", "SECOND-TASK-LOG")
         self.write_log(run, "c-third", 1, "stderr.log", "THIRD-TASK-LOG")
-        text = self.build()
+        text = self.build(include_logs=True)
         self.assertIn("counts: total=3 passed=1 failed=1 skipped=0 error=1", text)
         parsed = [json.loads(line) for line in text.split("\n") if line.startswith('{"task"')]
         self.assertEqual([row["task"] for row in parsed], ["task-1", "task-2", "task-3"])
         self.assertEqual([row["status"] for row in parsed], ["passed", "failed", "error"])
         self.assertEqual(parsed[1]["attempts"][0]["failure"], "checks failed")
-        self.assertIn("--- task-2 attempt-1 checks.txt (tail) ---\nSECOND-TASK-LOG", text)
-        self.assertIn("--- task-3 attempt-1 stderr.log (tail) ---\nTHIRD-TASK-LOG", text)
+        self.assertIn("--- task-2 attempt-1/checks.txt (tail) ---\nSECOND-TASK-LOG", text)
+        self.assertIn("--- task-3 attempt-1/stderr.log (tail) ---\nTHIRD-TASK-LOG", text)
 
     def test_failed_task_without_log_files_is_fine(self):
         self.write_run("r1", [{"task_id": "t", "status": "failed", "attempts": []}])
@@ -471,11 +560,49 @@ class BuildFeedbackTest(TempHomeCase):
         self.assertIn("== run 20261129-000000 ==", older)
         self.assertIn("failed=1", older)
 
+    def test_latest_run_counts_the_number_after_a_repeated_run_id(self):
+        # Runs started in the same second get "-2", "-3" ...; "-10" is newer than "-9".
+        base = "20261130-010203"
+        for run_id in [base] + ["%s-%d" % (base, number) for number in range(2, 11)]:
+            self.write_run(run_id, [{"task_id": "a", "status": "passed", "attempts": []}])
+        self.assertIn("== run %s-10 ==" % base, self.build())
+        self.write_run("20261130-010204", [{"task_id": "a", "status": "passed", "attempts": []}])
+        self.assertIn("== run 20261130-010204 ==", self.build())
+
+    def test_latest_run_is_the_one_runstate_calls_latest(self):
+        from llmmanager import runstate
+
+        for run_id in ("20261130-010203", "20261130-010203-2", "20261130-010203-9", "20261130-010203-10",
+                       "20261130-010203-11", "20261129-235959-12", "manual-run", "20261130-010203-x"):
+            self.write_run(run_id, [])
+            self.assertIn("== run %s ==" % runstate.latest_run(self.runs).run_id, self.build(), msg=run_id)
+
     def test_unknown_run_id_raises_a_user_error(self):
         self.write_run("r1", [])
         with self.assertRaises(LlmManagerError) as caught:
             self.build(run_id="nope")
         self.assertIn("nope", str(caught.exception))
+
+    def test_run_id_that_is_not_a_plain_folder_name_is_rejected(self):
+        run = self.write_run("r1", [{"task_id": "a", "status": "passed", "attempts": []}])
+        (run / "tasks").mkdir()
+        outside = self.temp / "outside"
+        outside.mkdir()
+        (outside / "results.jsonl").write_text('{"task_id": "x", "status": "failed"}\n', encoding="utf-8")
+        for bad in ("", ".", "..", "../outside", "..\\outside", "r1/..", "r1/tasks", "r1\\tasks", str(outside), ".. ", "r1\0"):
+            with self.assertRaises(LlmManagerError, msg=repr(bad)) as caught:
+                self.build(run_id=bad)
+            self.assertNotIn("\n", str(caught.exception))
+
+    def test_adhoc_folder_is_not_a_run(self):
+        self.write_run("adhoc/20261130-999999", [{"task_id": "a", "status": "failed", "attempts": []}])
+        self.assertIn("no runs found", self.build())
+        self.write_run("20261130-000000", [{"task_id": "a", "status": "passed", "attempts": []}])
+        text = self.build()
+        self.assertIn("== run 20261130-000000 ==", text)
+        self.assertNotIn("adhoc", text)
+        with self.assertRaises(LlmManagerError):
+            self.build(run_id="adhoc")
 
     def test_runs_folder_missing_or_empty_says_no_runs(self):
         missing = self.build()
@@ -487,7 +614,7 @@ class BuildFeedbackTest(TempHomeCase):
     def test_whole_bundle_is_redacted(self):
         run = self.mixed_run()
         self.write_log(run, LONG_ID, 2, "checks.txt", "open %s failed" % (self.home / "work" / "a.py"))
-        text = self.build(tool_versions={"opencode": "2.0 (%s)" % self.home})
+        text = self.build(tool_versions={"opencode": "2.0 (%s)" % self.home}, include_logs=True)
         self.assertNotIn(str(self.home), text)
         self.assertIn("opencode: 2.0 (~)", text)
         self.assertIn("open ~%swork%sa.py failed" % (os.sep, os.sep), text)

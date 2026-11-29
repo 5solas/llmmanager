@@ -223,8 +223,6 @@ class SummaryBudgetTests(ChecksTestCase):
         run = FakeRun({"pytest -q": proc(returncode=1, stdout=output)})
         report = run_checks(make_task(["gone.txt"], ["pytest -q"]), self.workdir, timeout_s=5, run=run)
         summary = report.summary()
-        self.assertLessEqual(len(summary), 4000)
-        self.assertGreater(len(summary), 3900)
         self.assertTrue(
             summary.startswith(
                 "[FAIL] deliverable: gone.txt\nmissing\n"
@@ -235,7 +233,7 @@ class SummaryBudgetTests(ChecksTestCase):
         self.assertTrue(summary.endswith("line\nline\nAssertionError: 1 != 2"), summary[-200:])
         self.assertEqual(summary.count("...(truncated)..."), 1)
 
-    def test_budget_is_shared_between_failing_commands_and_short_output_stays_whole(self):
+    def test_every_failing_command_keeps_its_reason_and_tail_and_short_output_stays_whole(self):
         run = FakeRun(
             {
                 "lint": proc(returncode=2, stdout="E501 line too long\n"),
@@ -245,7 +243,6 @@ class SummaryBudgetTests(ChecksTestCase):
         )
         task = make_task(checks=["lint", "unit", "fine", "e2e"])
         summary = run_checks(task, self.workdir, timeout_s=5, run=run).summary()
-        self.assertLessEqual(len(summary), 4000)
         self.assertTrue(
             summary.startswith(
                 "[FAIL] command: lint\nexit code 2\nE501 line too long\n"
@@ -258,35 +255,24 @@ class SummaryBudgetTests(ChecksTestCase):
             summary,
         )
         self.assertTrue(summary.endswith("eee\nE2E-END"), summary[-200:])
-        self.assertIn("u" * 1500, summary)
-        self.assertIn("e" * 1500, summary)
 
-    def test_smaller_budget_is_respected_and_keeps_the_header_lines(self):
-        run = FakeRun({"pytest -q": proc(returncode=1, stdout="x" * 3000 + "\nLAST LINE\n")})
-        report = run_checks(make_task(["gone.txt"], ["pytest -q"]), self.workdir, timeout_s=5, run=run)
-        summary = report.summary(max_chars=300)
-        self.assertLessEqual(len(summary), 300)
-        self.assertIn("[FAIL] deliverable: gone.txt\nmissing", summary)
-        self.assertIn("[FAIL] command: pytest -q\nexit code 1\n...(truncated)...\n", summary)
-        self.assertTrue(summary.endswith("xxx\nLAST LINE"))
-
-    def test_summary_that_fits_is_the_contract_summary(self):
+    def test_summary_is_the_contract_summary(self):
         run = FakeRun({"pytest -q": proc(returncode=1, stdout="b" * 3000, stderr="1 failed\n")})
         report = run_checks(make_task(["gone.txt"], ["ok", "pytest -q"]), self.workdir, timeout_s=5, run=run)
         self.assertIsInstance(report, CheckReport)
-        self.assertEqual(report.summary(), CheckReport(list(report.items)).summary())
-        self.assertNotIn("truncated", report.summary())
+        plain = CheckReport(list(report.items))
+        self.assertEqual(report.summary(), plain.summary())
+        for max_chars in (300, 20):
+            with self.subTest(max_chars=max_chars):
+                self.assertEqual(report.summary(max_chars=max_chars), plain.summary(max_chars=max_chars))
 
-    def test_budget_too_small_for_the_header_lines_falls_back_to_the_contract_summary(self):
-        run = FakeRun({"pytest -q": proc(returncode=1, stdout="x" * 3000)})
-        report = run_checks(make_task(["gone.txt"], ["pytest -q"]), self.workdir, timeout_s=5, run=run)
-        self.assertEqual(report.summary(max_chars=20), CheckReport(list(report.items)).summary(max_chars=20))
-
-    def test_item_detail_keeps_the_full_4000_char_tail(self):
+    def test_output_already_cut_in_the_detail_is_whole_and_marked_once_in_the_summary(self):
         run = FakeRun({"pytest -q": proc(returncode=1, stdout="a" * 3000 + "b" * 4000)})
         report = run_checks(make_task(checks=["pytest -q"]), self.workdir, timeout_s=5, run=run)
-        report.summary()
         self.assertEqual(report.items[0].detail, "exit code 1\n...(truncated)...\n" + "b" * 4000)
+        self.assertEqual(
+            report.summary(), "[FAIL] command: pytest -q\nexit code 1\n...(truncated)...\n" + "b" * 4000
+        )
 
 
 class DefaultRunTests(ChecksTestCase):

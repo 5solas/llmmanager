@@ -43,6 +43,35 @@ class VerdictTest(unittest.TestCase):
     def test_passing_word_is_not_a_verdict(self):
         self.assertFalse(parse_verdict("VERDICT: PASSING maybe").well_formed)
 
+    def test_pass_without_reasons_is_well_formed(self):
+        verdict = parse_verdict("All criteria are met.\nVERDICT: PASS")
+        self.assertTrue(verdict.passed)
+        self.assertTrue(verdict.well_formed)
+        self.assertEqual(verdict.reasons, [])
+
+    def test_echoed_format_alone_is_not_a_verdict(self):
+        from llmmanager.brief import REVIEW_FORMAT
+
+        verdict = parse_verdict("I read the brief:\n" + REVIEW_FORMAT)
+        self.assertFalse(verdict.well_formed)
+        self.assertFalse(verdict.passed)
+        self.assertEqual(verdict.reasons, [])
+
+    def test_real_verdict_before_an_echoed_format_wins(self):
+        from llmmanager.brief import REVIEW_FORMAT
+
+        verdict = parse_verdict("REASONS:\n- all good\nVERDICT: PASS\n\nThe brief said:\n" + REVIEW_FORMAT)
+        self.assertTrue(verdict.passed)
+        self.assertEqual(verdict.reasons, ["all good"])
+
+    def test_real_verdict_after_an_echoed_format_wins_and_has_no_placeholder_reason(self):
+        from llmmanager.brief import REVIEW_FORMAT
+
+        verdict = parse_verdict(REVIEW_FORMAT + "\n\nREASONS:\n- retry.py is missing\nVERDICT: FAIL")
+        self.assertFalse(verdict.passed)
+        self.assertTrue(verdict.well_formed)
+        self.assertEqual(verdict.reasons, ["retry.py is missing"])
+
 
 class MarkerTest(unittest.TestCase):
     def test_last_marker_value(self):
@@ -56,6 +85,11 @@ class MarkerTest(unittest.TestCase):
 
     def test_decorated_marker(self):
         self.assertEqual(parse_marker("**WINNER:** `A`", "WINNER"), "A")
+
+    def test_placeholder_value_is_skipped(self):
+        self.assertIsNone(parse_marker("End with:\nANSWER: <short answer>", "ANSWER"))
+        self.assertEqual(parse_marker("ANSWER: 7\nFormat was:\nANSWER: <short answer>", "ANSWER"), "7")
+        self.assertEqual(parse_marker("WINNER: <letter>\nso\nWINNER: B", "WINNER"), "B")
 
 
 class BriefTest(unittest.TestCase):

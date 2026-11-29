@@ -82,6 +82,18 @@ def owned(relpath, dest, agent=AGENT_SKILLS):
     return Artifact(agent=agent, relpath=relpath, content="x\n", kind=KIND_OWNED, dest=dest)
 
 
+def site_check_items(text):
+    """The on-site check list of an INSTALL.md as [(note, [the lines saying where it applies])]."""
+    section = text.split("## 사내 확인 필요", 1)[1].split("\n## ", 1)[0]
+    items = []
+    for line in section.splitlines():
+        if line.startswith("- "):
+            items.append((line[2:], []))
+        elif line.startswith("  - "):
+            items[-1][1].append(line[4:])
+    return items
+
+
 class RenderAllTest(unittest.TestCase):
     def setUp(self):
         from llmmanager import render
@@ -364,14 +376,93 @@ class InstallDocTest(unittest.TestCase):
         self.assertIn("python -m llmmanager restore", self.text)
 
     def test_site_check_list_has_every_note_and_every_unverified_setting(self):
-        section = self.text.split("## 사내 확인 필요", 1)[1].split("\n## ", 1)[0]
-        items = [line for line in section.splitlines() if line.startswith("- ")]
+        items = site_check_items(self.text)
         self.assertEqual(len(items), 4)
-        self.assertTrue(any("permissions key spelling was read from one page only" in i for i in items))
-        self.assertTrue(any("the gateway must be running" in i and "hermes/cron-examples.md" in i for i in items))
-        self.assertTrue(any("delegation.model" in i and "key read from a summary only" in i for i in items))
-        self.assertTrue(any("skills.external_dirs" in i for i in items))
-        self.assertFalse(any("model.provider" in i for i in items))
+        places = dict(items)
+        self.assertEqual(
+            places["permissions key spelling was read from one page only"], ["`opencode/opencode.jsonc`"]
+        )
+        self.assertEqual(places["the gateway must be running"], ["`hermes/cron-examples.md`"])
+        (delegation,) = places["key read from a summary only"]
+        self.assertIn("`hermes/config.yaml`", delegation)
+        self.assertIn("`delegation.model`", delegation)
+        (unnoted,) = [where for note, where in items if any("skills.external_dirs" in line for line in where)]
+        self.assertEqual(len(unnoted), 1)
+        self.assertIn("`hermes/config.yaml`", unnoted[0])
+        self.assertNotIn("model.provider", self.text.split("## 사내 확인 필요", 1)[1])
+
+    def test_note_shared_by_several_files_is_printed_once_with_those_files(self):
+        from llmmanager.render import installdoc
+
+        shared = "설치 후 OmO Native의 스킬 목록에 `llmm-` 스킬이 보이는지 확인합니다."
+        other = "경로의 ~ 가 풀리지 않으면 절대 경로로 바꿉니다."
+        names = ["llmm-vote", "llmm-refine", "llmm-split"]
+        artifacts = []
+        for name in names:
+            artifact = owned("omo/skills/%s/SKILL.md" % name, "~/.omo/agent/skills/%s/SKILL.md" % name, AGENT_OMO)
+            artifact.note = shared
+            artifacts.append(artifact)
+        artifacts[1].note = "설치 후 OmO Native의 스킬 목록에\n`llmm-` 스킬이 보이는지 확인합니다.  "
+        last = owned("opencode/llmm-protocol.md", "~/.config/opencode/llmm-protocol.md", AGENT_OPENCODE)
+        last.note = other
+        text = installdoc.build(self.site, artifacts + [last]).content
+        self.assertEqual(
+            site_check_items(text),
+            [
+                (shared, ["`omo/skills/%s/SKILL.md`" % name for name in names]),
+                (other, ["`opencode/llmm-protocol.md`"]),
+            ],
+        )
+        self.assertEqual(text.count(shared), 1)
+
+    def test_settings_with_the_same_note_are_one_item_listing_their_keys(self):
+        from llmmanager.render import installdoc
+
+        note = "키 이름을 요약 문서에서만 확인했습니다."
+        settings = [
+            HermesSetting("model.provider", "custom"),
+            HermesSetting("delegation.model", "nemotron", verified=False, note=note),
+            HermesSetting("delegation.base_url", "http://127.0.0.1/v1", verified=False, note=note),
+            HermesSetting("providers.b.api_mode", "chat_completions", verified=False),
+            HermesSetting("skills.external_dirs", ["~/.agents/skills"], verified=False),
+        ]
+        artifact = Artifact(
+            agent=AGENT_HERMES, relpath="hermes/config.yaml", content="# yaml\n", kind=KIND_HERMES_SET,
+            dest="~/.hermes/config.yaml", managed=settings,
+        )
+        items = site_check_items(installdoc.build(self.site, [artifact]).content)
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0][0], note)
+        for where in (items[0][1], items[1][1]):
+            self.assertEqual(len(where), 1)
+            self.assertIn("`hermes/config.yaml`", where[0])
+        self.assertIn("`delegation.model`", items[0][1][0])
+        self.assertIn("`delegation.base_url`", items[0][1][0])
+        self.assertIn("`providers.b.api_mode`", items[1][1][0])
+        self.assertIn("`skills.external_dirs`", items[1][1][0])
+        self.assertIn("hermes config check", items[1][0])
+
+    def test_verified_setting_with_a_note_is_listed_because_only_an_empty_note_means_verified(self):
+        from llmmanager.render import installdoc
+
+        note = "api_key는 쓰지 않습니다. 환경 변수 CORP_KEY를 설정하세요."
+        settings = [
+            HermesSetting("model.provider", "custom"),
+            HermesSetting("auxiliary.vision.base_url", "http://127.0.0.1/v1", note=note),
+            HermesSetting("compression.enabled", True, note="  "),
+        ]
+        artifact = Artifact(
+            agent=AGENT_HERMES, relpath="hermes/config.yaml", content="# yaml\n", kind=KIND_HERMES_SET,
+            dest="~/.hermes/config.yaml", managed=settings,
+        )
+        text = installdoc.build(self.site, [artifact]).content
+        ((listed, where),) = site_check_items(text)
+        self.assertEqual(listed, note)
+        self.assertEqual(len(where), 1)
+        self.assertIn("`auxiliary.vision.base_url`", where[0])
+        self.assertNotIn("compression.enabled", text)
+        (row,) = [line for line in text.splitlines() if line.startswith("| `hermes/config.yaml`")]
+        self.assertIn("사내 확인 필요", row)
 
     def test_multi_line_note_stays_one_list_item(self):
         from llmmanager.render import installdoc

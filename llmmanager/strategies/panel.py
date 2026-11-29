@@ -6,9 +6,10 @@ step is the whole panel and runs whenever the checks pass.
 
 from __future__ import annotations
 
+import os
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -55,13 +56,11 @@ LENS_INSTRUCTIONS = {
 }
 
 OUTPUT_TAIL_CHARS = 2000
-# What parsing finds when the output only repeats our own format text (the agent
-# reading the brief back) and the reviewer gave no verdict of its own.
-_FORMAT_ECHO = parse_verdict(REVIEW_FORMAT).reasons
+WAIT_STEP_S = 0.1  # how long the wait for the lenses blocks before it can notice Ctrl-C
 
 
 def _lenses(task: Task) -> List[str]:
-    names = [part.strip() for part in task.options.get("lenses", "").split(",")]
+    names = [part.strip() for part in str(task.options.get("lenses", "")).split(",")]
     return [name for name in names if name] or list(DEFAULT_LENSES)
 
 
@@ -70,15 +69,20 @@ def _write(path: Path, text: str) -> None:
     path.write_bytes(text.encode("utf-8"))
 
 
+def _process_failure(run: EngineResult, who: str) -> str:
+    """One line saying how the process of ``who`` (the agent or the reviewer) ended badly."""
+    if run.timed_out:
+        return "The %s timed out." % who
+    if run.error:
+        return "The %s could not run: %s" % (who, " ".join(run.error.split()))
+    return "The %s exited with code %s." % (who, run.returncode)
+
+
 def _engine_failure(run: EngineResult) -> str:
     """One line saying how the agent process ended badly, then the tail of its output."""
-    if run.timed_out:
-        what = "The agent timed out."
-    elif run.error:
-        what = "The agent could not run: %s" % run.error
-    else:
-        what = "The agent exited with code %s." % run.returncode
-    tail = (run.text or run.raw_stdout or run.raw_stderr).strip()[-OUTPUT_TAIL_CHARS:]
+    what = _process_failure(run, "agent")
+    outputs = (part.strip() for part in (run.text, run.raw_stdout, run.raw_stderr))
+    tail = next((part for part in outputs if part), "")[-OUTPUT_TAIL_CHARS:]
     return "%s\nLast output:\n%s" % (what, tail) if tail else what
 
 
@@ -86,7 +90,7 @@ def _own_verdict(run: EngineResult) -> Optional[Verdict]:
     """The verdict the reviewer gave in its reply, else in the raw output; None when it gave none."""
     for output in (run.text, run.raw_stdout):
         verdict = parse_verdict(output)
-        if verdict.well_formed and verdict.reasons != _FORMAT_ECHO:
+        if verdict.well_formed:
             return verdict
     return None
 
@@ -111,11 +115,11 @@ def _review_lens(
         timeout_s=int(ctx.site.limit("review_timeout_s")),
         log_dir=log_dir / ("lens-%d" % (index + 1)),
     )
-    verdict = _own_verdict(run)
+    ran = run.ok and not run.error  # an error means the reviewer never started, whatever ``ok`` says
+    verdict = _own_verdict(run) if ran else None
     if verdict is None:
-        reason = "no verdict in the reviewer output"
-        if not run.ok:
-            reason += " (%s)" % _engine_failure(run).splitlines()[0]
+        # A reviewer whose process failed gave no judgment, whatever it printed before it ended.
+        reason = "no verdict in the reviewer output" if ran else _process_failure(run, "reviewer")
         verdict = Verdict(passed=False, reasons=[reason], raw=run.text or run.raw_stdout, well_formed=False)
     elif not verdict.passed and not verdict.reasons:
         verdict.reasons = ["the reviewer answered FAIL without giving a reason"]
@@ -141,6 +145,11 @@ def run_panel(task: Task, ctx: RunContext, workdir: Path, log_dir: Path) -> Tupl
     with ThreadPoolExecutor(max_workers=limit) as pool:
         try:
             futures = [pool.submit(review, index, lens) for index, lens in enumerate(lenses)]
+            # Wait in short steps: on Windows with Python 3.9 a wait without a timeout cannot be
+            # interrupted, so Ctrl-C would take effect only after a queued lens had already started.
+            waiting = set(futures)
+            while waiting:
+                waiting = wait(waiting, timeout=WAIT_STEP_S).not_done
             # A skipped lens gives None only after another lens raised, and that error is raised here.
             outcomes = [future.result() for future in futures]
         finally:
@@ -189,7 +198,7 @@ def _run_review(
     """The panel for one attempt. Returns (short reason, feedback); both empty when every lens passes."""
     passed, reasons, _ = run_panel(task, ctx, workdir, attempt_dir / "panel")
     record.review_ok = passed
-    result.extra["panel_report"] = str(attempt_dir / "panel" / "panel.md")
+    result.extra["panel_file"] = os.path.abspath(str(attempt_dir / "panel" / "panel.md"))
     if passed:
         return "", ""
     return "panel review failed: %s" % reasons[0], "Panel findings:\n" + "\n".join("- %s" % r for r in reasons)
@@ -239,19 +248,21 @@ def _work_attempts(task: Task, ctx: RunContext, workdir: Path, task_dir: Path, r
             log_dir=attempt_dir,
             variant="think" if ctx.site.model(model).thinking == THINKING_TOGGLE else "",
         )
-        record.engine_ok = run.ok
+        record.engine_ok = run.ok and not run.error  # an error means the agent never started, whatever ``ok`` says
 
         # The work may be complete even when the agent process ended badly, so judge it anyway.
         reason, problem = _run_checks(task, ctx, workdir, attempt_dir, record)
-        if not reason:
+        # An agent that could not start did no work: passing checks prove nothing and there is nothing to review.
+        started_work = not run.error
+        if not reason and started_work:
             reason, problem = _run_review(task, ctx, workdir, attempt_dir, record, result)
         record.duration_s = time.monotonic() - started
-        if not reason:
+        if not reason and started_work:
             return ""
-        if not run.ok:
+        if not record.engine_ok:
             engine_problem = _engine_failure(run)
             reason = engine_problem.splitlines()[0]
-            problem = "%s\n\n%s" % (engine_problem, problem)
+            problem = "\n\n".join(part for part in (engine_problem, problem) if part)
         record.failure = reason
         feedback = problem
     return record.failure
@@ -262,7 +273,7 @@ def execute(task: Task, ctx: RunContext, workdir: Path, task_dir: Path) -> TaskR
     started = time.monotonic()
     result = TaskResult(task_id=task.id, status=STATUS_FAILED, strategy=STRATEGY_PANEL)
     try:
-        if task.options.get("review_only") == "1":
+        if int(task.options.get("review_only", 0)) == 1:
             result.reason = _review_only(task, ctx, workdir, task_dir, result)
         else:
             result.reason = _work_attempts(task, ctx, workdir, task_dir, result)

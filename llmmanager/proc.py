@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import shutil
 import signal
+import string
 import subprocess
 import tempfile
 import time
@@ -13,6 +15,12 @@ from typing import Dict, Optional, Sequence, Union
 from llmmanager.contracts import ProcResult
 
 _KILL_WAIT_S = 10  # how long to wait for a killed process to go away
+
+# Characters cmd.exe gives no meaning to: an argument made only of these needs no quotes.
+_CMD_PLAIN = frozenset(string.ascii_letters + string.digits + "#$*+-./:?@\\_")
+# A literal "%" for cmd.exe, which expands %NAME% even inside quotes and has no escape for it:
+# "%" followed by an empty substring of the always-set %cd%, so no "%name%" pair is left to expand.
+_CMD_PERCENT = "%%cd:~,%"
 
 
 def tail(text: str, max_chars: int = 4000) -> str:
@@ -107,6 +115,60 @@ def _kill_tree(child: subprocess.Popen, job: _Job) -> None:
         pass
 
 
+def _resolve(name: str, env: Dict[str, str]) -> str:
+    """The file to start for ``name``: an explicit path as given, a bare name looked up on PATH.
+
+    Windows itself only finds ``name.exe``; tools installed as ``.cmd``/``.bat`` shims
+    (opencode, omo, hermes, npm) need the lookup. A name that is not found is returned
+    unchanged, so starting it reports "command not found".
+    """
+    if os.path.dirname(name):
+        return name
+    if os.name == "nt":  # spelled Path there, and names are case-insensitive
+        search = next((value for key, value in env.items() if key.upper() == "PATH"), None)
+    else:
+        search = env.get("PATH")
+    found = shutil.which(name, path=search)
+    # Absolute: a hit below the current folder must still start when the command gets its own cwd.
+    return os.path.abspath(found) if found else name
+
+
+def _is_batch(path: str) -> bool:
+    """True for a file that Windows runs through cmd.exe."""
+    # Windows drops dots and spaces at the end of a file name.
+    return os.name == "nt" and path.rstrip(". ").lower().endswith((".cmd", ".bat"))
+
+
+def _cmd_quote(arg: str) -> str:
+    """``arg`` written so that cmd.exe passes it to a batch file's ``%*`` unchanged."""
+    if arg and not arg.endswith("\\") and _CMD_PLAIN.issuperset(arg):
+        return arg  # bare, so a batch file comparing %1 with a word still matches
+    parts = []
+    slashes = 0  # backslashes directly before the current character
+    for ch in arg:
+        if ch == '"':
+            parts.append("\\" * slashes + '""')  # doubled: the backslashes before a quote, and the quote
+        elif ch == "%":
+            parts.append(_CMD_PERCENT)
+        else:
+            parts.append(ch)
+        slashes = slashes + 1 if ch == "\\" else 0
+    # Inside quotes cmd.exe leaves & | < > ^ ( ) alone; backslashes before the closing quote are doubled.
+    return '"' + "".join(parts) + "\\" * slashes + '"'
+
+
+def _batch_command(script: str, args: Sequence[str]) -> str:
+    """The cmd.exe command line that runs batch file ``script`` with exactly ``args``.
+
+    Windows starts a batch file through cmd.exe, which reads the command line its own way:
+    with the usual quoting an argument like ``a&b`` or ``%NAME%`` is changed without any error.
+    /e:on keeps the substring syntax behind ``_CMD_PERCENT`` working, /v:off keeps ``!`` plain,
+    /d skips AutoRun commands. cmd.exe removes the outer pair of quotes itself.
+    """
+    words = ['"%s"' % script.replace("%", _CMD_PERCENT)] + [_cmd_quote(arg) for arg in args]
+    return 'cmd.exe /e:on /v:off /d /c "%s"' % " ".join(words)
+
+
 def _read(stream) -> str:
     stream.seek(0)
     return stream.read().decode("utf-8", errors="replace").replace("\r\n", "\n")
@@ -131,8 +193,13 @@ def run(
 
     if not argv:
         return failed("empty command")
-    if cwd is not None and not Path(cwd).is_dir():
-        return failed("working directory does not exist: %s" % cwd)
+    if cwd is not None:
+        try:  # before Python 3.12 is_dir() raises when a parent folder cannot be entered
+            usable = Path(cwd).is_dir()
+        except OSError as exc:
+            return failed("cannot use working directory %s: %s" % (cwd, exc))
+        if not usable:
+            return failed("working directory does not exist: %s" % cwd)
 
     merged = dict(os.environ)
     for key, value in (env or {}).items():
@@ -142,6 +209,24 @@ def run(
             for old in [k for k in merged if k.upper() == key.upper()]:
                 del merged[old]
         merged[key] = value
+
+    command: Union[Sequence[str], str] = argv
+    executable = None
+    if not shell and not isinstance(argv, str):
+        program = _resolve(argv[0], merged)
+        command = [program] + argv[1:]
+        if _is_batch(program):
+            # Started through cmd.exe with our own command line; see _batch_command.
+            if not os.path.isfile(program):
+                return failed("command not found: %s" % name)
+            for number, arg in enumerate(argv[1:], 1):
+                if "\n" in arg or "\r" in arg:  # cmd.exe would drop everything after it, silently
+                    return failed(
+                        "cannot start %s: argument %d has a line break, which a .cmd/.bat file cannot receive"
+                        % (name, number)
+                    )
+            command = _batch_command(program, argv[1:])
+            executable = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "cmd.exe")
 
     # Output goes to files, not pipes: a process the command left running would
     # keep a pipe open and block the read long after the command itself ended.
@@ -154,7 +239,8 @@ def run(
             stdin = feed
         try:
             child = subprocess.Popen(
-                argv,
+                command,
+                executable=executable,
                 cwd=None if cwd is None else str(cwd),
                 env=merged,
                 shell=shell,

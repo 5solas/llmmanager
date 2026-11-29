@@ -133,11 +133,22 @@ def _snapshot_tree(root: Path) -> Dict[str, bytes]:
 
 
 class _FakeRunner:
-    def __init__(self, *, has_hermes: bool = True, has_omo: bool = True, refuse_keys: Sequence[str] = ()) -> None:
+    def __init__(
+        self,
+        *,
+        has_hermes: bool = True,
+        has_omo: bool = True,
+        refuse_keys: Sequence[str] = (),
+        hermes_check_stdout: str = "hermes config OK",
+        omo_check_stdout: str = "omo models OK",
+    ) -> None:
         self.has_hermes = has_hermes
         self.has_omo = has_omo
         self.refuse_keys = set(refuse_keys)
+        self.hermes_check_stdout = hermes_check_stdout
+        self.omo_check_stdout = omo_check_stdout
         self.calls: List[List[str]] = []
+        self.call_envs: List[Optional[Dict[str, str]]] = []
 
     def __call__(
         self,
@@ -151,6 +162,7 @@ class _FakeRunner:
     ) -> ProcResult:
         argv = list(cmd) if not isinstance(cmd, str) else [cmd]
         self.calls.append(argv)
+        self.call_envs.append(dict(env) if env is not None else None)
         exe = argv[0]
         if exe == "hermes":
             if not self.has_hermes:
@@ -163,12 +175,12 @@ class _FakeRunner:
                     return ProcResult(argv, 1, "", "refused key: %s" % key, 0.01)
                 return ProcResult(argv, 0, "set %s" % key, "", 0.01)
             if argv[1:3] == ["config", "check"]:
-                return ProcResult(argv, 0, "hermes config OK", "", 0.01)
+                return ProcResult(argv, 0, self.hermes_check_stdout, "", 0.01)
         if exe == "omo":
             if not self.has_omo:
                 return ProcResult(argv, None, "", "", 0.0, error="omo not found")
             if argv[1:3] == ["doctor", "--models"]:
-                return ProcResult(argv, 0, "omo models OK", "", 0.01)
+                return ProcResult(argv, 0, self.omo_check_stdout, "", 0.01)
         return ProcResult(argv, 1, "", "unexpected command", 0.01)
 
 
@@ -550,6 +562,133 @@ class TestInstallApply(unittest.TestCase):
             restore_cmd.execute_restore(site, backup_name=backups[0], env=env, out=io.StringIO())
             self.assertFalse((home / ".config" / "opencode" / "commands" / "llmm-old.md").exists())
             self.assertFalse((home / ".config" / "opencode" / "opencode.jsonc").exists())
+
+    def test_hermes_commands_receive_hermes_home_env(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            self._create_tool_dirs(home)
+            env = {HOME_ENV: str(home)}
+            site = make_site()
+            artifacts = _make_artifacts(site)
+            runner = _FakeRunner()
+
+            plan = plan_install(site, artifacts, only=["hermes"], env=env)
+            apply_install(plan, run=runner)
+
+            expected_hermes_home = str((home / ".hermes").resolve())
+            hermes_indices = [i for i, argv in enumerate(runner.calls) if argv[0] == "hermes"]
+            self.assertTrue(hermes_indices)
+            for idx in hermes_indices:
+                call_env = runner.call_envs[idx]
+                self.assertIsNotNone(call_env)
+                assert call_env is not None
+                self.assertEqual(call_env.get("HERMES_HOME"), expected_hermes_home)
+
+    def test_second_install_idempotent_when_user_list_already_had_managed_item_first(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            self._create_tool_dirs(home)
+            env = {HOME_ENV: str(home)}
+            site = make_site()
+            oc_cfg = home / ".config" / "opencode" / "opencode.jsonc"
+            oc_cfg.write_bytes(
+                json.dumps(
+                    {
+                        "instructions": ["~/.config/opencode/llmm-protocol.md", "~/my-rules.md"],
+                        "permissions": [
+                            {"action": "shell", "resource": "git push *", "effect": "deny"},
+                            {"action": "shell", "resource": "terraform apply *", "effect": "ask"},
+                        ],
+                    }
+                ).encode("utf-8")
+            )
+
+            artifacts = _make_artifacts(site)
+            runner = _FakeRunner()
+            res1 = apply_install(plan_install(site, artifacts, only=["opencode"], env=env), run=runner)
+            self.assertIsNotNone(res1.backup_dir)
+            snap1 = _snapshot_tree(home)
+
+            plan2 = plan_install(site, artifacts, only=["opencode"], env=env)
+            self.assertFalse(plan2.has_changes)
+            res2 = apply_install(plan2, run=runner)
+            self.assertIsNone(res2.backup_dir)
+            self.assertEqual(_snapshot_tree(home), snap1)
+
+    def test_mid_apply_os_error_raises_install_error_and_rolls_back(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            self._create_tool_dirs(home)
+            env = {HOME_ENV: str(home)}
+            site = make_site()
+            # Block parent path of the second owned file with a regular file so mkdir fails with OSError.
+            blocker = home / ".config" / "opencode" / "commands"
+            blocker.write_bytes(b"not a directory\n")
+
+            artifacts = _make_artifacts(site, include_extra_owned=True)
+            plan = plan_install(site, artifacts, only=["opencode"], env=env)
+            with self.assertRaises(InstallError):
+                apply_install(plan, run=_FakeRunner())
+
+            # Earlier files written before the failure must be rolled back (no orphaned files or manifest).
+            self.assertFalse((home / ".config" / "opencode" / "opencode.jsonc").exists())
+            self.assertFalse((home / ".config" / "opencode" / "llmm-protocol.md").exists())
+            self.assertFalse((home / ".llmmanager" / "manifest.json").exists())
+
+    def test_check_output_is_bounded_and_ascii(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            self._create_tool_dirs(home)
+            env = {HOME_ENV: str(home)}
+            site = make_site()
+            long_output = "\n".join("✓ line %d ━━━ 한글" % i for i in range(200))
+            runner = _FakeRunner(hermes_check_stdout=long_output, omo_check_stdout=long_output)
+
+            plan = plan_install(site, _make_artifacts(site), env=env)
+            res = apply_install(plan, run=runner)
+
+            for key in ("hermes config check", "omo doctor --models"):
+                text = res.checks[key]
+                self.assertLessEqual(len(text), 1200)
+                self.assertLessEqual(len(text.splitlines()), 25)
+                self.assertIn("truncated", text)
+                self.assertTrue(all(ord(ch) < 128 for ch in text), "non-ASCII in check output: %r" % (text,))
+
+    def test_all_skipped_reports_not_installed_and_exits_1(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir()  # No .config/opencode directory -> opencode skipped
+            env = {HOME_ENV: str(home)}
+            site = make_site()
+            artifacts = _make_artifacts(site)
+
+            dry_out = io.StringIO()
+            dry_code = install_cmd.execute_install(
+                site, dry_run=True, only=["opencode"], renderer=lambda s: artifacts, env=env, out=dry_out
+            )
+            self.assertEqual(dry_code, 1)
+            self.assertIn("NOT installed", dry_out.getvalue())
+            self.assertNotIn("already up to date", dry_out.getvalue())
+
+            real_out = io.StringIO()
+            real_code = install_cmd.execute_install(
+                site, dry_run=False, only=["opencode"], renderer=lambda s: artifacts, run=_FakeRunner(), env=env, out=real_out
+            )
+            self.assertEqual(real_code, 1)
+            self.assertIn("NOT installed", real_out.getvalue())
+            self.assertNotIn("already up to date", real_out.getvalue())
+
+            # Unparseable JSON as the only target also exits 1 and says NOT installed.
+            (home / ".config" / "opencode").mkdir(parents=True)
+            (home / ".config" / "opencode" / "opencode.jsonc").write_bytes(b"{broken")
+            only_json = [a for a in artifacts if a.relpath == "opencode/opencode.jsonc"]
+            bad_out = io.StringIO()
+            bad_code = install_cmd.execute_install(
+                site, dry_run=False, only=["opencode"], renderer=lambda s: only_json, run=_FakeRunner(), env=env, out=bad_out
+            )
+            self.assertEqual(bad_code, 1)
+            self.assertIn("NOT installed", bad_out.getvalue())
+            self.assertNotIn("already up to date", bad_out.getvalue())
 
 
 if __name__ == "__main__":

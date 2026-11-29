@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import List, Sequence
+from typing import Dict, List, Sequence
 
 from llmmanager.contracts import (
     AGENT_DOCS,
@@ -30,10 +30,11 @@ _VERIFIED = "문서로 확인됨"
 _UNVERIFIED_KEY = "키 이름을 문서로 확인하지 못했습니다. `hermes config check`로 확인하세요."
 
 
-def _unverified(artifact: Artifact) -> List[HermesSetting]:
+def _to_check(artifact: Artifact) -> List[HermesSetting]:
+    """Hermes settings to check on site: an unconfirmed key name, or a note (an empty note means verified)."""
     if artifact.kind != KIND_HERMES_SET:
         return []
-    return [setting for setting in artifact.managed or [] if not setting.verified]
+    return [setting for setting in artifact.managed or [] if not setting.verified or setting.note.strip()]
 
 
 def _one_line(text: str) -> str:
@@ -50,22 +51,32 @@ def _table(artifacts: Sequence[Artifact]) -> List[str]:
                 artifact.relpath,
                 "`%s`" % artifact.dest if installed else "-",
                 _KIND_WORDS.get(artifact.kind, artifact.kind),
-                _NEEDS_CHECK if artifact.note.strip() or _unverified(artifact) else _VERIFIED,
+                _NEEDS_CHECK if artifact.note.strip() or _to_check(artifact) else _VERIFIED,
             )
         )
     return lines
 
 
 def _site_checks(artifacts: Sequence[Artifact]) -> List[str]:
-    items: List[str] = []
+    """One list item per distinct note, each followed by the files (and Hermes keys) it applies to."""
+    # note -> file -> the Hermes keys the note is about (none when it is about the whole file)
+    notes: Dict[str, Dict[str, List[str]]] = {}
     for artifact in artifacts:
-        if artifact.note.strip():
-            items.append("- `%s`: %s" % (artifact.relpath, _one_line(artifact.note)))
-        for setting in _unverified(artifact):
-            items.append(
-                "- `%s`의 `%s`: %s" % (artifact.relpath, setting.key, _one_line(setting.note) or _UNVERIFIED_KEY)
-            )
-    return items
+        note = _one_line(artifact.note)
+        if note:
+            notes.setdefault(note, {}).setdefault(artifact.relpath, [])
+        for setting in _to_check(artifact):
+            note = _one_line(setting.note) or _UNVERIFIED_KEY
+            notes.setdefault(note, {}).setdefault(artifact.relpath, []).append(setting.key)
+    lines: List[str] = []
+    for note, files in notes.items():
+        lines.append("- %s" % note)
+        for relpath, keys in files.items():
+            where = "`%s`" % relpath
+            if keys:
+                where += "의 키 " + ", ".join("`%s`" % key for key in keys)
+            lines.append("  - %s" % where)
+    return lines
 
 
 def build(site: Site, artifacts: Sequence[Artifact]) -> Artifact:
@@ -129,7 +140,11 @@ def build(site: Site, artifacts: Sequence[Artifact]) -> Artifact:
         "",
     ]
     if checks:
-        lines += ["아래 항목은 공개 문서만으로 확정하지 못했습니다. 사내 환경에서 실제로 동작하는지 확인하세요.", ""]
+        lines += [
+            "아래 항목은 공개 문서만으로 확정하지 못했습니다. 사내 환경에서 실제로 동작하는지 확인하세요.",
+            "항목마다 해당하는 파일을 바로 아래에 적었습니다.",
+            "",
+        ]
         lines += checks
     else:
         lines.append("확인할 항목이 없습니다.")

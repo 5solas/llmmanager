@@ -8,7 +8,8 @@ from typing import Mapping, Optional
 
 from llmmanager.site import FINGERPRINT_MARKER
 
-_FINGERPRINT_RE = re.compile(re.escape(FINGERPRINT_MARKER) + r"\s*([0-9a-f]+)")
+# The marker and the whole token after it on the same line (empty when there is none).
+_FINGERPRINT_RE = re.compile(re.escape(FINGERPRINT_MARKER) + r"[ \t]*(\S*)")
 
 
 @dataclass
@@ -28,13 +29,15 @@ def check_installed(site, env: Optional[Mapping[str, str]] = None) -> PreflightR
         return PreflightResult(False, "OpenCode config not found: %s; run: python -m llmmanager install" % path)
     except OSError as exc:
         return PreflightResult(False, "cannot read OpenCode config %s: %s" % (path, exc))
-    installed = _FINGERPRINT_RE.findall(text)
-    if not installed:
+    # Only the first marker counts: it is the header that install writes. A later one
+    # can be an old comment and must not make a stale file look current.
+    found = _FINGERPRINT_RE.search(text)
+    if found is None or not found.group(1):
         return PreflightResult(
             False,
             "OpenCode config was not installed by llmmanager: %s; run: python -m llmmanager install" % path,
         )
-    if site.fingerprint not in installed:
+    if found.group(1) != site.fingerprint:
         return PreflightResult(
             False,
             "site file changed since the last install; run install again: python -m llmmanager install",

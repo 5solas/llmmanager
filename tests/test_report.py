@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from llmmanager import report
 from llmmanager.contracts import (
@@ -11,7 +13,10 @@ from llmmanager.contracts import (
     STATUS_FAILED,
     STATUS_PASSED,
     STATUS_SKIPPED,
+    STRATEGY_COMPETE,
+    STRATEGY_PANEL,
     STRATEGY_REFINE,
+    STRATEGY_VOTE,
     AttemptRecord,
     TaskResult,
 )
@@ -24,7 +29,14 @@ class ReportCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.run = RunDir(Path(tmp.name) / "runs", "20261130-101500")
+        self.tmp = Path(tmp.name)
+        self.run = RunDir(self.tmp / "runs", "20261130-101500")
+
+    def add_raw_result(self, row):
+        """Append a result line as another writer could have left it (null or missing fields)."""
+        self.run.ensure()
+        with open(str(self.run.path / "results.jsonl"), "ab") as handle:
+            handle.write(json.dumps(row).encode("utf-8") + b"\n")
 
     def add_mixed_results(self):
         self.run.append_result(
@@ -179,6 +191,150 @@ class BuildReportTests(ReportCase):
         self.assertTrue(report.build_report(RunDir(self.run.path.parent, "empty")).endswith("\n"))
 
 
+class NullFieldTests(ReportCase):
+    def test_null_failure_of_the_last_attempt_is_no_failure_text(self):
+        self.add_raw_result(
+            {
+                "task_id": "t1",
+                "status": STATUS_FAILED,
+                "reason": "checks failed",
+                "attempts": [{"number": 1, "model_alias": "strong", "failure": None}],
+            }
+        )
+        text = report.build_report(self.run)
+        self.assertIn("### t1 (실패)", text)
+        self.assertIn("사유: checks failed", text)
+        self.assertNotIn("마지막 시도", text)
+
+    def test_null_fields_are_empty_everywhere(self):
+        self.add_raw_result(
+            {
+                "task_id": "t1",
+                "status": STATUS_FAILED,
+                "strategy": None,
+                "attempts": [
+                    {"number": 1, "model_alias": "strong", "failure": "first failure"},
+                    None,
+                    {"number": None, "model_alias": None, "mode": None, "failure": "last failure"},
+                ],
+                "duration_s": None,
+                "reason": None,
+                "workdir": None,
+                "branch": None,
+                "commit": None,
+                "extra": None,
+            }
+        )
+        self.add_raw_result({"task_id": None, "status": None, "attempts": None, "extra": {"critique_files": None}})
+        text = report.build_report(self.run)
+        self.assertNotIn("None", text)
+        self.assertIn("- 전체: 2", text)
+        self.assertIn("| t1 | 실패 |  | 2 | strong, - | 0.0초 |", text.splitlines())
+        self.assertIn("사유: 기록된 사유가 없습니다.", text)
+        self.assertIn("마지막 시도 (2회차, 모델 -):", text)
+        self.assertIn("last failure", text)
+        self.assertIn("병합할 브랜치가 없습니다.", text)
+        self.assertNotIn("None", report.build_status(self.run))
+
+    def test_missing_fields_are_empty_everywhere(self):
+        self.add_raw_result({"task_id": "t1", "status": STATUS_ERROR, "attempts": [{}]})
+        self.add_raw_result({})
+        text = report.build_report(self.run)
+        self.assertNotIn("None", text)
+        self.assertIn("- 전체: 2", text)
+        self.assertIn("### t1 (오류)", text)
+        self.assertIn("error: 1", report.build_status(self.run))
+
+
+class ResultFileTests(ReportCase):
+    def test_files_recorded_by_strategies_are_listed_per_task(self):
+        compare = str(self.run.path / "tasks" / "pick-lib" / "compare.md")
+        answer = str(self.run.path / "tasks" / "count-rows" / "answer.md")
+        panel = str(self.run.path / "tasks" / "audit" / "panel.md")
+        critiques = [str(self.run.path / "tasks" / "essay" / ("attempt-%d" % n) / "critique.md") for n in (1, 2)]
+        for task_id, status, strategy, extra in (
+            ("pick-lib", STATUS_PASSED, STRATEGY_COMPETE, {"comparison_file": compare}),
+            ("count-rows", STATUS_PASSED, STRATEGY_VOTE, {"answer": "forty-two", "answer_file": answer}),
+            ("audit", STATUS_FAILED, STRATEGY_PANEL, {"panel_file": panel}),
+            ("essay", STATUS_PASSED, STRATEGY_REFINE, {"critique_files": critiques}),
+            ("plain-task", STATUS_PASSED, STRATEGY_REFINE, {"tally": {"a": 2}}),
+        ):
+            self.run.append_result(TaskResult(task_id=task_id, status=status, strategy=strategy, extra=extra))
+
+        section = report.build_report(self.run).split("## 결과 파일")[1].split("\n## ")[0]
+        lines = section.splitlines()
+        self.assertIn("- pick-lib, 후보 비교: `%s`" % compare, lines)
+        self.assertIn("- count-rows, 답변: `%s`" % answer, lines)
+        self.assertIn("- audit, 패널 검토: `%s`" % panel, lines)
+        self.assertIn("- essay, 비평: `%s`" % critiques[0], lines)
+        self.assertIn("- essay, 비평: `%s`" % critiques[1], lines)
+        self.assertNotIn("plain-task", section)
+        self.assertNotIn("forty-two", section)
+
+    def test_no_section_when_no_task_recorded_a_file(self):
+        self.run.append_result(TaskResult(task_id="t1", status=STATUS_PASSED, extra={"answer": "42"}))
+        self.run.append_result(
+            TaskResult(
+                task_id="t2",
+                status=STATUS_PASSED,
+                extra={"comparison_file": "", "answer_file": None, "critique_files": []},
+            )
+        )
+        self.assertNotIn("결과 파일", report.build_report(self.run))
+
+
+class MergeBranchTests(ReportCase):
+    def repository(self, name):
+        path = self.tmp / name
+        (path / ".git").mkdir(parents=True)
+        return path
+
+    def section(self):
+        return report.build_report(self.run).split("## 병합할 브랜치")[1]
+
+    def test_the_same_branch_name_is_listed_for_each_repository(self):
+        one, two = self.repository("one"), self.repository("two")
+        self.run.append_result(TaskResult(task_id="t1", status=STATUS_PASSED, workdir=str(one), branch=BRANCH))
+        self.run.append_result(TaskResult(task_id="t2", status=STATUS_PASSED, workdir=str(two), branch=BRANCH))
+        self.run.append_result(TaskResult(task_id="t3", status=STATUS_FAILED, workdir=str(two), branch=BRANCH))
+        lines = self.section().splitlines()
+        self.assertIn("- 저장소 `%s`: 브랜치 `%s`" % (one, BRANCH), lines)
+        self.assertIn("- 저장소 `%s`: 브랜치 `%s`" % (two, BRANCH), lines)
+        self.assertEqual(self.section().count(BRANCH), 2)
+
+    def test_work_folders_inside_one_repository_share_one_line(self):
+        repo = self.repository("mono")
+        (repo / "web" / "src").mkdir(parents=True)
+        (repo / "api").mkdir()
+        for task_id, workdir in (("t1", repo / "api"), ("t2", repo / "web" / "src"), ("t3", repo)):
+            self.run.append_result(TaskResult(task_id=task_id, status=STATUS_PASSED, workdir=str(workdir), branch=BRANCH))
+        self.assertEqual(
+            [line for line in self.section().splitlines() if line],
+            ["- 저장소 `%s`: 브랜치 `%s`" % (repo, BRANCH)],
+        )
+
+    def test_a_work_folder_whose_repository_is_not_found_is_named_itself(self):
+        workdir = self.tmp / "moved-away" / "sub"
+        self.run.append_result(TaskResult(task_id="t1", status=STATUS_PASSED, workdir=str(workdir), branch=BRANCH))
+        # No folder above holds .git, whatever the temp folder of this machine is inside of.
+        with mock.patch.object(Path, "exists", return_value=False):
+            section = self.section()
+        self.assertIn("- 저장소 `%s`: 브랜치 `%s`" % (workdir, BRANCH), section.splitlines())
+
+    def test_a_task_without_a_branch_lists_nothing(self):
+        repo = self.repository("one")
+        self.run.append_result(TaskResult(task_id="t1", status=STATUS_FAILED, workdir=str(repo)))
+        self.assertIn("병합할 브랜치가 없습니다.", self.section())
+        self.assertNotIn(str(repo), self.section())
+
+    def test_the_last_result_of_a_task_decides_its_branch(self):
+        repo = self.repository("one")
+        self.run.append_result(TaskResult(task_id="t1", status=STATUS_PASSED, workdir=str(repo), branch="llmmanager/old"))
+        self.run.append_result(TaskResult(task_id="t1", status=STATUS_PASSED, workdir=str(repo), branch=BRANCH))
+        self.assertNotIn("llmmanager/old", self.section())
+        self.assertIn(BRANCH, self.section())
+
+
 class BuildStatusTests(ReportCase):
     def test_status_lines(self):
         self.add_mixed_results()
@@ -198,6 +354,20 @@ class BuildStatusTests(ReportCase):
         self.assertIn("20261130-101500", text)
         self.assertIn("unknown", text)
         self.assertIn("passed: 0", text)
+
+    def test_null_state_status_is_unknown(self):
+        self.run.save_state({"status": None})
+        self.assertIn("status: unknown", report.build_status(self.run))
+
+    def test_resumed_task_is_counted_once_with_its_last_result(self):
+        self.run.append_result(TaskResult(task_id="t1", status=STATUS_FAILED, reason="interrupted"))
+        self.run.append_result(TaskResult(task_id="t2", status=STATUS_SKIPPED, reason="waiting for: t1"))
+        self.run.append_result(TaskResult(task_id="t1", status=STATUS_PASSED))
+        self.run.append_result(TaskResult(task_id="t2", status=STATUS_PASSED))
+        text = report.build_status(self.run)
+        self.assertIn("passed: 2", text)
+        self.assertIn("failed: 0", text)
+        self.assertIn("skipped: 0", text)
 
 
 if __name__ == "__main__":

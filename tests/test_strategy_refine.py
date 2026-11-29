@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -49,20 +50,17 @@ def checks_bad() -> CheckReport:
 
 
 class FakeEngine:
-    """Answers worker calls with DONE and critic calls from a script (the last entry repeats)."""
+    """Answers worker calls (DONE unless scripted) and critic calls from scripts (the last entry repeats)."""
 
     def __init__(self, critiques: List[Any], worker: Any = None) -> None:
         self.critiques = list(critiques)
-        self.worker = worker if worker is not None else said("DONE")
+        self.workers = worker if isinstance(worker, list) else [worker if worker is not None else said("DONE")]
         self.calls: List[Dict[str, Any]] = []
 
     def run_agent(self, **kwargs: Any) -> EngineResult:
         self.calls.append(kwargs)
-        if kwargs["agent"] == AGENT_WORKER:
-            outcome = self.worker
-        else:
-            index = min(len(self.by_agent(AGENT_REVIEWER)) - 1, len(self.critiques) - 1)
-            outcome = self.critiques[index]
+        script = self.workers if kwargs["agent"] == AGENT_WORKER else self.critiques
+        outcome = script[min(len(self.by_agent(kwargs["agent"])), len(script)) - 1]
         if isinstance(outcome, BaseException):
             raise outcome
         return outcome
@@ -178,6 +176,23 @@ class AcceptedOnFirstPassTest(RefineTestCase):
         checks = (self.task_dir / "attempt-1" / "checks.txt").read_text(encoding="utf-8")
         self.assertIn("[PASS] command: python -m unittest", checks)
 
+    def test_result_names_the_critique_file_as_an_absolute_path(self) -> None:
+        result = self.run_refine(FakeEngine([said(PASS_TEXT)]))
+
+        self.assertEqual(result.extra["critique_files"], [str(self.task_dir / "critique-1.md")])
+        self.assertTrue(Path(result.extra["critique_files"][0]).is_absolute())
+
+    def test_critique_file_paths_are_absolute_for_a_relative_task_folder(self) -> None:
+        absolute = self.task_dir
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(str(self.run_root.parent))
+        self.task_dir = Path("run") / "tasks" / "t1"
+        result = self.run_refine(FakeEngine([said(PASS_TEXT)]))
+
+        (saved,) = result.extra["critique_files"]
+        self.assertTrue(Path(saved).is_absolute())
+        self.assertTrue(Path(saved).samefile(absolute / "critique-1.md"))
+
     def test_task_without_checks_or_criteria_is_accepted_on_the_critic_alone(self) -> None:
         task = make_task(deliverables=[], criteria=[])
         result = self.run_refine(FakeEngine([said(PASS_TEXT)]), FakeChecker([CheckReport()]), task)
@@ -261,6 +276,12 @@ class RejectedThenAcceptedTest(RefineTestCase):
     def test_each_critique_is_saved(self) -> None:
         self.assertIn("VERDICT: FAIL", (self.task_dir / "critique-1.md").read_text(encoding="utf-8"))
         self.assertIn("VERDICT: PASS", (self.task_dir / "critique-2.md").read_text(encoding="utf-8"))
+
+    def test_result_lists_every_critique_file_in_order(self) -> None:
+        self.assertEqual(
+            self.result.extra["critique_files"],
+            [str(self.task_dir / "critique-1.md"), str(self.task_dir / "critique-2.md")],
+        )
 
 
 class ChecksGateAcceptanceTest(RefineTestCase):
@@ -346,16 +367,13 @@ class RoundsTest(RefineTestCase):
         self.assertEqual(result.status, STATUS_FAILED)
         self.assertEqual(len(engine.calls), 2)
 
-    def test_a_rounds_value_that_is_not_a_positive_number_is_an_error(self) -> None:
-        for value in ("many", "0", "-1"):
-            with self.subTest(rounds=value):
-                engine = FakeEngine([said(PASS_TEXT)])
-                result = self.run_refine(engine, task=make_task(options={"rounds": value}))
+    def test_rounds_option_may_be_an_int(self) -> None:
+        engine = FakeEngine([said(fail_text("still wrong"))])
+        result = self.run_refine(engine, task=make_task(options={"rounds": 2}))
 
-                self.assertEqual(result.status, STATUS_ERROR)
-                self.assertEqual(result.strategy, STRATEGY_REFINE)
-                self.assertIn("rounds", result.reason)
-                self.assertEqual(engine.calls, [])
+        self.assertEqual(result.status, STATUS_FAILED)
+        self.assertEqual(len(engine.by_agent(AGENT_WORKER)), 2)
+        self.assertEqual(result.extra["rounds_used"], 2)
 
 
 class CriticModelTest(RefineTestCase):
@@ -374,11 +392,20 @@ class CriticModelTest(RefineTestCase):
         self.assertEqual(engine.by_agent(AGENT_REVIEWER)[0]["model_alias"], "strong")
         self.assertEqual(result.attempts[0].model_alias, "fast")
 
-    def test_critic_is_opposite_even_when_the_review_role_is_pinned(self) -> None:
+    def test_critic_is_the_review_role_model_when_that_role_is_pinned(self) -> None:
         engine = FakeEngine([said(PASS_TEXT)])
         self.run_refine(engine, site=make_site({"roles": {"review": "strong"}}))
 
-        self.assertEqual(engine.by_agent(AGENT_REVIEWER)[0]["model_alias"], "fast")
+        self.assertEqual(engine.by_agent(AGENT_WORKER)[0]["model_alias"], "strong")
+        self.assertEqual(engine.by_agent(AGENT_REVIEWER)[0]["model_alias"], "strong")
+
+    def test_critic_never_thinks_even_on_a_model_that_can_toggle(self) -> None:
+        engine = FakeEngine([said(PASS_TEXT)])
+        self.run_refine(engine, site=make_site({"roles": {"execute": "fast"}}))
+
+        critic = engine.by_agent(AGENT_REVIEWER)[0]
+        self.assertEqual(critic["model_alias"], "strong")
+        self.assertEqual(critic.get("variant", ""), "")
 
     def test_worker_thinks_when_its_model_can_toggle_thinking(self) -> None:
         engine = FakeEngine([said(PASS_TEXT)])
@@ -456,6 +483,35 @@ class CriticOutputTest(RefineTestCase):
         result = self.run_refine(FakeEngine([failed]), task=make_task(options={"rounds": "1"}))
         self.assertEqual(result.reason, "critic: summary.md is empty")
 
+    def test_pass_without_a_reasons_block_is_accepted(self) -> None:
+        engine = FakeEngine([said("BLOCKING DEFECTS\nnone\n\nVERDICT: PASS\n")])
+        result = self.run_refine(engine)
+
+        self.assertEqual(result.status, STATUS_PASSED)
+        self.assertEqual(result.extra["rounds_used"], 1)
+        self.assertTrue(result.attempts[0].review_ok)
+
+    def test_pass_without_reasons_after_the_echoed_brief_is_accepted(self) -> None:
+        reply = refine.critique_prompt(make_task()) + "\n\nBLOCKING DEFECTS\nnone\n\nVERDICT: PASS\n"
+        result = self.run_refine(FakeEngine([said(reply)]))
+
+        self.assertEqual(result.status, STATUS_PASSED)
+        self.assertEqual(result.extra["rounds_used"], 1)
+
+    def test_fail_after_the_echoed_brief_never_reports_the_placeholder(self) -> None:
+        brief = refine.critique_prompt(make_task())
+        bare = said(brief + "\n\nBLOCKING DEFECTS\nsummary.md is empty\n\nVERDICT: FAIL\n")
+        reasoned = said(brief + "\n\n" + fail_text("summary.md skips section 5.7"))
+        engine = FakeEngine([bare, reasoned, said(PASS_TEXT)])
+        result = self.run_refine(engine)
+
+        self.assertEqual(result.attempts[0].failure, "critic: %s" % refine.NO_REASONS)
+        self.assertEqual(result.attempts[1].failure, "critic: summary.md skips section 5.7")
+        for call in engine.by_agent(AGENT_WORKER)[1:]:
+            self.assertNotIn("<one reason per line>", call["prompt"])
+        third = engine.by_agent(AGENT_WORKER)[2]["prompt"]
+        self.assertTrue(third.rstrip().endswith("Critic findings (blocking defects):\n- summary.md skips section 5.7"))
+
     def test_fail_without_reasons_still_gives_the_worker_feedback(self) -> None:
         engine = FakeEngine([said("VERDICT: FAIL"), said(PASS_TEXT)])
         self.run_refine(engine)
@@ -497,6 +553,57 @@ class WorkerOutcomeTest(RefineTestCase):
 
         self.assertEqual(result.status, STATUS_PASSED)
         self.assertFalse(result.attempts[0].engine_ok)
+
+    def test_worker_that_could_not_start_fails_the_pass_whatever_the_checks_say(self) -> None:
+        worker = EngineResult(ok=False, text="", error="command not found: opencode")
+        engine = FakeEngine([said(PASS_TEXT)], worker=worker)
+        result = self.run_refine(engine)
+
+        self.assertEqual(result.status, STATUS_FAILED)
+        self.assertEqual(result.extra["rounds_used"], 3)
+        self.assertEqual(result.reason, "agent could not start: command not found: opencode")
+        for attempt in result.attempts:
+            self.assertFalse(attempt.engine_ok)
+            self.assertIsNone(attempt.checks_ok)
+            self.assertIsNone(attempt.review_ok)
+            self.assertEqual(attempt.failure, "agent could not start: command not found: opencode")
+
+    def test_nothing_is_checked_or_criticized_when_the_worker_could_not_start(self) -> None:
+        worker = EngineResult(ok=False, text="", error="command not found: opencode")
+        engine = FakeEngine([said(PASS_TEXT)], worker=worker)
+        result = self.run_refine(engine)
+
+        self.assertEqual(engine.by_agent(AGENT_REVIEWER), [])
+        self.assertEqual(self.checker.calls, [])
+        self.assertEqual(result.extra["critique_files"], [])
+        self.assertIn("could not start", engine.by_agent(AGENT_WORKER)[1]["prompt"])
+
+    def test_earlier_findings_stay_the_feedback_after_a_pass_that_could_not_start(self) -> None:
+        not_started = EngineResult(ok=False, text="", error="command not found: opencode")
+        engine = FakeEngine(
+            [said(fail_text("summary.md is empty")), said(PASS_TEXT)], worker=[said("DONE"), not_started, said("DONE")]
+        )
+        result = self.run_refine(engine)
+
+        self.assertEqual(result.status, STATUS_PASSED)
+        self.assertEqual([attempt.review_ok for attempt in result.attempts], [False, None, True])
+        self.assertIn("- summary.md is empty", engine.by_agent(AGENT_WORKER)[2]["prompt"])
+        self.assertEqual(
+            result.extra["critique_files"],
+            [str(self.task_dir / "critique-1.md"), str(self.task_dir / "critique-3.md")],
+        )
+
+    def test_critique_files_are_reported_when_a_collaborator_breaks(self) -> None:
+        class BrokenChecker(FakeChecker):
+            def __call__(self, task: Task, workdir: Path) -> CheckReport:
+                if self.calls:
+                    raise OSError("disk full")
+                return super().__call__(task, workdir)
+
+        result = self.run_refine(FakeEngine([said(fail_text("still wrong"))]), BrokenChecker([checks_ok()]))
+
+        self.assertEqual(result.status, STATUS_ERROR)
+        self.assertEqual(result.extra["critique_files"], [str(self.task_dir / "critique-1.md")])
 
     def test_collaborator_exception_gives_error_status(self) -> None:
         result = self.run_refine(FakeEngine([said(PASS_TEXT)], worker=RuntimeError("engine exploded")))

@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import io
 import json
 import os
 import tempfile
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -104,6 +107,72 @@ class HttpApiTest(unittest.TestCase):
             self.assertEqual(sent["max_tokens"], 32)
             self.assertEqual(sent["top_k"], 64)
             self.assertEqual(sent["chat_template_kwargs"], {"enable_thinking": True})
+
+    def test_malformed_urls_raise_http_error(self):
+        bad_urls = (
+            "llm.corp.example/v1/models",
+            "//host/v1/models",
+            "http://[::1/v1/models",
+            "http://a..b:8000/v1/models",
+            "http://서버:8000/v1/models",
+            "http://host/모델/v1/models",
+        )
+        for bad_url in bad_urls:
+            with self.subTest(url=bad_url):
+                with self.assertRaises(httpapi.HttpError) as ctx:
+                    httpapi.get_json(bad_url, timeout=2)
+                self.assertIsNone(ctx.exception.status)
+                self.assertNotIn("\n", str(ctx.exception))
+                str(ctx.exception).encode("ascii")
+
+    def test_malformed_api_key_raises_http_error_without_leaking_key(self):
+        with FakeOpenAIServer() as server:
+            for bad_key in ("sk-secret\r", "sk-secret\n", "비밀키-secret"):
+                with self.subTest(api_key=bad_key):
+                    with self.assertRaises(httpapi.HttpError) as ctx:
+                        httpapi.get_json(server.base_url + "/models", api_key=bad_key, timeout=2)
+                    self.assertIsNone(ctx.exception.status)
+                    self.assertNotIn("sk-secret", str(ctx.exception))
+                    self.assertNotIn("\n", str(ctx.exception))
+                    str(ctx.exception).encode("ascii")
+
+    def test_loopback_bypasses_proxy_environment(self):
+        with FakeOpenAIServer() as server:
+            proxy_env = {
+                "http_proxy": "http://127.0.0.1:1",
+                "HTTP_PROXY": "http://127.0.0.1:1",
+                "https_proxy": "http://127.0.0.1:1",
+                "HTTPS_PROXY": "http://127.0.0.1:1",
+            }
+            with mock.patch.dict(os.environ, proxy_env, clear=False):
+                os.environ.pop("no_proxy", None)
+                os.environ.pop("NO_PROXY", None)
+                with mock.patch.object(urllib.request, "_opener", None):
+                    with mock.patch.object(urllib.request, "proxy_bypass", return_value=False):
+                        data = httpapi.get_json(server.base_url + "/models", timeout=5)
+                        self.assertIn("data", data)
+                        site = _site_for_server(server.base_url)
+                        checks = probe.probe_model(site.model("strong"), timeout=5)
+                        self.assertTrue(all(check.status == "ok" for check in checks), checks)
+
+    def test_localized_os_error_uses_plain_english_reason(self):
+        korean_refused = ConnectionRefusedError(10061, "대상 컴퓨터에서 연결을 거부했으므로 연결하지 못했습니다")
+        with mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError(korean_refused)):
+            with self.assertRaises(httpapi.HttpError) as ctx:
+                httpapi.get_json("http://llm.corp.example:8000/v1/models", timeout=2)
+        message = str(ctx.exception)
+        message.encode("ascii")
+        self.assertIn("connection refused", message.lower())
+        self.assertNotIn("?", message)
+
+        korean_unreach = OSError(errno.EHOSTUNREACH, "호스트에 도달할 수 없습니다")
+        with mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError(korean_unreach)):
+            with self.assertRaises(httpapi.HttpError) as ctx:
+                httpapi.get_json("http://llm.corp.example:8000/v1/models", timeout=2)
+        message = str(ctx.exception)
+        message.encode("ascii")
+        self.assertIn("no route to host", message.lower())
+        self.assertNotIn("?", message)
 
 
 class ProbeTest(unittest.TestCase):
@@ -340,6 +409,52 @@ class ProbeCommandTest(unittest.TestCase):
             code, _, err = self._run_cli(["probe", "--site", str(site_path), "--timeout", "0"])
             self.assertEqual(code, EXIT_USAGE)
             self.assertIn("timeout", err.lower())
+
+    def test_probe_command_malformed_url_reports_failures_and_probes_second_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with FakeOpenAIServer() as server:
+                data = example_site_dict()
+                data["models"]["strong"]["provider_id"] = "bad"
+                data["models"]["strong"]["base_url"] = "llm.corp.example/v1"
+                data["models"]["strong"]["api_key_env"] = ""
+                data["models"]["fast"]["provider_id"] = "good"
+                data["models"]["fast"]["base_url"] = server.base_url
+                data["models"]["fast"]["api_key_env"] = ""
+                site_path = Path(tmp) / "site.json"
+                site_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+                code, out, err = self._run_cli(["probe", "--site", str(site_path), "--timeout", "5", "--json"])
+                self.assertEqual(code, EXIT_FAILED, err)
+                parsed = json.loads(out)
+                self.assertEqual(len(parsed["strong"]), 5)
+                self.assertTrue(all(item["status"] == "fail" for item in parsed["strong"]), parsed["strong"])
+                self.assertTrue(all("base_url" in item["suggestion"] for item in parsed["strong"]), parsed["strong"])
+                self.assertTrue(all(item["status"] == "ok" for item in parsed["fast"]), parsed["fast"])
+
+    def test_probe_command_emits_progress_to_stderr_while_probing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with FakeOpenAIServer() as server:
+                site_path = self._write_site_file(Path(tmp), server.base_url)
+                code, out, err = self._run_cli(["probe", "--site", str(site_path), "--timeout", "5", "--json"])
+                self.assertEqual(code, EXIT_OK)
+                # stdout remains valid JSON while stderr shows ASCII progress per model and check.
+                json.loads(out)
+                err.encode("ascii")
+                self.assertIn("strong", err)
+                self.assertIn("fast", err)
+                self.assertIn("strong/models", err)
+                self.assertIn("fast/image", err)
+
+    def test_probe_site_calls_progress_callback_after_each_check(self):
+        with FakeOpenAIServer() as server:
+            site = _site_for_server(server.base_url)
+            events = []
+            probe.probe_site(site, timeout=5, progress=events.append)
+            self.assertEqual(len(events), 12)  # 2 model headers + 10 checks
+            self.assertTrue(events[0].startswith("probing strong"))
+            self.assertIn("strong/models: ok", events[1])
+            self.assertTrue(events[6].startswith("probing fast"))
+            self.assertIn("fast/image: ok", events[-1])
 
 
 if __name__ == "__main__":

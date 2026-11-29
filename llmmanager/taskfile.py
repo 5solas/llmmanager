@@ -24,6 +24,7 @@ OPTION_KEYS = ("candidates", "rounds", "samples", "pick", "lenses", "review_only
 FRONTMATTER_KEYS = ("id", "workdir", "depends", "strategy") + OPTION_KEYS
 COUNT_OPTIONS = ("candidates", "rounds", "samples")
 PICKS = ("model", "human")
+MAX_CANDIDATES = 26  # compete names its candidate folders cand-A to cand-Z
 
 # Heading text (lower case, spaces removed) -> Task field.
 _SECTIONS = {
@@ -57,7 +58,9 @@ _WRITTEN_FIELDS = (
 _ID_RE = re.compile(r"[A-Za-z0-9._-]+")
 _HEADING_RE = re.compile(r"^(#{1,2})[ \t]+(.*\S)")
 _BULLET_RE = re.compile(r"^(?:[-*]|\d+[.)])(?:\s+(.*))?$")
-_FENCES = ("```", "~~~")
+# A fence marker at the start of a line, and what follows it on that line.
+_FENCE_RE = re.compile(r"\s*(`{3,}|~{3,})(.*)")
+_TEXT, _FENCE, _CODE = "text", "fence", "code"
 # A free-text line that render_task puts a backslash before, or that already starts with one.
 _ESCAPE_RE = re.compile(r"\\*(?:##[ \t]|\s*(?:```|~~~))")
 
@@ -80,9 +83,51 @@ def _unquote(value: str) -> str:
 
 def _uncode(text: str) -> str:
     """Drop the backticks around a path or command written as inline code."""
-    if len(text) > 2 and text[0] == text[-1] == "`" and "`" not in text[1:-1]:
-        return text[1:-1].strip()
+    ticks = len(text) - len(text.lstrip("`"))
+    if ticks and len(text) > 2 * ticks and text.endswith("`" * ticks) and "`" not in text[ticks:-ticks]:
+        return text[ticks:-ticks].strip()
     return text
+
+
+def _line_kinds(lines: List[str]) -> List[str]:
+    """For each line: ``_FENCE`` when it opens or closes a code fence, ``_CODE`` inside one, else ``_TEXT``.
+
+    A fence opens on three or more backticks or tildes followed by a label without that character, so
+    code written on one line (```` ```pytest -q``` ````) opens nothing. It closes on a line that holds
+    only the same character, at least as many times.
+    """
+    kinds: List[str] = []
+    opened = ""  # the marker of the fence the line is in; "" outside a fence
+    for line in lines:
+        found = _FENCE_RE.match(line)
+        marker, rest = found.groups() if found else ("", "")
+        if not opened and marker and marker[0] not in rest:
+            opened = marker
+            kinds.append(_FENCE)
+        elif opened and marker.startswith(opened) and not rest.strip():
+            opened = ""
+            kinds.append(_FENCE)
+        else:
+            kinds.append(_CODE if opened else _TEXT)
+    return kinds
+
+
+def _closed_kinds(lines: List[str]) -> Tuple[List[str], Optional[int]]:
+    """``_line_kinds`` with the marker of each fence that never closes read as text.
+
+    Also the index of the first such marker, or None when every fence closes. Left alone, a fence
+    that never closes takes the rest of the file, headings included.
+    """
+    plain = list(lines)  # the lines, with each marker that is to be read as text blanked
+    unclosed: Optional[int] = None
+    while True:
+        kinds = _line_kinds(plain)
+        fences = [index for index, kind in enumerate(kinds) if kind == _FENCE]
+        if len(fences) % 2 == 0:
+            return kinds, unclosed
+        if unclosed is None:
+            unclosed = fences[-1]
+        plain[fences[-1]] = ""
 
 
 def _split_frontmatter(lines: List[str], problems: List[str]) -> Tuple[Dict[str, str], List[str]]:
@@ -114,17 +159,14 @@ def _split_frontmatter(lines: List[str], problems: List[str]) -> Tuple[Dict[str,
     return meta, lines[end + 1 :]
 
 
-def _split_body(lines: List[str]) -> Tuple[str, Dict[str, List[str]]]:
+def _split_body(lines: List[str], kinds: List[str]) -> Tuple[str, Dict[str, List[str]]]:
     """The title and the lines of each known section. Headings inside a code fence are text."""
     title = ""
     sections: Dict[str, List[str]] = {}
     current: Optional[List[str]] = None  # None: before the first section, or in an unknown one
     in_section = False
-    in_fence = False
-    for line in lines:
-        if line.lstrip().startswith(_FENCES):
-            in_fence = not in_fence
-        elif not in_fence:
+    for line, kind in zip(lines, kinds):
+        if kind == _TEXT:
             heading = _HEADING_RE.match(line)
             if heading and heading.group(1) == "##":
                 name = "".join(heading.group(2).split()).rstrip(":").casefold()
@@ -143,13 +185,9 @@ def _split_body(lines: List[str]) -> Tuple[str, Dict[str, List[str]]]:
 def _escape(text: str) -> str:
     """Free text as section lines: a backslash goes before each line that would end or swallow a section."""
     lines = text.split("\n")
-    fences = [index for index, line in enumerate(lines) if line.lstrip().startswith(_FENCES)]
-    unclosed = fences[-1] if len(fences) % 2 else None  # a fence that never closes takes the rest of the file
-    in_fence = False
+    kinds, _ = _closed_kinds(lines)
     for index, line in enumerate(lines):
-        if index != unclosed and line.lstrip().startswith(_FENCES):
-            in_fence = not in_fence
-        elif not in_fence and (index == unclosed or _ESCAPE_RE.match(line)):
+        if kinds[index] == _TEXT and _ESCAPE_RE.match(line):
             lines[index] = "\\" + line
     return "\n".join(lines)
 
@@ -157,11 +195,8 @@ def _escape(text: str) -> str:
 def _unescape(lines: List[str]) -> str:
     """Section lines as free text; the reverse of ``_escape``."""
     text: List[str] = []
-    in_fence = False
-    for line in lines:
-        if line.lstrip().startswith(_FENCES):
-            in_fence = not in_fence
-        elif not in_fence and line.startswith("\\") and _ESCAPE_RE.match(line):
+    for line, kind in zip(lines, _line_kinds(lines)):
+        if kind == _TEXT and line.startswith("\\") and _ESCAPE_RE.match(line):
             line = line[1:]
         text.append(line)
     return "\n".join(text).strip()
@@ -170,9 +205,9 @@ def _unescape(lines: List[str]) -> str:
 def _items(lines: List[str]) -> List[str]:
     """Bullet items. An indented line without a bullet continues the item above it."""
     items: List[str] = []
-    for line in lines:
+    for line, kind in zip(lines, _line_kinds(lines)):
         text = line.strip()
-        if not text or text.startswith(_FENCES):
+        if not text or kind == _FENCE:
             continue
         bullet = _BULLET_RE.match(text)
         if bullet:
@@ -186,9 +221,9 @@ def _items(lines: List[str]) -> List[str]:
 
 def _commands(lines: List[str]) -> List[str]:
     commands: List[str] = []
-    for line in lines:
+    for line, kind in zip(lines, _line_kinds(lines)):
         text = line.strip()
-        if text.startswith(_FENCES):
+        if kind == _FENCE:
             continue
         if text == "-" or text.startswith("- "):
             text = text[1:].lstrip()
@@ -226,10 +261,18 @@ def validate_task(task: Task) -> List[str]:
         problems.append("strategy %r is not one of %s" % (task.strategy, ", ".join(STRATEGIES)))
     options: Dict[str, Any] = task.options
     for key in COUNT_OPTIONS:
-        if key in options and not re.fullmatch(r"0*[1-9][0-9]*", str(options[key])):
+        if key not in options:
+            continue
+        if not re.fullmatch(r"0*[1-9][0-9]*", str(options[key])):
             problems.append("%s must be a positive integer, got %r" % (key, options[key]))
+        elif key == "candidates" and int(str(options[key])) > MAX_CANDIDATES:
+            problems.append("candidates must be a number from 1 to %d, got %r" % (MAX_CANDIDATES, options[key]))
     if "pick" in options and options["pick"] not in PICKS:
         problems.append("pick must be one of %s, got %r" % (", ".join(PICKS), options["pick"]))
+    if "lenses" in options:
+        lenses = options["lenses"]
+        if not isinstance(lenses, str) or not lenses.replace(",", " ").strip():
+            problems.append("lenses must be lens names separated by commas, got %r" % (lenses,))
     if "review_only" in options and str(options["review_only"]) not in ("0", "1"):
         problems.append("review_only must be 0 or 1, got %r" % (options["review_only"],))
     return problems
@@ -240,7 +283,16 @@ def _read(text: str, path: Optional[Path]) -> Tuple[Task, List[str]]:
     problems: List[str] = []
     lines = _newlines(text.lstrip("﻿")).split("\n")
     meta, body = _split_frontmatter(lines, problems)
-    title, sections = _split_body(body)
+    # A fence that never closes is reported once and read as text, so the sections after it are
+    # still found and the other problems listed are real ones.
+    kinds, unclosed = _closed_kinds(body)
+    if unclosed is not None:
+        marker = _FENCE_RE.match(body[unclosed]).group(1)
+        problems.append(
+            "the code fence opened with %s on line %d is never closed (end it with a line that holds only %s)"
+            % (marker, len(lines) - len(body) + unclosed + 1, marker)
+        )
+    title, sections = _split_body(body, kinds)
     task = Task(
         id=meta.get("id") or (path.stem if path is not None else "task"),
         title=title,

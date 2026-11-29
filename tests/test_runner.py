@@ -34,6 +34,7 @@ class FakeQueue:
         self.done = set(done or [])
         self.errors = list(errors or [])
         self.moves: List[tuple] = []
+        self.move_errors: Dict[str, Exception] = {}  # task id -> what move() raises for it
 
     def ready_in_order(self) -> List[Task]:
         return list(self.tasks)
@@ -46,6 +47,8 @@ class FakeQueue:
         return [dep for dep in task.depends if dep not in satisfied]
 
     def move(self, task: Task, state: str) -> None:
+        if task.id in self.move_errors:
+            raise self.move_errors[task.id]
         self.moves.append((task.id, state))
 
 
@@ -65,15 +68,23 @@ class FakeRecorder:
 
 
 class FakeGit:
-    def __init__(self, name: str, events: List[tuple], clean: bool = True, unmerged: Optional[List[str]] = None):
+    def __init__(
+        self,
+        name: str,
+        events: List[tuple],
+        top: Path,
+        clean: bool = True,
+        unmerged: Optional[List[str]] = None,
+    ):
         self.name = name
         self.events = events
+        self.top = top
         self.clean = clean
         self.unmerged = list(unmerged or [])
         self.calls: List[tuple] = []
         self.finish_error: Optional[Exception] = None
         # method name -> one entry per call, in order: an exception to raise, or None to succeed
-        self.errors: Dict[str, List[Optional[Exception]]] = {}
+        self.errors: Dict[str, List[Optional[BaseException]]] = {}
 
     def _call(self, *call: Any) -> None:
         self.calls.append(call)
@@ -85,6 +96,9 @@ class FakeGit:
 
     def names(self) -> List[str]:
         return [call[0] for call in self.calls]
+
+    def toplevel(self) -> Path:
+        return self.top  # a plain lookup: not recorded in ``calls``
 
     def is_clean(self) -> bool:
         self._call("is_clean")
@@ -102,7 +116,7 @@ class FakeGit:
         self._call("commit_all", message)
         return "c0ffee"
 
-    def save_patch(self, dest: Path) -> bool:
+    def save_patch(self, dest: Path, base: Optional[str] = None) -> bool:
         self._call("save_patch", dest)
         return True
 
@@ -113,33 +127,6 @@ class FakeGit:
         self._call("finish_run")
         if self.finish_error is not None:
             raise self.finish_error
-
-
-class TrackingGit(FakeGit):
-    """A repository that tracks the queue folder.
-
-    A commit keeps the queue moves made so far; a discard undoes the uncommitted ones,
-    like `git reset --hard` plus `git clean -fd` do with tracked and new task files.
-    """
-
-    def __init__(self, name: str, events: List[tuple], queue: FakeQueue):
-        super().__init__(name, events)
-        self.queue = queue
-        self.committed: List[tuple] = []
-        self.dirty_at_finish: Optional[bool] = None
-
-    def commit_all(self, message: str) -> str:
-        commit = super().commit_all(message)
-        self.committed = list(self.queue.moves)
-        return commit
-
-    def discard_changes(self) -> None:
-        super().discard_changes()
-        self.queue.moves[:] = self.committed
-
-    def finish_run(self) -> None:
-        self.dirty_at_finish = self.queue.moves != self.committed
-        super().finish_run()
 
 
 class RunnerTestCase(unittest.TestCase):
@@ -174,13 +161,9 @@ class RunnerTestCase(unittest.TestCase):
         self.git_for_calls.append(workdir)
         return self.gits.get(workdir)
 
-    def add_git(self, workdir: Path, **kwargs: Any) -> FakeGit:
-        git = FakeGit(workdir.name, self.events, **kwargs)
-        self.gits[workdir] = git
-        return git
-
-    def add_tracking_git(self, workdir: Path, queue: FakeQueue) -> TrackingGit:
-        git = TrackingGit(workdir.name, self.events, queue)
+    def add_git(self, workdir: Path, top: Optional[Path] = None, **kwargs: Any) -> FakeGit:
+        """A workspace for ``workdir``; ``top`` is the repository root when it is not ``workdir`` itself."""
+        git = FakeGit(workdir.name, self.events, top or workdir, **kwargs)
         self.gits[workdir] = git
         return git
 
@@ -355,6 +338,37 @@ class WorkFolderTests(RunnerTestCase):
         self.assertEqual(self.git_for_calls, [self.work / "sub" / "dir", elsewhere, self.work])
 
 
+    def test_every_result_carries_its_work_folder_as_an_absolute_path_string(self) -> None:
+        elsewhere = self.root / "elsewhere"
+        self.add_git(elsewhere, clean=False)
+        queue = FakeQueue(
+            [
+                task("a", workdir=Path("sub/dir")),
+                task("b"),
+                task("c", workdir=elsewhere),
+                task("d", depends=["x"]),
+            ]
+        )
+        self.outcomes["b"] = STATUS_FAILED
+
+        results = self.run_queue(queue)
+
+        self.assertEqual(
+            self.statuses(results),
+            [("a", STATUS_PASSED), ("b", STATUS_FAILED), ("c", STATUS_SKIPPED), ("d", STATUS_SKIPPED)],
+        )
+        self.assertEqual(
+            [result.workdir for result in results],
+            [str(self.work / "sub" / "dir"), str(self.work), str(elsewhere), str(self.work)],
+        )
+        self.assertEqual(self.recorder.results[0].workdir, str(self.work / "sub" / "dir"))
+
+    def test_work_folder_of_the_result_is_absolute_for_a_relative_default(self) -> None:
+        results = self.run_queue(FakeQueue([task("a")]), default_workdir=Path("."))
+
+        self.assertEqual(results[0].workdir, str(Path.cwd()))
+
+
 class GitTests(RunnerTestCase):
     def test_dirty_folder_is_skipped_and_left_untouched(self) -> None:
         git = self.add_git(self.work, clean=False, unmerged=["llmmanager/old"])
@@ -398,7 +412,6 @@ class GitTests(RunnerTestCase):
                 ("unmerged_run_branches",),
                 ("start_run_branch", RUN_ID, "develop"),
                 ("commit_all", "llmmanager: a Add retries"),
-                ("commit_all", "llmmanager: a moved to done"),
                 ("finish_run",),
             ],
         )
@@ -428,12 +441,9 @@ class GitTests(RunnerTestCase):
             [
                 ("save_patch", self.run_dir / "tasks" / "a" / "failed.patch"),
                 ("discard_changes",),
-                ("commit_all", "llmmanager: a moved to failed"),
                 ("save_patch", self.run_dir / "tasks" / "b" / "failed.patch"),
                 ("discard_changes",),
-                ("commit_all", "llmmanager: b moved to failed"),
                 ("commit_all", "llmmanager: c Title of c"),
-                ("commit_all", "llmmanager: c moved to done"),
                 ("finish_run",),
             ],
         )
@@ -453,9 +463,7 @@ class GitTests(RunnerTestCase):
             [
                 ("save_patch", self.run_dir / "tasks" / "a" / "failed.patch"),
                 ("discard_changes",),
-                ("commit_all", "llmmanager: a moved to failed"),
                 ("commit_all", "llmmanager: b Title of b"),
-                ("commit_all", "llmmanager: b moved to done"),
                 ("finish_run",),
             ],
         )
@@ -471,12 +479,7 @@ class GitTests(RunnerTestCase):
         self.assertEqual(git.names().count("start_run_branch"), 1)
         self.assertEqual(
             [call[1] for call in git.calls if call[0] == "commit_all"],
-            [
-                "llmmanager: a Title of a",
-                "llmmanager: a moved to done",
-                "llmmanager: b Title of b",
-                "llmmanager: b moved to done",
-            ],
+            ["llmmanager: a Title of a", "llmmanager: b Title of b"],
         )
         self.assertEqual(git.names().count("finish_run"), 1)
         self.assertEqual([result.branch for result in results], [BRANCH, BRANCH])
@@ -497,16 +500,18 @@ class GitTests(RunnerTestCase):
 
         self.assertFalse([line for line in self.logs if "warning" in line.lower()])
 
-    def test_finish_run_is_called_after_the_last_task_in_reverse_start_order(self) -> None:
+    def test_finish_run_is_called_once_per_repository_after_the_last_task(self) -> None:
         other = self.root / "other"
         self.add_git(self.work)
         self.add_git(other)
-        queue = FakeQueue([task("a"), task("b", workdir=other)])
+        queue = FakeQueue([task("a"), task("b", workdir=other), task("c")])
 
         self.run_queue(queue)
 
         tail = [event for event in self.events if event[0] in ("git", "execute")][-2:]
-        self.assertEqual(tail, [("git", "other", "finish_run"), ("git", "work", "finish_run")])
+        self.assertEqual(sorted(tail), [("git", "other", "finish_run"), ("git", "work", "finish_run")])
+        finishes = [event for event in self.events if event[0] == "git" and event[2] == "finish_run"]
+        self.assertEqual(len(finishes), 2)
 
     def test_finish_run_is_called_when_a_strategy_raises_keyboard_interrupt(self) -> None:
         other = self.root / "other"
@@ -568,6 +573,88 @@ class GitTests(RunnerTestCase):
         self.assertTrue([line for line in self.logs if "checkout failed" in line])
 
 
+class RepositoryTests(RunnerTestCase):
+    """Work folders inside one repository share its workspace, run branch and state."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.pkg_a = self.work / "pkg-a"
+        self.pkg_b = self.work / "pkg-b"
+
+    def test_two_work_folders_of_one_repository_share_one_workspace_and_run_branch(self) -> None:
+        first = self.add_git(self.pkg_a, top=self.work)
+        second = self.add_git(self.pkg_b, top=self.work)
+        queue = FakeQueue([task("a", workdir=self.pkg_a), task("b", workdir=self.pkg_b)])
+
+        results = self.run_queue(queue)
+
+        self.assertEqual(self.statuses(results), [("a", STATUS_PASSED), ("b", STATUS_PASSED)])
+        self.assertEqual(
+            first.calls,
+            [
+                ("is_clean",),
+                ("unmerged_run_branches",),
+                ("start_run_branch", RUN_ID, None),
+                ("commit_all", "llmmanager: a Title of a"),
+                ("commit_all", "llmmanager: b Title of b"),
+                ("finish_run",),
+            ],
+        )
+        self.assertEqual(second.calls, [], "the repository already has its workspace")
+        self.assertEqual([result.branch for result in results], [BRANCH, BRANCH])
+        self.assertEqual([entry[2] for entry in self.executed], [self.pkg_a, self.pkg_b])
+
+    def test_work_folder_below_the_root_uses_the_workspace_of_the_root(self) -> None:
+        root_git = self.add_git(self.work)
+        sub_git = self.add_git(self.pkg_a, top=self.work)
+        queue = FakeQueue([task("a"), task("b", workdir=self.pkg_a), task("c")])
+        self.outcomes["b"] = STATUS_FAILED
+
+        self.run_queue(queue)
+
+        self.assertEqual(sub_git.calls, [])
+        self.assertEqual(
+            root_git.names()[3:], ["commit_all", "save_patch", "discard_changes", "commit_all", "finish_run"]
+        )
+
+    def test_dirty_repository_skips_the_tasks_of_all_its_work_folders(self) -> None:
+        first = self.add_git(self.pkg_a, top=self.work, clean=False)
+        second = self.add_git(self.pkg_b, top=self.work, clean=False)
+        queue = FakeQueue([task("a", workdir=self.pkg_a), task("b", workdir=self.pkg_b)])
+
+        results = self.run_queue(queue)
+
+        self.assertEqual(self.statuses(results), [("a", STATUS_SKIPPED), ("b", STATUS_SKIPPED)])
+        self.assertEqual(results[1].reason, "work folder has uncommitted changes")
+        self.assertEqual(first.names(), ["is_clean"])
+        self.assertEqual(second.calls, [])
+
+    def test_roll_back_failure_stops_every_work_folder_of_that_repository(self) -> None:
+        git = self.add_git(self.pkg_a, top=self.work)
+        self.add_git(self.pkg_b, top=self.work)
+        git.errors["discard_changes"] = [GitError("cannot remove locked.txt")]
+        queue = FakeQueue([task("a", workdir=self.pkg_a), task("b", workdir=self.pkg_b)])
+        self.outcomes["a"] = STATUS_FAILED
+
+        results = self.run_queue(queue)
+
+        self.assertEqual(self.statuses(results), [("a", STATUS_FAILED), ("b", STATUS_SKIPPED)])
+        self.assertEqual(results[1].reason, "work folder could not be rolled back")
+        self.assertEqual(
+            self.recorder.states[-1]["left_on_run_branch"], [{"folder": str(self.work), "branch": BRANCH}]
+        )
+
+    def test_failure_with_git_does_not_stop_the_other_work_folders_of_the_repository(self) -> None:
+        self.add_git(self.pkg_a, top=self.work)
+        self.add_git(self.pkg_b, top=self.work)
+        queue = FakeQueue([task("a", workdir=self.pkg_a), task("b", workdir=self.pkg_b)])
+        self.outcomes["a"] = STATUS_FAILED
+
+        results = self.run_queue(queue)
+
+        self.assertEqual(self.statuses(results), [("a", STATUS_FAILED), ("b", STATUS_PASSED)])
+
+
 class GitFailureTests(RunnerTestCase):
     """A git command that fails after the strategy settled must not leave work behind or stop the run."""
 
@@ -589,9 +676,7 @@ class GitFailureTests(RunnerTestCase):
                 ("commit_all", "llmmanager: a Title of a"),
                 ("save_patch", self.run_dir / "tasks" / "a" / "failed.patch"),
                 ("discard_changes",),
-                ("commit_all", "llmmanager: a moved to failed"),
                 ("commit_all", "llmmanager: b Title of b"),
-                ("commit_all", "llmmanager: b moved to done"),
                 ("finish_run",),
             ],
         )
@@ -624,9 +709,10 @@ class GitFailureTests(RunnerTestCase):
         self.assertEqual(self.statuses(results), [("a", STATUS_ERROR), ("b", STATUS_SKIPPED)])
         self.assertEqual(results[1].reason, "stopped after a failure")
 
-    def test_discard_failure_stops_that_folder_and_commits_nothing_more_there(self) -> None:
+    def test_discard_failure_stops_that_repository_and_leaves_it_on_the_run_branch(self) -> None:
         other = self.root / "other"
         git = self.add_git(self.work)
+        other_git = self.add_git(other)
         git.errors["discard_changes"] = [GitError("cannot remove locked.txt")]
         queue = FakeQueue([task("a"), task("b"), task("c", workdir=other)])
         self.outcomes["a"] = STATUS_FAILED
@@ -639,15 +725,29 @@ class GitFailureTests(RunnerTestCase):
         self.assertEqual(results[1].reason, "work folder could not be rolled back")
         self.assertEqual(
             git.names()[3:],
-            ["save_patch", "discard_changes", "finish_run"],
-            "the failed work that is still in the tree must never be committed",
+            ["save_patch", "discard_changes"],
+            "the failed work is still in the tree: no commit, and no checkout of the original branch",
         )
+        self.assertEqual(other_git.names()[-1], "finish_run", "a repository that is clean still switches back")
         self.assertEqual(self.executed_ids(), ["a", "c"])
         self.assertEqual(queue.moves, [("a", "failed"), ("c", "done")])
         warnings = [line for line in self.logs if "cannot remove locked.txt" in line]
         self.assertEqual(len(warnings), 1)
         self.assertIn("warning", warnings[0])
         self.assertIn(str(self.work), warnings[0])
+        self.assertIn("stays on %s" % BRANCH, warnings[0])
+        final = self.recorder.states[-1]
+        self.assertEqual(final["status"], "finished")
+        self.assertEqual(final["left_on_run_branch"], [{"folder": str(self.work), "branch": BRANCH}])
+
+    def test_state_has_no_left_on_run_branch_entry_when_every_roll_back_worked(self) -> None:
+        self.add_git(self.work)
+        self.outcomes["a"] = STATUS_FAILED
+
+        self.run_queue(FakeQueue([task("a")]))
+
+        self.assertEqual([state["status"] for state in self.recorder.states], ["running", "finished"])
+        self.assertNotIn("left_on_run_branch", self.recorder.states[-1])
 
     def test_discard_failure_after_a_failed_commit_keeps_the_error_and_stops_the_folder(self) -> None:
         git = self.add_git(self.work)
@@ -659,7 +759,7 @@ class GitFailureTests(RunnerTestCase):
 
         self.assertEqual(self.statuses(results), [("a", STATUS_ERROR), ("b", STATUS_SKIPPED)])
         self.assertIn("hook said no", results[0].reason)
-        self.assertEqual(git.names()[3:], ["commit_all", "save_patch", "discard_changes", "finish_run"])
+        self.assertEqual(git.names()[3:], ["commit_all", "save_patch", "discard_changes"])
 
     def test_patch_failure_is_logged_and_the_folder_is_still_rolled_back(self) -> None:
         git = self.add_git(self.work)
@@ -684,68 +784,213 @@ class GitFailureTests(RunnerTestCase):
         with self.assertRaises(KeyboardInterrupt):
             self.run_queue(FakeQueue([task("a")]))
 
-        self.assertEqual(git.names()[3:], ["save_patch", "discard_changes", "finish_run"])
+        self.assertEqual(
+            git.calls[3:],
+            [("save_patch", self.run_dir / "tasks" / "a" / "interrupted.patch"), ("discard_changes",)],
+            "the half-done work is still in the tree: the original branch must not be checked out",
+        )
         self.assertTrue([line for line in self.logs if "cannot remove locked.txt" in line])
+        last = self.recorder.states[-1]
+        self.assertEqual(last["status"], "running", "an interrupted run is not finished")
+        self.assertEqual(last["left_on_run_branch"], [{"folder": str(self.work), "branch": BRANCH}])
 
-
-class TrackedQueueTests(RunnerTestCase):
-    """The queue folder may be tracked in the repository the tasks work in."""
-
-    def test_later_roll_back_does_not_undo_the_move_of_an_earlier_task(self) -> None:
-        queue = FakeQueue([task("a"), task("b"), task("c")])
-        git = self.add_tracking_git(self.work, queue)
-        self.outcomes["b"] = STATUS_FAILED
-        self.outcomes["c"] = RuntimeError("boom")
-
-        results = self.run_queue(queue)
-
-        self.assertEqual(
-            self.statuses(results), [("a", STATUS_PASSED), ("b", STATUS_FAILED), ("c", STATUS_ERROR)]
-        )
-        self.assertEqual(queue.moves, [("a", "done"), ("b", "failed"), ("c", "failed")])
-        self.assertIs(git.dirty_at_finish, False, "no queue move may follow finish_run to the original branch")
-
-    def test_task_commit_points_at_the_work_and_not_at_the_queue_move(self) -> None:
-        queue = FakeQueue([task("a")])
+    def test_interrupt_during_the_commit_is_rolled_back_before_leaving_the_run_branch(self) -> None:
         git = self.add_git(self.work)
-        git.commit_all = mock.Mock(side_effect=["work-commit", "move-commit"])  # type: ignore[assignment]
+        git.errors["commit_all"] = [KeyboardInterrupt()]
 
-        results = self.run_queue(queue)
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_queue(FakeQueue([task("a")]))
 
-        self.assertEqual(results[0].commit, "work-commit")
         self.assertEqual(
-            git.commit_all.call_args_list,
-            [mock.call("llmmanager: a Title of a"), mock.call("llmmanager: a moved to done")],
+            git.calls[3:],
+            [
+                ("commit_all", "llmmanager: a Title of a"),
+                ("save_patch", self.run_dir / "tasks" / "a" / "interrupted.patch"),
+                ("discard_changes",),
+                ("finish_run",),
+            ],
         )
 
-    def test_move_of_a_task_from_another_folder_is_committed_where_the_queue_is_tracked(self) -> None:
-        other = self.root / "other"
-        queue = FakeQueue([task("a"), task("b", workdir=other), task("c")])
-        git = self.add_tracking_git(self.work, queue)
-        self.outcomes["c"] = STATUS_FAILED
-
-        self.run_queue(queue)
-
-        self.assertEqual(queue.moves, [("a", "done"), ("b", "done"), ("c", "failed")])
-        self.assertIs(git.dirty_at_finish, False)
-
-    def test_move_that_cannot_be_committed_is_rolled_back_and_the_run_continues(self) -> None:
+    def test_interrupt_while_saving_the_failed_patch_is_rolled_back_as_an_interrupt(self) -> None:
+        git = self.add_git(self.work)
+        git.errors["save_patch"] = [KeyboardInterrupt()]
         queue = FakeQueue([task("a"), task("b")])
-        git = self.add_tracking_git(self.work, queue)
-        git.errors["commit_all"] = [None, GitError("hook said no")]
+        self.outcomes["a"] = STATUS_FAILED
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_queue(queue)
+
+        self.assertEqual(
+            git.calls[3:],
+            [
+                ("save_patch", self.run_dir / "tasks" / "a" / "failed.patch"),
+                ("save_patch", self.run_dir / "tasks" / "a" / "interrupted.patch"),
+                ("discard_changes",),
+                ("finish_run",),
+            ],
+        )
+        self.assertEqual(self.executed_ids(), ["a"])
+        self.assertEqual(queue.moves, [], "the interrupted task stays in ready, so the run can be resumed")
+        self.assertEqual(self.recorder.results, [])
+        self.assertEqual([state["status"] for state in self.recorder.states], ["running"])
+        self.assertNotIn("left_on_run_branch", self.recorder.states[-1])
+        self.assertFalse([line for line in self.logs if "warning" in line])
+
+    def test_interrupt_during_the_discard_of_a_failed_task_is_rolled_back_as_an_interrupt(self) -> None:
+        git = self.add_git(self.work)
+        git.errors["discard_changes"] = [KeyboardInterrupt()]
+        queue = FakeQueue([task("a"), task("b")])
+        self.outcomes["a"] = RuntimeError("boom")
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_queue(queue)
+
+        self.assertEqual(
+            git.calls[3:],
+            [
+                ("save_patch", self.run_dir / "tasks" / "a" / "failed.patch"),
+                ("discard_changes",),
+                ("save_patch", self.run_dir / "tasks" / "a" / "interrupted.patch"),
+                ("discard_changes",),
+                ("finish_run",),
+            ],
+        )
+        self.assertEqual(queue.moves, [])
+        self.assertEqual([state["status"] for state in self.recorder.states], ["running"])
+        self.assertNotIn("left_on_run_branch", self.recorder.states[-1])
+        self.assertFalse([line for line in self.logs if "warning" in line])
+
+    def test_second_interrupt_during_the_discard_stays_on_the_run_branch(self) -> None:
+        other = self.root / "other"
+        other_git = self.add_git(other)
+        git = self.add_git(self.work)
+        git.errors["discard_changes"] = [KeyboardInterrupt()]
+        queue = FakeQueue([task("a", workdir=other), task("b"), task("c")])
+        self.outcomes["b"] = KeyboardInterrupt()
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_queue(queue)
+
+        self.assertEqual(
+            git.calls[3:],
+            [("save_patch", self.run_dir / "tasks" / "b" / "interrupted.patch"), ("discard_changes",)],
+            "the discard did not complete: the original branch must not be checked out",
+        )
+        self.assertEqual(other_git.names()[-1], "finish_run", "a repository that is clean still switches back")
+        warnings = [line for line in self.logs if "warning" in line]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn(str(self.work), warnings[0])
+        self.assertIn("interrupted", warnings[0])
+        self.assertIn("stays on %s" % BRANCH, warnings[0])
+        last = self.recorder.states[-1]
+        self.assertEqual(last["status"], "running", "an interrupted run is not finished")
+        self.assertEqual(last["left_on_run_branch"], [{"folder": str(self.work), "branch": BRANCH}])
+
+    def test_second_interrupt_while_saving_the_interrupted_patch_stays_on_the_run_branch(self) -> None:
+        git = self.add_git(self.work)
+        git.errors["save_patch"] = [KeyboardInterrupt()]
+        self.outcomes["a"] = KeyboardInterrupt()
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_queue(FakeQueue([task("a")]))
+
+        self.assertEqual(
+            git.calls[3:],
+            [("save_patch", self.run_dir / "tasks" / "a" / "interrupted.patch")],
+            "the half-done work is neither saved nor discarded: it stays in the tree, on the run branch",
+        )
+        warnings = [line for line in self.logs if "warning" in line]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("stays on %s" % BRANCH, warnings[0])
+        last = self.recorder.states[-1]
+        self.assertEqual(last["status"], "running")
+        self.assertEqual(last["left_on_run_branch"], [{"folder": str(self.work), "branch": BRANCH}])
+
+    def test_second_interrupt_after_an_interrupted_failed_roll_back_stays_on_the_run_branch(self) -> None:
+        git = self.add_git(self.work)
+        git.errors["discard_changes"] = [KeyboardInterrupt(), KeyboardInterrupt()]
+        self.outcomes["a"] = STATUS_FAILED
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_queue(FakeQueue([task("a")]))
+
+        self.assertEqual(
+            git.names()[3:], ["save_patch", "discard_changes", "save_patch", "discard_changes"]
+        )
+        self.assertEqual(
+            self.recorder.states[-1]["left_on_run_branch"], [{"folder": str(self.work), "branch": BRANCH}]
+        )
+
+    def test_failing_finish_run_is_in_the_log_and_the_state_file(self) -> None:
+        other = self.root / "other"
+        git = self.add_git(self.work)
+        other_git = self.add_git(other)
+        git.finish_error = GitError("git checkout failed (exit 1):\nerror: pathspec 'feature' did not match")
+        queue = FakeQueue([task("a"), task("b", workdir=other)])
 
         results = self.run_queue(queue)
 
         self.assertEqual(self.statuses(results), [("a", STATUS_PASSED), ("b", STATUS_PASSED)])
-        self.assertEqual(results[0].commit, "c0ffee")
-        self.assertEqual(
-            git.names()[3:],
-            ["commit_all", "commit_all", "discard_changes", "commit_all", "commit_all", "finish_run"],
-        )
-        self.assertIs(git.dirty_at_finish, False)
-        warnings = [line for line in self.logs if "hook said no" in line]
+        self.assertEqual(git.names()[-1], "finish_run")
+        self.assertEqual(other_git.names()[-1], "finish_run")
+        warnings = [line for line in self.logs if "warning" in line]
         self.assertEqual(len(warnings), 1)
-        self.assertIn("warning", warnings[0])
+        self.assertNotIn("\n", warnings[0])
+        self.assertIn(str(self.work), warnings[0])
+        self.assertIn("git checkout failed (exit 1): error: pathspec 'feature' did not match", warnings[0])
+        self.assertIn("stays on %s" % BRANCH, warnings[0])
+        final = self.recorder.states[-1]
+        self.assertEqual(final["status"], "finished")
+        self.assertEqual(final["left_on_run_branch"], [{"folder": str(self.work), "branch": BRANCH}])
+
+    def test_failing_finish_run_after_an_interrupt_is_in_the_state_file(self) -> None:
+        git = self.add_git(self.work)
+        git.finish_error = GitError("checkout failed")
+        self.outcomes["a"] = KeyboardInterrupt()
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_queue(FakeQueue([task("a")]))
+
+        self.assertEqual(git.names()[3:], ["save_patch", "discard_changes", "finish_run"])
+        last = self.recorder.states[-1]
+        self.assertEqual(last["status"], "running")
+        self.assertEqual(last["left_on_run_branch"], [{"folder": str(self.work), "branch": BRANCH}])
+
+
+class QueueMoveFailureTests(RunnerTestCase):
+    """The task is settled (and committed) before its file moves: a failing move must not lose that."""
+
+    def test_failing_move_keeps_the_result_and_the_run_goes_on(self) -> None:
+        git = self.add_git(self.work)
+        queue = FakeQueue([task("a"), task("b", depends=["a"])])
+        queue.move_errors["a"] = RuntimeError("cannot move task file a.md to done:\nNo such file or directory")
+
+        results = self.run_queue(queue)
+
+        self.assertEqual(self.statuses(results), [("a", STATUS_PASSED), ("b", STATUS_PASSED)])
+        self.assertEqual(self.recorder.results, results)
+        self.assertEqual(results[0].commit, "c0ffee")
+        note = "could not move the task file to done: cannot move task file a.md to done: No such file or directory"
+        self.assertEqual(results[0].extra, {"queue_move_error": note})
+        self.assertEqual(results[0].reason, note)
+        self.assertEqual(queue.moves, [("b", "done")])
+        self.assertEqual(git.names()[-1], "finish_run")
+        self.assertEqual([state["status"] for state in self.recorder.states], ["running", "finished"])
+        self.assertEqual(self.recorder.states[-1]["counts"], {"passed": 2, "failed": 0, "skipped": 0, "error": 0})
+        self.assertEqual(len([line for line in self.logs if "No such file or directory" in line]), 1)
+
+    def test_failing_move_of_a_failed_task_keeps_the_failure_reason(self) -> None:
+        queue = FakeQueue([task("a")])
+        queue.move_errors["a"] = OSError("gone")
+        self.outcomes["a"] = STATUS_FAILED
+
+        results = self.run_queue(queue, stop_on_failure=True)
+
+        self.assertEqual(self.statuses(results), [("a", STATUS_FAILED)])
+        self.assertEqual(results[0].reason, "checks failed; could not move the task file to failed: gone")
+        self.assertEqual(results[0].extra["queue_move_error"], "could not move the task file to failed: gone")
+        self.assertEqual(self.recorder.results, results)
+        self.assertEqual(self.recorder.states[-1]["status"], "finished")
 
 
 class NonGitTests(RunnerTestCase):

@@ -21,8 +21,14 @@ _VALID_PROMPT_MODES = ("file-reference", "inline")
 _VALID_OUTPUT_MODES = ("json-lines", "text")
 
 
+def _sanitize_utf8(text: str) -> str:
+    # Broken JSON escapes such as lone surrogates (\ud83d) cannot be encoded
+    # as strict UTF-8; replace them so downstream logs and briefs never crash.
+    return text.encode("utf-8", errors="replace").decode("utf-8")
+
+
 def _write_utf8(path: Path, text: str) -> None:
-    with path.open("w", encoding="utf-8", newline="\n") as handle:
+    with path.open("w", encoding="utf-8", errors="replace", newline="\n") as handle:
         handle.write(text)
 
 
@@ -83,10 +89,13 @@ def extract_text(stdout: str, output_mode: str) -> str:
     """Extract best-effort assistant text from raw engine stdout."""
     raw_stdout = stdout or ""
     if output_mode == "text":
-        return raw_stdout.strip()
+        return _sanitize_utf8(raw_stdout.strip())
     if output_mode == "json-lines":
         collected: List[str] = []
-        for line in raw_stdout.splitlines():
+        # Split on LF/CRLF only; str.splitlines() also breaks on U+2028/U+2029/U+0085,
+        # which are valid unescaped characters inside JSON strings.
+        for raw_line in raw_stdout.split("\n"):
+            line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
             if not line.strip():
                 continue
             try:
@@ -96,8 +105,8 @@ def extract_text(stdout: str, output_mode: str) -> str:
             else:
                 _collect_text_fields(parsed, collected)
         if collected:
-            return "\n".join(collected)
-        return raw_stdout.strip()
+            return _sanitize_utf8("\n".join(collected))
+        return _sanitize_utf8(raw_stdout.strip())
     raise EngineError("unsupported engine output mode: %r" % (output_mode,))
 
 

@@ -29,7 +29,7 @@ HIGH_REASONING_CATEGORIES = ("deep-high", "ultrabrain", "architect")
 HEADER = (
     "// llmmanager: OmO Native settings generated from the site file.\n"
     "// %s\n"
-    "// Change the site file and run `python -m llmmanager render` instead of editing these keys.\n"
+    "// Change the site file and run `python -m llmmanager install` instead of editing these keys.\n"
 )
 
 
@@ -72,7 +72,8 @@ def _note(managed: Dict[str, Any]) -> str:
         "모델 참조(%s)는 `omo setup`으로 등록된 이름과 같아야 합니다. `omo doctor --models`로 확인하고, "
         "다르면 사이트 파일의 `omo.refs`를 고칩니다."
         % ", ".join("`%s`" % ref for ref in managed["agents"]["explore"]["models"]),
-        "`model_profile`은 문서에 최상위 키로 나오지만 스키마에서 직접 확인하지 못했습니다. "
+        "`model_profile`은 최상위 키로 넣었습니다. 문서에는 최상위 키로 나오지만 스키마에서 직접 확인하지 못했으니, "
+        "이 위치로 적용되는지 `omo doctor --models`로 확인합니다. "
         "`omo setup`은 같은 값을 `[native]` 아래에 쓴다고 문서에 적혀 있으니, 적용되지 않으면 그쪽을 확인합니다.",
     ]
     if "reasoning" in managed["agents"]["plan-reviewer"]:

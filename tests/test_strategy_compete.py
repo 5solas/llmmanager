@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
@@ -50,6 +51,7 @@ class FakeEngine:
         self.lock = threading.Lock()
         self.worker_raises: Dict[str, Exception] = {}
         self.worker_not_ok: List[str] = []
+        self.worker_cannot_start: List[str] = []
         self.judge_raises: Optional[Exception] = None
         self.judge_result: Optional[EngineResult] = None
         self.on_worker: Optional[Callable[[Path], None]] = None
@@ -83,6 +85,8 @@ class FakeEngine:
             letter = letter_of(workdir)
             if letter in self.worker_raises:
                 raise self.worker_raises[letter]
+            if letter in self.worker_cannot_start:
+                return EngineResult(ok=False, text="", error="cannot start opencode: not found")
             if self.on_worker is not None:
                 self.on_worker(Path(workdir))
             else:
@@ -102,8 +106,15 @@ class FakeEngine:
         return [c for c in self.calls if c["agent"] == AGENT_REVIEWER]
 
 
+BASE_COMMIT = "0" * 40
+
+
 class FakeGitState:
-    """Shared record of every git call made through any FakeGit."""
+    """Shared record of every git call made through any FakeGit.
+
+    Calls are recorded with the root of the work tree they ran in, as the real
+    workspace runs every git command at ``toplevel()``.
+    """
 
     def __init__(self) -> None:
         self.calls: List[tuple] = []
@@ -111,11 +122,31 @@ class FakeGitState:
         self.remove_error: Optional[Exception] = None
         self.add_error_for: Optional[str] = None
         self.patch_text: Dict[str, str] = {}
-        # Files of the last commit (posix path from the repository root -> text): every worktree starts with them.
+        # Roots of the repository and of every worktree added to it.
+        self.roots: List[Path] = []
+        # Files of the starting commit (posix path from the repository root -> text): every worktree starts with them.
         self.tracked: Dict[str, str] = {}
+        # Per worktree root: the commit it is on, and the files of that commit when it is not the starting one.
+        self.heads: Dict[Path, str] = {}
+        self.committed: Dict[Path, Dict[str, str]] = {}
 
     def named(self, name: str) -> List[tuple]:
         return [c for c in self.calls if c[0] == name]
+
+    def root_of(self, path: Path) -> Path:
+        found = [root for root in self.roots if root == path or root in path.parents]
+        return max(found, key=lambda root: len(root.parts)) if found else path
+
+    def files(self, root: Path) -> Dict[str, str]:
+        return {
+            p.relative_to(root).as_posix(): p.read_text(encoding="utf-8") for p in root.rglob("*") if p.is_file()
+        }
+
+    def commit(self, inside: Path) -> None:
+        """What a candidate does when it runs ``git commit`` against the rules: its work is no longer uncommitted."""
+        root = self.root_of(Path(inside))
+        self.committed[root] = self.files(root)
+        self.heads[root] = "commit-made-in-%s" % letter_of(root)
 
 
 class FakeGit:
@@ -123,41 +154,49 @@ class FakeGit:
         self.path = Path(path)
         self.state = state
 
+    def toplevel(self) -> Path:
+        return self.state.root_of(self.path)
+
+    def head_commit(self) -> str:
+        self.state.calls.append(("head_commit", self.toplevel()))
+        return self.state.heads.get(self.toplevel(), BASE_COMMIT)
+
     def add_worktree(self, path: Path, branch: str) -> Path:
-        self.state.calls.append(("add_worktree", self.path, Path(path), branch))
+        self.state.calls.append(("add_worktree", self.toplevel(), Path(path), branch))
         if self.state.add_error_for and branch.endswith(self.state.add_error_for):
             raise GitError("cannot add worktree %s" % path)
         Path(path).mkdir(parents=True)
+        self.state.roots.append(Path(path))
         for name, text in self.state.tracked.items():
             target = Path(path) / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text, encoding="utf-8")
         return Path(path)
 
-    def _changed(self, path: Path) -> bool:
-        name = path.relative_to(self.path).as_posix()
-        return self.state.tracked.get(name) != path.read_text(encoding="utf-8")
-
-    def save_patch(self, dest: Path) -> bool:
-        self.state.calls.append(("save_patch", self.path, Path(dest)))
-        files = sorted(p for p in self.path.rglob("*") if p.is_file() and self._changed(p))
-        if not files:
+    def save_patch(self, dest: Path, base: Optional[str] = None) -> bool:
+        root = self.toplevel()
+        self.state.calls.append(("save_patch", root, Path(dest), base))
+        # Without a base, or with the commit the worktree is on now, only uncommitted work is in the patch.
+        since_start = base == BASE_COMMIT or root not in self.state.committed
+        before = self.state.tracked if since_start else self.state.committed[root]
+        changed = sorted(name for name, text in self.state.files(root).items() if before.get(name) != text)
+        if not changed:
             return False
-        letter = letter_of(self.path)
+        letter = letter_of(root)
         text = self.state.patch_text.get(letter) or "PATCH-OF-%s\n+%s\n" % (
             letter,
-            files[0].read_text(encoding="utf-8"),
+            (root / changed[0]).read_text(encoding="utf-8"),
         )
         Path(dest).write_text(text, encoding="utf-8")
         return True
 
     def apply_patch(self, patch: Path) -> None:
-        self.state.calls.append(("apply_patch", self.path, Path(patch)))
+        self.state.calls.append(("apply_patch", self.toplevel(), Path(patch)))
         if self.state.apply_error is not None:
             raise self.state.apply_error
 
     def remove_worktree(self, path: Path, delete_branch: bool = True) -> None:
-        self.state.calls.append(("remove_worktree", self.path, Path(path), delete_branch))
+        self.state.calls.append(("remove_worktree", self.toplevel(), Path(path), delete_branch))
         if self.state.remove_error is not None:
             raise self.state.remove_error
 
@@ -181,6 +220,7 @@ class CompeteTestCase(unittest.TestCase):
         self.checker_calls: List[Path] = []
         self.review_verdict = Verdict(passed=True)
         self.review_calls: List[tuple] = []
+        self.git_for_calls: List[Path] = []
         self.site = make_site()
 
     # ---- fakes -------------------------------------------------------------
@@ -199,6 +239,7 @@ class CompeteTestCase(unittest.TestCase):
         return self.review_verdict
 
     def git_for(self, path: Path) -> Optional[FakeGit]:
+        self.git_for_calls.append(Path(path))
         return FakeGit(path, self.git_state) if self.use_git else None
 
     def ctx(self) -> RunContext:
@@ -238,7 +279,7 @@ class CompeteTestCase(unittest.TestCase):
 class GitModeTests(CompeteTestCase):
     def setUp(self) -> None:
         super().setUp()
-        (self.workdir / ".git").mkdir()  # the work folder is the root of its repository
+        self.git_state.roots.append(self.workdir)  # the work folder is the root of its repository
 
     def test_two_pass_judge_picks_b_and_b_is_applied(self) -> None:
         result = self.run_task()
@@ -262,10 +303,14 @@ class GitModeTests(CompeteTestCase):
                 ("add_worktree", self.workdir, wt_b, "llmmanager/%s-t1-B" % RUN_ID),
             ],
         )
-        # Every candidate patch is saved from its own worktree, into the task folder.
+        # Every candidate patch is saved from its own worktree, into the task folder,
+        # against the commit the worktree started from.
         self.assertEqual(
             sorted(c[1:] for c in self.git_state.named("save_patch")),
-            [(wt_a, self.task_dir / "cand-A.patch"), (wt_b, self.task_dir / "cand-B.patch")],
+            [
+                (wt_a, self.task_dir / "cand-A.patch", BASE_COMMIT),
+                (wt_b, self.task_dir / "cand-B.patch", BASE_COMMIT),
+            ],
         )
         self.assertEqual(
             self.git_state.named("apply_patch"),
@@ -278,6 +323,35 @@ class GitModeTests(CompeteTestCase):
         names = [c[0] for c in self.git_state.calls]
         self.assertLess(max(i for i, n in enumerate(names) if n == "save_patch"), names.index("apply_patch"))
         self.assertLess(names.index("apply_patch"), names.index("remove_worktree"))
+
+    def test_work_a_candidate_committed_is_still_in_its_patch(self) -> None:
+        def write_and_commit(workspace: Path) -> None:
+            (workspace / "out.txt").write_text("made by %s\n" % letter_of(workspace), encoding="utf-8")
+            if letter_of(workspace) == "B":
+                self.git_state.commit(workspace)
+
+        self.engine.on_worker = write_and_commit
+        result = self.run_task()
+
+        self.assertEqual(result.status, STATUS_PASSED)
+        self.assertEqual(result.extra["winner"], "B")
+        wt_b = self.task_dir / "cand-B" / "wt"
+        # The base is read before the candidate runs, so it is the commit the worktree started from.
+        self.assertIn(("save_patch", wt_b, self.task_dir / "cand-B.patch", BASE_COMMIT), self.git_state.calls)
+        self.assertIn("made by B", (self.task_dir / "cand-B.patch").read_text(encoding="utf-8"))
+        self.assertEqual(
+            self.git_state.named("apply_patch"),
+            [("apply_patch", self.workdir, self.task_dir / "cand-B.patch")],
+        )
+
+    def test_workers_think_only_on_a_model_that_can_toggle_thinking(self) -> None:
+        self.run_task()
+
+        first, second = self.engine.workers()
+        self.assertEqual(self.site.model("strong").thinking, "toggle")
+        self.assertEqual(self.site.model("fast").thinking, "off")
+        self.assertEqual([first["variant"], second["variant"]], ["think", ""])
+        self.assertEqual(self.engine.judges()[0]["variant"], "")
 
     def test_workers_get_their_workspace_model_and_hint(self) -> None:
         self.run_task()
@@ -305,6 +379,14 @@ class GitModeTests(CompeteTestCase):
         self.assertIn("PATCH-OF-A", judge["prompt"])
         self.assertIn("PATCH-OF-B", judge["prompt"])
         self.assertNotIn("{{", judge["prompt"])
+
+    def test_placeholder_text_inside_the_task_is_not_filled_in(self) -> None:
+        self.run_task(goal="Document the {{candidates}} and {{letters}} placeholders of {{task}}.")
+
+        prompt = self.engine.judges()[0]["prompt"]
+        self.assertIn("Document the {{candidates}} and {{letters}} placeholders of {{task}}.", prompt)
+        self.assertEqual(prompt.count("## Candidate A"), 1)
+        self.assertEqual(prompt.count("PATCH-OF-B"), 1)
 
     def test_judge_prompt_has_letters_but_no_model_names(self) -> None:
         self.run_task()
@@ -342,7 +424,9 @@ class GitModeTests(CompeteTestCase):
         self.assertIn("[PASS] command: python -m unittest", text)
         self.assertIn("Candidate B: Pros: safer.", text)
         self.assertIn("채택: 후보 B", text)
-        self.assertEqual(result.extra["comparison"], str(self.task_dir / "comparison.md"))
+        self.assertEqual(result.extra["comparison_file"], str(self.task_dir / "comparison.md"))
+        self.assertTrue(Path(result.extra["comparison_file"]).is_absolute())
+        self.assertNotIn("comparison", result.extra)
 
     def test_one_attempt_record_per_candidate(self) -> None:
         self.passing = {"B"}
@@ -378,7 +462,7 @@ class GitModeTests(CompeteTestCase):
         result = self.run_task()
 
         self.assertEqual(result.status, STATUS_FAILED)
-        self.assertEqual(result.reason, "no candidate passed the checks")
+        self.assertEqual(result.reason, "no candidate produced a passing change")
         self.assertEqual(result.extra["winner"], "")
         self.assertEqual(self.engine.judges(), [])
         self.assertEqual(self.git_state.named("apply_patch"), [])
@@ -399,7 +483,7 @@ class GitModeTests(CompeteTestCase):
     def test_judge_naming_a_non_passing_letter_falls_back(self) -> None:
         self.passing = {"B", "C"}
         self.engine.judge_text = "WINNER: A"
-        result = self.run_task(options={"candidates": "3"})
+        result = self.run_task(options={"candidates": 3})  # a command line flag sets a number, a task file a string
 
         self.assertEqual(result.status, STATUS_PASSED)
         self.assertEqual(result.extra["winner"], "B")
@@ -408,37 +492,89 @@ class GitModeTests(CompeteTestCase):
         self.assertNotIn("Candidate A", prompt)
         self.assertIn("Candidate C", prompt)
 
-    def test_judge_engine_exception_falls_back(self) -> None:
+    def test_judge_engine_exception_is_a_failed_judgment(self) -> None:
         self.engine.judge_raises = RuntimeError("judge crashed")
         result = self.run_task()
 
         self.assertEqual(result.status, STATUS_PASSED)
         self.assertEqual(result.extra["winner"], "A")
-        self.assertEqual(result.extra["judge"], "unparseable")
+        self.assertEqual(result.extra["judge"], "failed")
+        self.assertIn("judge crashed", result.extra["judge_reason"])
         self.assertIn("judge crashed", self.comparison())
 
-    def test_judge_without_an_answer_is_reported_as_such_in_the_comparison(self) -> None:
+    def test_judge_whose_process_failed_does_not_pick_the_winner(self) -> None:
+        said = "Candidate B is better.\nWINNER: B"
         cases = [
-            (EngineResult(ok=False, text="", timed_out=True), "제한 시간"),
-            (EngineResult(ok=False, text="", error="cannot start opencode"), "cannot start opencode"),
-            (EngineResult(ok=False, text="", returncode=3), "종료 코드 3"),
-            (EngineResult(ok=True, text="  \n", returncode=0), "빈 답"),
+            (EngineResult(ok=False, text=said, timed_out=True), "timed out", "제한 시간"),
+            (EngineResult(ok=False, text=said, error="cannot start opencode"), "cannot start opencode", "cannot start"),
+            (EngineResult(ok=False, text=said, returncode=3), "exit code 3", "종료 코드 3"),
+            (EngineResult(ok=False, text="", returncode=3), "exit code 3", "종료 코드 3"),
         ]
-        for judge_result, expected in cases:
+        for judge_result, reason, shown in cases:
+            shutil.rmtree(self.task_dir)
+            self.task_dir.mkdir()
+            self.git_state.calls.clear()
+            self.engine.judge_result = judge_result
+            result = self.run_task()
+
+            # The first candidate that passed is kept; what a failed judge wrote decides nothing.
+            self.assertEqual(result.status, STATUS_PASSED)
+            self.assertEqual(result.extra["winner"], "A")
+            self.assertEqual(result.extra["judge"], "failed")
+            self.assertIn(reason, result.extra["judge_reason"])
+            self.assertEqual(self.git_state.named("apply_patch")[0][2], self.task_dir / "cand-A.patch")
+            text = self.comparison()
+            section = text.split("## 판정 모델의 비교")[1].split("## 선택")[0]
+            self.assertIn("실패", section)
+            self.assertIn(shown, section)
+            self.assertIn(judge_result.text.strip(), section)
+            self.assertIn("판정 모델 실행이 실패해", text.split("## 선택")[1])
+            self.assertNotIn("비교하지 않았습니다", text)
+
+    def test_judge_with_an_empty_answer_is_reported_as_such_in_the_comparison(self) -> None:
+        self.engine.judge_result = EngineResult(ok=True, text="  \n", returncode=0)
+        result = self.run_task()
+
+        self.assertEqual(result.status, STATUS_PASSED)
+        self.assertEqual(result.extra["winner"], "A")
+        self.assertEqual(result.extra["judge"], "unparseable")
+        self.assertNotIn("judge_reason", result.extra)
+        text = self.comparison()
+        self.assertIn("빈 답", text.split("## 판정 모델의 비교")[1].split("## 선택")[0])
+        # The judge did run: the document must not claim that nothing was compared.
+        self.assertNotIn("비교하지 않았습니다", text)
+
+    def test_judge_answer_is_found_next_to_the_echoed_instructions(self) -> None:
+        self.run_task()
+        echoed = self.engine.judges()[0]["prompt"]
+        self.assertIn("WINNER: <letter>", echoed)
+        cases = [
+            # The extracted text is only the echoed brief; the answer is in the raw stream.
+            EngineResult(ok=True, text=echoed, raw_stdout='{"text":"A is longer.\\nWINNER: B"}'),
+            # The answer comes before the echoed brief ...
+            EngineResult(ok=True, text="A is longer.\nWINNER: B\n" + echoed),
+            # ... or after it.
+            EngineResult(ok=True, text=echoed + "\nA is longer.\nWINNER: B"),
+        ]
+        for judge_result in cases:
             shutil.rmtree(self.task_dir)
             self.task_dir.mkdir()
             self.engine.judge_result = judge_result
             result = self.run_task()
 
-            self.assertEqual(result.status, STATUS_PASSED)
-            self.assertEqual(result.extra["winner"], "A")
-            self.assertEqual(result.extra["judge"], "unparseable")
-            text = self.comparison()
-            section = text.split("## 판정 모델의 비교")[1].split("## 선택")[0]
-            self.assertIn("답을 받지 못했습니다", section)
-            self.assertIn(expected, section)
-            # The judge did run: the document must not claim that nothing was compared.
-            self.assertNotIn("비교하지 않았습니다", text)
+            self.assertEqual(result.extra["winner"], "B")
+            self.assertNotIn("judge", result.extra)
+
+    def test_echoed_instructions_alone_are_not_an_answer(self) -> None:
+        self.run_task()
+        echoed = self.engine.judges()[0]["prompt"]
+        shutil.rmtree(self.task_dir)
+        self.task_dir.mkdir()
+        self.engine.judge_result = EngineResult(ok=True, text=echoed, raw_stdout=echoed)
+        result = self.run_task()
+
+        self.assertEqual(result.extra["winner"], "A")
+        self.assertEqual(result.extra["judge"], "unparseable")
 
     def test_comparison_says_nothing_was_compared_only_when_the_judge_did_not_run(self) -> None:
         self.passing = {"A"}
@@ -448,7 +584,7 @@ class GitModeTests(CompeteTestCase):
         self.assertIn("비교하지 않았습니다", text)
         self.assertNotIn("답을 받지 못했습니다", text)
 
-    def test_unchanged_candidate_is_summarized_as_no_changes_not_as_the_checkout(self) -> None:
+    def test_candidate_that_changed_nothing_cannot_win(self) -> None:
         self.git_state.tracked = {"README.md": "readme\n", "src/app.py": "print(1)\n"}
 
         def only_b_writes(workspace: Path) -> None:
@@ -458,16 +594,66 @@ class GitModeTests(CompeteTestCase):
         self.engine.on_worker = only_b_writes
         result = self.run_task(deliverables=[])
 
+        # Both pass the checks, but A has nothing to apply: B wins and there is nothing to compare.
         self.assertEqual(result.status, STATUS_PASSED)
+        self.assertEqual(result.extra["winner"], "B")
+        self.assertEqual(self.engine.judges(), [])
         self.assertFalse((self.task_dir / "cand-A.patch").exists())
-        prompt = self.engine.judges()[0]["prompt"]
-        section_a = prompt.split("## Candidate A")[1].split("## Candidate B")[0]
-        self.assertIn("(no changes)", section_a)
-        # The files every candidate started with are not something candidate A produced.
-        self.assertNotIn("README.md", prompt)
-        self.assertNotIn("src/app.py", prompt)
-        self.assertIn("PATCH-OF-B", prompt)
+        self.assertEqual(result.extra["candidates"]["A"], {"model": "strong", "checks_ok": True})
+        self.assertEqual(result.attempts[0].failure, "made no changes")
+        self.assertEqual(result.attempts[1].failure, "")
+        self.assertEqual(
+            self.git_state.named("apply_patch"),
+            [("apply_patch", self.workdir, self.task_dir / "cand-B.patch")],
+        )
         self.assertIn("변경 없음", self.comparison())
+
+    def test_nothing_changed_by_any_candidate_fails_the_task(self) -> None:
+        self.engine.on_worker = lambda workspace: None
+        result = self.run_task(deliverables=[])
+
+        self.assertEqual(result.status, STATUS_FAILED)
+        self.assertEqual(result.reason, "no candidate produced a passing change")
+        self.assertEqual(result.extra["winner"], "")
+        self.assertEqual([a.checks_ok for a in result.attempts], [True, True])
+        self.assertEqual([a.failure for a in result.attempts], ["made no changes", "made no changes"])
+        self.assertEqual(self.engine.judges(), [])
+        self.assertEqual(self.git_state.named("apply_patch"), [])
+        self.assertEqual(self.review_calls, [])
+        self.assertEqual(len(self.removed()), 2)
+        self.assertIn("검사를 통과하고 변경을 만든 후보가 없습니다", self.comparison())
+
+    def test_agent_that_could_not_start_fails_its_candidate_whatever_the_checks_say(self) -> None:
+        # The checks already pass on the untouched checkout, and no agent can start.
+        self.engine.worker_cannot_start = ["A", "B"]
+        result = self.run_task(deliverables=[])
+
+        self.assertEqual(result.status, STATUS_FAILED)
+        self.assertEqual(result.reason, "no candidate produced a passing change")
+        self.assertEqual(result.extra["winner"], "")
+        self.assertEqual(
+            result.extra["candidates"],
+            {"A": {"model": "strong", "checks_ok": False}, "B": {"model": "fast", "checks_ok": False}},
+        )
+        self.assertEqual([a.engine_ok for a in result.attempts], [False, False])
+        for attempt in result.attempts:
+            self.assertIn("cannot start opencode: not found", attempt.failure)
+        self.assertEqual(self.engine.judges(), [])
+        self.assertEqual(self.git_state.named("apply_patch"), [])
+        self.assertEqual(len(self.removed()), 2)
+        self.assertIn("cannot start opencode: not found", self.comparison())
+
+    def test_agent_that_could_not_start_loses_even_with_files_in_its_folder(self) -> None:
+        # Something is in A's folder (the fake engine writes before it reports), but its agent never started.
+        self.engine.worker_cannot_start = ["A"]
+        self.engine.on_worker = lambda workspace: (workspace / "out.txt").write_text("x\n", encoding="utf-8")
+        result = self.run_task()
+
+        self.assertEqual(result.status, STATUS_PASSED)
+        self.assertEqual(result.extra["winner"], "B")
+        self.assertEqual(result.extra["candidates"]["A"], {"model": "strong", "checks_ok": False})
+        self.assertNotIn(self.task_dir / "cand-A" / "wt", self.checker_calls)
+        self.assertEqual(self.engine.judges(), [])
 
     def test_work_folder_below_the_repository_root_maps_into_each_worktree(self) -> None:
         repo = self.workdir
@@ -490,12 +676,17 @@ class GitModeTests(CompeteTestCase):
         # Patches cover the whole worktree and are applied where their paths start: the repository root.
         self.assertEqual(
             sorted(c[1:] for c in self.git_state.named("save_patch")),
-            [(wt_a, self.task_dir / "cand-A.patch"), (wt_b, self.task_dir / "cand-B.patch")],
+            [
+                (wt_a, self.task_dir / "cand-A.patch", BASE_COMMIT),
+                (wt_b, self.task_dir / "cand-B.patch", BASE_COMMIT),
+            ],
         )
         self.assertEqual(
             self.git_state.named("apply_patch"),
             [("apply_patch", repo, self.task_dir / "cand-B.patch")],
         )
+        # The main workspace says where the repository starts; no other workspace is opened for it.
+        self.assertEqual(self.git_for_calls, [self.workdir, wt_a, wt_b])
         self.assertEqual(self.removed(), [wt_a, wt_b])
         self.assertIn("cand-A.patch", self.comparison())
 
@@ -626,6 +817,101 @@ class GitModeTests(CompeteTestCase):
             self.run_task()
         self.assertEqual(len(self.removed()), 2)
 
+    def test_keyboard_interrupt_cancels_candidates_that_have_not_started(self) -> None:
+        self.site = make_site({"limits": {"concurrency": 1}})
+        release = threading.Event()
+        threads: List[threading.Thread] = []
+
+        def worker(workspace: Path) -> None:
+            threads.append(threading.current_thread())
+            if letter_of(workspace) == "A":
+                raise KeyboardInterrupt()
+            release.wait(timeout=3)
+            raise RuntimeError("stopped")
+
+        self.engine.on_worker = worker
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_task(options={"candidates": 4})
+            started = [letter_of(call["workdir"]) for call in self.engine.workers()]
+        finally:
+            release.set()
+            for thread in threads:
+                thread.join(timeout=10)
+
+        # B may have been picked up before the interrupt was seen; C and D were still queued.
+        self.assertNotIn("C", started)
+        self.assertNotIn("D", started)
+        self.assertEqual(len(self.removed()), 4)
+
+    def test_keyboard_interrupt_does_not_wait_for_running_candidates(self) -> None:
+        both_inside = threading.Barrier(2)
+        release = threading.Event()
+        threads: List[threading.Thread] = []
+        finished: List[str] = []
+
+        def worker(workspace: Path) -> None:
+            threads.append(threading.current_thread())
+            both_inside.wait(timeout=10)
+            if letter_of(workspace) == "A":
+                raise KeyboardInterrupt()
+            release.wait(timeout=3)
+            finished.append(letter_of(workspace))
+            raise RuntimeError("stopped")
+
+        self.engine.on_worker = worker
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_task()
+            finished_at_interrupt = list(finished)
+        finally:
+            release.set()
+            for thread in threads:
+                thread.join(timeout=10)
+
+        self.assertEqual(finished_at_interrupt, [])
+        self.assertEqual(len(self.removed()), 2)
+
+    def test_interrupt_of_the_main_thread_stops_the_pool_while_candidates_run(self) -> None:
+        # Ctrl-C arrives in the main thread, not through a candidate's future. A wait without a time
+        # limit keeps it from being seen there until a candidate ends (Windows with Python 3.9).
+        if threading.current_thread() is not threading.main_thread():
+            self.skipTest("an interrupt is only seen by the main thread")
+        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+        if previous is not None:
+            self.addCleanup(signal.signal, signal.SIGINT, previous)
+        both_inside = threading.Barrier(2)
+        release = threading.Event()
+        threads: List[threading.Thread] = []
+        finished: List[str] = []
+
+        def worker(workspace: Path) -> None:
+            threads.append(threading.current_thread())
+            letter = letter_of(workspace)
+            both_inside.wait(timeout=10)
+            if letter == "A":
+                signal.raise_signal(signal.SIGINT)  # as Ctrl-C does: nothing is raised in this thread
+            release.wait(timeout=3)
+            finished.append(letter)
+            raise RuntimeError("stopped")
+
+        self.engine.on_worker = worker
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_task(options={"candidates": 4})
+            finished_at_interrupt = list(finished)
+            started_at_interrupt = [letter_of(call["workdir"]) for call in self.engine.workers()]
+        finally:
+            release.set()
+            for thread in threads:
+                thread.join(timeout=10)
+
+        # The interrupt came out while A and B were still running, and C and D never started.
+        self.assertEqual(finished_at_interrupt, [])
+        self.assertEqual(started_at_interrupt, ["A", "B"])
+        self.assertEqual([letter_of(call["workdir"]) for call in self.engine.workers()], ["A", "B"])
+        self.assertEqual(len(self.removed()), 4)
+
     def test_criteria_review_runs_on_the_opposite_model_after_applying(self) -> None:
         result = self.run_task(criteria=["Retries are configurable"])
 
@@ -634,6 +920,15 @@ class GitModeTests(CompeteTestCase):
         self.assertEqual(self.review_calls, [("strong", self.workdir, self.task_dir / "review")])
         self.assertIs(result.attempts[1].review_ok, True)
         self.assertIsNone(result.attempts[0].review_ok)
+
+    def test_criteria_review_model_comes_from_the_review_role(self) -> None:
+        self.site = make_site({"roles": {"review": "strong"}})
+        self.passing = {"A"}
+        result = self.run_task(criteria=["Retries are configurable"])
+
+        # A was made by "strong"; the site pins review to "strong", so it is not the opposite model.
+        self.assertEqual(result.status, STATUS_PASSED)
+        self.assertEqual(self.review_calls, [("strong", self.workdir, self.task_dir / "review")])
 
     def test_criteria_review_failing_fails_the_task(self) -> None:
         self.passing = {"A"}
@@ -674,13 +969,6 @@ class GitModeTests(CompeteTestCase):
         self.assertEqual(result.status, STATUS_PASSED)
         self.assertEqual(len(self.engine.workers()), 4)
         self.assertEqual(self.engine.max_active, 2)
-
-    def test_bad_candidates_option_is_an_error_result(self) -> None:
-        for value in ("many", "0", "27"):
-            result = self.run_task(options={"candidates": value})
-            self.assertEqual(result.status, STATUS_ERROR)
-            self.assertIn("candidates", result.reason)
-        self.assertEqual(self.git_state.calls, [])
 
 
 class NoGitModeTests(CompeteTestCase):
@@ -739,6 +1027,29 @@ class NoGitModeTests(CompeteTestCase):
         result = self.run_task()
 
         self.assertEqual(result.status, STATUS_FAILED)
+        self.assertEqual(result.reason, "no candidate produced a passing change")
+        self.assertEqual(list(self.workdir.iterdir()), [])
+
+    def test_candidate_with_an_empty_folder_cannot_win(self) -> None:
+        def only_b_writes(workspace: Path) -> None:
+            if letter_of(workspace) == "B":
+                (workspace / "out.txt").write_bytes(b"made by B\n")
+
+        self.engine.on_worker = only_b_writes
+        result = self.run_task(deliverables=[])
+
+        self.assertEqual(result.status, STATUS_PASSED)
+        self.assertEqual(result.extra["winner"], "B")
+        self.assertEqual(self.engine.judges(), [])
+        self.assertEqual(result.attempts[0].failure, "made no changes")
+        self.assertEqual((self.workdir / "out.txt").read_bytes(), b"made by B\n")
+
+    def test_only_empty_folders_fails_the_task(self) -> None:
+        self.engine.on_worker = lambda workspace: None
+        result = self.run_task(deliverables=[])
+
+        self.assertEqual(result.status, STATUS_FAILED)
+        self.assertEqual(result.reason, "no candidate produced a passing change")
         self.assertEqual(list(self.workdir.iterdir()), [])
 
 
@@ -829,7 +1140,28 @@ class RealGitTests(CompeteTestCase):
         self.assertEqual((self.repo / "out.txt").read_text(encoding="utf-8"), "made by B\n")
         self.assert_no_candidate_leftovers()
 
-    def test_unchanged_candidate_is_not_described_by_the_whole_checkout(self) -> None:
+    def test_work_a_candidate_committed_still_lands(self) -> None:
+        def write_and_commit(workspace: Path) -> None:
+            letter = letter_of(workspace)
+            (workspace / "out.txt").write_text("made by %s\n" % letter, encoding="utf-8")
+            if letter == "B":
+                identity = ["-c", "user.name=test", "-c", "user.email=test@localhost"]
+                for args in (["add", "-A"], identity + ["commit", "-q", "-m", "candidate commit"]):
+                    done = subprocess.run(["git"] + args, cwd=str(workspace), capture_output=True, text=True)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                (workspace / "later.txt").write_text("after the commit\n", encoding="utf-8")
+
+        self.engine.on_worker = write_and_commit
+        result = self.run_task()
+
+        self.assertEqual(result.reason, "")
+        self.assertEqual(result.status, STATUS_PASSED)
+        self.assertEqual(result.extra["winner"], "B")
+        self.assertEqual((self.repo / "out.txt").read_text(encoding="utf-8"), "made by B\n")
+        self.assertEqual((self.repo / "later.txt").read_text(encoding="utf-8"), "after the commit\n")
+        self.assert_no_candidate_leftovers()
+
+    def test_unchanged_candidate_cannot_win(self) -> None:
         def only_b_writes(workspace: Path) -> None:
             if letter_of(workspace) == "B":
                 (workspace / "new.txt").write_text("new\n", encoding="utf-8")
@@ -838,13 +1170,21 @@ class RealGitTests(CompeteTestCase):
         result = self.run_task(deliverables=[])
 
         self.assertEqual(result.status, STATUS_PASSED)
-        prompt = self.engine.judges()[0]["prompt"]
-        section_a = prompt.split("## Candidate A")[1].split("## Candidate B")[0]
-        self.assertIn("(no changes)", section_a)
-        self.assertNotIn("README.md", section_a)
-        self.assertNotIn(".git", section_a)
-        self.assertIn("new.txt", prompt.split("## Candidate B")[1])
+        self.assertEqual(result.extra["winner"], "B")
+        self.assertEqual(self.engine.judges(), [])
+        self.assertFalse((self.task_dir / "cand-A.patch").exists())
+        self.assertEqual((self.repo / "new.txt").read_text(encoding="utf-8"), "new\n")
         self.assertIn("변경 없음", self.comparison())
+        self.assert_no_candidate_leftovers()
+
+    def test_nothing_changed_at_all_fails_the_task(self) -> None:
+        self.engine.on_worker = lambda workspace: None
+        result = self.run_task(deliverables=[])
+
+        self.assertEqual(result.status, STATUS_FAILED)
+        self.assertEqual(result.reason, "no candidate produced a passing change")
+        self.assertEqual(self.git("status", "--porcelain", "--untracked-files=all").strip(), "")
+        self.assert_no_candidate_leftovers()
 
 
 if __name__ == "__main__":

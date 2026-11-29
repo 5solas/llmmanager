@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Dict, List
+from pathlib import Path
+from typing import Dict, List, Tuple
 
 from llmmanager.contracts import STATUS_ERROR, STATUS_FAILED, STATUS_PASSED, STATUS_SKIPPED
 from llmmanager.runstate import RunDir
@@ -14,13 +15,31 @@ _LABELS = {
     STATUS_SKIPPED: "건너뜀",
     STATUS_ERROR: "오류",
 }
+# Keys of TaskResult.extra that hold the path (or a list of paths) of a strategy's result file.
+_RESULT_FILES = (
+    ("comparison_file", "후보 비교"),
+    ("answer_file", "답변"),
+    ("panel_file", "패널 검토"),
+    ("critique_files", "비평"),
+)
+
+
+def _text(record: dict, key: str) -> str:
+    """One field as text; a missing or null field is empty."""
+    value = record.get(key)
+    return "" if value is None else str(value)
+
+
+def _attempts(row: dict) -> List[dict]:
+    attempts = row.get("attempts")
+    return [attempt for attempt in attempts if isinstance(attempt, dict)] if isinstance(attempts, list) else []
 
 
 def _latest_results(run: RunDir) -> List[dict]:
     """One result per task, in first-seen order; a resumed run's later line replaces the earlier one."""
     latest: Dict[str, dict] = {}
     for row in run.read_results():
-        latest[str(row.get("task_id", ""))] = row
+        latest[_text(row, "task_id")] = row
     return list(latest.values())
 
 
@@ -47,28 +66,73 @@ def _code_block(text: str) -> str:
 
 
 def _failure_lines(row: dict) -> List[str]:
-    status = row.get("status", "")
+    status = _text(row, "status")
     lines = [
-        "### %s (%s)" % (row.get("task_id", ""), _LABELS.get(status, status)),
+        "### %s (%s)" % (_text(row, "task_id"), _LABELS.get(status, status)),
         "",
-        "사유: %s" % (row.get("reason") or "기록된 사유가 없습니다."),
+        "사유: %s" % (_text(row, "reason") or "기록된 사유가 없습니다."),
         "",
     ]
-    attempts = row.get("attempts") or []
-    failure = attempts[-1].get("failure", "") if attempts else ""
-    if failure.strip():
+    attempts = _attempts(row)
+    failure = _text(attempts[-1], "failure").strip() if attempts else ""
+    if failure:
         last = attempts[-1]
         lines += [
-            "마지막 시도 (%s회차, 모델 %s):" % (last.get("number", len(attempts)), last.get("model_alias", "")),
+            "마지막 시도 (%s회차, 모델 %s):"
+            % (_text(last, "number") or len(attempts), _text(last, "model_alias") or "-"),
             "",
-            _code_block(failure.strip()),
+            _code_block(failure),
             "",
         ]
     return lines
 
 
+def _result_file_lines(rows: List[dict]) -> List[str]:
+    """One line per result file that a strategy recorded in a task's ``extra``."""
+    lines: List[str] = []
+    for row in rows:
+        extra = row.get("extra")
+        if not isinstance(extra, dict):
+            continue
+        for key, label in _RESULT_FILES:
+            value = extra.get(key)
+            for path in value if isinstance(value, list) else [value]:
+                if path:
+                    lines.append("- %s, %s: `%s`" % (_text(row, "task_id"), label, path))
+    return lines
+
+
+def _repository(workdir: str) -> str:
+    """The nearest folder at or above the work folder that holds ``.git``; the work folder when there is none."""
+    folder = Path(workdir)
+    try:
+        for candidate in [folder] + list(folder.parents):
+            if (candidate / ".git").exists():
+                return str(candidate)
+    except (OSError, ValueError):  # an unreadable folder, or a path the system rejects
+        pass
+    return workdir
+
+
+def _merge_lines(rows: List[dict]) -> List[str]:
+    """One line per repository and run branch; tasks of one repository share the line."""
+    merges: List[Tuple[str, str]] = []
+    for row in rows:
+        branch = _text(row, "branch")
+        if not branch:
+            continue
+        workdir = _text(row, "workdir")
+        merge = (_repository(workdir) if workdir else "", branch)
+        if merge not in merges:
+            merges.append(merge)
+    return [
+        "- 저장소 `%s`: 브랜치 `%s`" % (repository, branch) if repository else "- `%s`" % branch
+        for repository, branch in merges
+    ]
+
+
 def build_report(run: RunDir) -> str:
-    """The Korean Markdown report of a run: counts, a task table, failure causes and branches to merge."""
+    """The Korean Markdown report of a run: counts, a task table, failure causes, result files and branches to merge."""
     lines = [
         "# llmmanager 실행 보고서",
         "",
@@ -92,14 +156,14 @@ def build_report(run: RunDir) -> str:
         "| --- | --- | --- | --- | --- | --- |",
     ]
     for row in rows:
-        status = row.get("status", "")
-        attempts = row.get("attempts") or []
+        status = _text(row, "status")
+        attempts = _attempts(row)
         cells = [
-            row.get("task_id", ""),
+            _text(row, "task_id"),
             _LABELS.get(status, status),
-            row.get("strategy", ""),
+            _text(row, "strategy"),
             len(attempts),
-            ", ".join(str(attempt.get("model_alias", "")) for attempt in attempts) or "-",
+            ", ".join(_text(attempt, "model_alias") or "-" for attempt in attempts) or "-",
             _duration(row.get("duration_s")),
         ]
         lines.append("| %s |" % " | ".join(_cell(cell) for cell in cells))
@@ -114,19 +178,15 @@ def build_report(run: RunDir) -> str:
     skipped = [row for row in rows if row.get("status") == STATUS_SKIPPED]
     if skipped:
         lines += ["## 건너뛴 작업", ""]
-        lines += ["- %s: %s" % (row.get("task_id", ""), row.get("reason") or "-") for row in skipped]
+        lines += ["- %s: %s" % (_text(row, "task_id"), _text(row, "reason") or "-") for row in skipped]
         lines.append("")
 
+    result_files = _result_file_lines(rows)
+    if result_files:
+        lines += ["## 결과 파일", ""] + result_files + [""]
+
     lines += ["## 병합할 브랜치", ""]
-    branches: List[str] = []
-    for row in rows:
-        branch = row.get("branch") or ""
-        if branch and branch not in branches:
-            branches.append(branch)
-    if branches:
-        lines += ["- `%s`" % branch for branch in branches]
-    else:
-        lines.append("병합할 브랜치가 없습니다.")
+    lines += _merge_lines(rows) or ["병합할 브랜치가 없습니다."]
     lines.append("")
     return "\n".join(lines)
 
@@ -137,7 +197,7 @@ def build_status(run: RunDir) -> str:
     return "\n".join(
         [
             "run: %s" % run.run_id,
-            "status: %s" % run.load_state().get("status", "unknown"),
+            "status: %s" % (_text(run.load_state(), "status") or "unknown"),
             "  ".join("%s: %d" % (status, counts[status]) for status in _STATUSES),
         ]
     )

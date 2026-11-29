@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Tuple
 
 from llmmanager.brief import REVIEW_FORMAT
 from llmmanager.contracts import AGENT_OPENCODE, KIND_JSON_MERGE, KIND_OWNED
+from llmmanager.errors import SiteError
 from llmmanager.render.opencode import build
 from tests.support import make_site
 
@@ -113,6 +114,12 @@ class ArtifactListTests(unittest.TestCase):
         for artifact in self.artifacts:
             self.assertIn(line, artifact.content, artifact.relpath)
 
+    def test_notes_are_korean_and_only_on_files_to_verify_on_site(self):
+        noted = {a.relpath: a.note for a in self.artifacts if a.note}
+        self.assertEqual(set(noted), {"opencode/opencode.jsonc", "opencode/commands/llmm-verify.md"})
+        for relpath, note in noted.items():
+            self.assertTrue(any("가" <= char <= "힣" for char in note), relpath)
+
     def test_content_is_clean_text(self):
         for artifact in self.artifacts:
             self.assertNotIn("\r", artifact.content, artifact.relpath)
@@ -140,12 +147,19 @@ class ConfigTests(unittest.TestCase):
     def test_exact_top_level_keys(self):
         self.assertEqual(
             set(self.config),
-            {"$schema", "model", "providers", "agents", "instructions", "compaction", "permissions"},
+            {"$schema", "model", "providers", "agents", "instructions", "skills", "compaction", "permissions"},
         )
         self.assertEqual(self.config["$schema"], "https://opencode.ai/config.json")
         self.assertEqual(self.config["model"], "corp/strong")
         self.assertEqual(self.config["instructions"], ["~/.config/opencode/llmm-protocol.md"])
+        self.assertEqual(self.config["skills"], ["~/.agents/skills"])
         self.assertEqual(self.config["compaction"], {"auto": True, "buffer": "20%"})
+
+    def test_skills_follow_site_path(self):
+        site = make_site({"paths": {"skills_dir": "~/team/llmm-skills"}})
+        artifact = by_relpath(site)["opencode/opencode.jsonc"]
+        self.assertEqual(artifact.managed["skills"], ["~/team/llmm-skills"])
+        self.assertIn('"skills": [\n    "~/team/llmm-skills"\n  ]', artifact.content)
 
     def test_nested_keys_are_verified_ones(self):
         for provider in self.config["providers"].values():
@@ -306,9 +320,12 @@ class ConfigTests(unittest.TestCase):
             rules[1:], [{"action": "shell", "resource": pattern, "effect": "deny"} for pattern in DENIED_SHELL]
         )
 
-    def test_note_names_what_to_verify_on_site(self):
-        self.assertIn("variants", self.artifact.note)
+    def test_note_names_only_what_to_verify_on_site(self):
         self.assertIn("instructions", self.artifact.note)
+        self.assertIn("~", self.artifact.note)
+        # How variant bodies are built is a design choice, not something to check on site.
+        self.assertNotIn("variants", self.artifact.note)
+        self.assertNotIn("skills", self.artifact.note)
 
 
 class ProtocolTests(unittest.TestCase):
@@ -414,10 +431,55 @@ class AgentFileTests(unittest.TestCase):
         self.assertEqual(meta["permissions"][-1], {"action": "edit", "resource": "*work/q/draft/*", "effect": "allow"})
         self.assertIn("work/q/draft", body)
 
-    def test_unusual_provider_id_is_quoted(self):
-        site = make_site({"models": {"strong": {"provider_id": "corp: a"}, "fast": {"provider_id": "corp: a"}}})
-        meta, _ = parse_frontmatter(by_relpath(site)["opencode/agents/llmm-reviewer.md"].content)
-        self.assertEqual(meta["model"], "corp: a/fast")
+    def test_model_line_is_plain_for_every_allowed_provider_id_character(self):
+        site = make_site({"models": {"strong": {"provider_id": "My-corp_2"}, "fast": {"provider_id": "My-corp_2"}}})
+        artifacts = by_relpath(site)
+        self.assertIn("\nmodel: My-corp_2/strong#think\n", artifacts["opencode/agents/llmm-worker.md"].content)
+        self.assertIn("\nmodel: My-corp_2/fast\n", artifacts["opencode/agents/llmm-reviewer.md"].content)
+
+
+class ProviderIdGuardTests(unittest.TestCase):
+    """The id is written unquoted, so nothing is generated for an id outside the allowed characters."""
+
+    def test_site_file_id_ending_in_a_line_break_is_refused(self):
+        # Whichever of the site file check and build() refuses it, no artifact comes out.
+        overrides = {"models": {"strong": {"provider_id": "corp\n"}, "fast": {"provider_id": "corp\n"}}}
+        with self.assertRaises(SiteError) as caught:
+            build(make_site(overrides))
+        self.assertIn("provider_id", str(caught.exception))
+
+    def test_build_refuses_ids_outside_the_allowed_characters(self):
+        for bad in ("corp\n", "\ncorp", "corp\r", "corp: a", "corp a", "corp.a", "a/b", "a#b", "회사", ""):
+            site = make_site()
+            for spec in site.models.values():
+                spec.provider_id = bad
+            with self.assertRaises(SiteError, msg=repr(bad)) as caught:
+                build(site)
+            self.assertEqual(
+                caught.exception.problems,
+                [
+                    "models.strong.provider_id may only contain letters, digits, '-' and '_'",
+                    "models.fast.provider_id may only contain letters, digits, '-' and '_'",
+                ],
+                repr(bad),
+            )
+
+    def test_build_names_only_the_model_with_the_bad_id(self):
+        site = make_site(TWO_PROVIDERS)
+        site.models["fast"].provider_id = "edge\n"
+        with self.assertRaises(SiteError) as caught:
+            build(site)
+        self.assertEqual(
+            caught.exception.problems, ["models.fast.provider_id may only contain letters, digits, '-' and '_'"]
+        )
+
+    def test_allowed_ids_still_give_one_plain_model_reference(self):
+        for overrides in (None, TWO_PROVIDERS, {"models": {"strong": {"provider_id": "A-b_9"}}}):
+            for artifact in build(make_site(overrides)):
+                if not artifact.relpath.startswith("opencode/agents/"):
+                    continue
+                meta, _ = parse_frontmatter(artifact.content)
+                self.assertRegex(meta["model"], r"\A[A-Za-z0-9_-]+/(strong|fast)(#think)?\Z", artifact.relpath)
 
 
 class CommandFileTests(unittest.TestCase):

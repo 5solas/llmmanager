@@ -200,6 +200,25 @@ class ConfigContentTest(unittest.TestCase):
         self.assertTrue(header[0].startswith("// llmmanager"))
         self.assertIn("// " + site.fingerprint_line(), header)
 
+    def test_header_names_the_command_that_updates_installed_files(self):
+        header = [line for line in config().content.split("\n") if line.startswith("//")]
+        commands = [line for line in header if "python -m llmmanager" in line]
+        self.assertEqual(len(commands), 1, header)
+        self.assertIn("`python -m llmmanager install`", commands[0])
+        self.assertNotIn("llmmanager render", "\n".join(header))
+
+    def test_model_profile_note_says_to_confirm_the_placement_with_omo_doctor(self):
+        for overrides in (None, {"models": {"strong": {"thinking": "off"}}}):
+            note = config(overrides).note
+            start = note.index("`model_profile`")
+            end = note.index("`reasoning`") if "`reasoning`" in note else len(note)
+            part = note[start:end]
+            self.assertIn("최상위", part)
+            self.assertIn("`omo doctor --models`", part)
+
+    def test_note_is_korean(self):
+        self.assertTrue(any("가" <= ch <= "힣" for ch in config().note))
+
     def test_note_lists_what_must_be_verified_on_site(self):
         note = config().note
         self.assertIn("model_profile", note)

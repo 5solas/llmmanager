@@ -6,7 +6,7 @@ import argparse
 import sys
 from typing import Callable, List, Mapping, Optional, Sequence, TextIO
 
-from llmmanager.cli import EXIT_OK, add_site_argument, site_from_args
+from llmmanager.cli import EXIT_FAILED, EXIT_OK, add_site_argument, site_from_args
 from llmmanager.contracts import Artifact, RunCommand
 from llmmanager.errors import InstallError
 from llmmanager.install import apply_install, plan_install
@@ -43,11 +43,11 @@ def execute_install(
     plan = plan_install(site, artifacts, only=only, env=env)
     if dry_run:
         stream.write(plan.describe())
-        return EXIT_OK
+        return EXIT_FAILED if plan.nothing_to_install else EXIT_OK
 
     result = apply_install(plan, run=run)
     stream.write(result.format_summary())
-    return EXIT_OK
+    return EXIT_FAILED if result.nothing_installed else EXIT_OK
 
 
 def _run(args: argparse.Namespace) -> int:

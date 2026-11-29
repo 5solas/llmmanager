@@ -15,16 +15,10 @@ NO_CHECKS = "No check results were given."
 NO_VERDICT = "review output had no VERDICT line"
 FORMAT_REMINDER = "Your previous reply did not end with the required format. Review again.\n" + REVIEW_FORMAT
 _PLACEHOLDER_RE = re.compile(r"\{\{(\w+)\}\}")
-# A copy of both alternatives of our own format text: the agent reading the brief
-# back (tool output, quoting), not a verdict. Each format line may carry a short
-# prefix or suffix (line numbers, quote marks, indentation, escape leftovers).
-_ECHO_GAP = r"[^\n]{0,40}?(?:\n[^\n]{0,40}?){0,2}?"
-_FORMAT_ECHO_RE = re.compile(
-    _ECHO_GAP.join(
-        r"[^\w\n]+".join(re.escape(word) for word in re.findall(r"\w+", line))
-        for line in REVIEW_FORMAT[REVIEW_FORMAT.index("REASONS:") :].splitlines()
-    ),
-    re.IGNORECASE,
+# A placeholder bullet of the format example behind a line prefix without letters, as a read tool
+# or a quote shows the brief: "00033| - <one reason per line>", "> - <...>", "12. - <...>".
+_PREFIXED_EXAMPLE_RE = re.compile(
+    r"^(?:(?![^\W\d_])[^\n])*?([-*•][ \t]+<[^<>\n]*>[*_`\"' \t\r.]*)$", re.MULTILINE
 )
 
 
@@ -37,10 +31,15 @@ def build_review_prompt(task: Task, *, check_summary: str = "") -> str:
     )
 
 
-def _own_verdict(output: str) -> Verdict:
-    """The verdict the reviewer wrote itself; copies of our format text do not count."""
-    verdict = parse_verdict(_FORMAT_ECHO_RE.sub("\n", normalize(output)))
-    verdict.raw = output
+def _parse(output: str) -> Verdict:
+    """``parse_verdict`` on ``output``, with the brief's example lines freed of their line prefix.
+
+    ``parse_verdict`` skips the echoed format example only when its placeholder line is a plain
+    bullet. The reviewer normally reads the brief through a tool, so the echo carries line numbers
+    or quote marks; without them the example is recognised and is never taken as the verdict.
+    """
+    verdict = parse_verdict(_PREFIXED_EXAMPLE_RE.sub(r"\1", normalize(output or "")))
+    verdict.raw = output or ""
     return verdict
 
 
@@ -56,7 +55,6 @@ def ask_verdict(
     engine: EngineProtocol, *, model_alias: str, prompt: str, workdir: Path, log_dir: Path, timeout_s: int
 ) -> Verdict:
     """Run the reviewer agent and parse its verdict, asking once more when the format is broken."""
-    verdict = Verdict(passed=False)
     for attempt_prompt, attempt_log_dir in ((prompt, log_dir), (prompt + "\n\n" + FORMAT_REMINDER, log_dir / "retry")):
         result = engine.run_agent(
             agent=AGENT_REVIEWER,
@@ -66,18 +64,15 @@ def ask_verdict(
             timeout_s=timeout_s,
             log_dir=attempt_log_dir,
         )
+        # What the agent said: its text, or the raw stream when no text was extracted.
+        raw = result.text if result.text.strip() else result.raw_stdout
         if not result.ok:
-            return Verdict(
-                passed=False,
-                reasons=[_engine_failure(result, timeout_s)],
-                raw=result.text or result.raw_stdout,
-                well_formed=False,
-            )
+            return Verdict(passed=False, reasons=[_engine_failure(result, timeout_s)], raw=raw, well_formed=False)
         for output in (result.text, result.raw_stdout):
-            verdict = _own_verdict(output)
+            verdict = _parse(output)
             if verdict.well_formed:
                 return verdict
-    return Verdict(passed=False, reasons=[NO_VERDICT], raw=verdict.raw, well_formed=False)
+    return Verdict(passed=False, reasons=[NO_VERDICT], raw=raw, well_formed=False)
 
 
 def review_task(

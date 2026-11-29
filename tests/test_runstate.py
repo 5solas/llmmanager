@@ -100,10 +100,47 @@ class StateTests(TempDirCase):
             self.run.load_state()
         self.assertIn("state.json", str(caught.exception))
 
+    def test_a_folder_in_place_of_the_state_file_is_a_clear_error(self):
+        (self.run.path / "state.json").mkdir(parents=True)
+        with self.assertRaises(LlmManagerError) as caught:
+            self.run.load_state()
+        self.assertIn("state.json", str(caught.exception))
+        self.assertEqual(len(str(caught.exception).splitlines()), 1)
+
+    def test_an_unreadable_state_file_is_a_clear_error(self):
+        self.run.save_state({"status": "running"})
+        with mock.patch.object(Path, "read_text", side_effect=PermissionError(13, "Permission denied")):
+            with self.assertRaises(LlmManagerError) as caught:
+                self.run.load_state()
+        self.assertIn("state.json", str(caught.exception))
+        self.assertIn("Permission denied", str(caught.exception))
+
 
 class ResultsTests(TempDirCase):
     def test_no_results_file_reads_empty(self):
         self.assertEqual(self.run.read_results(), [])
+
+    def test_a_folder_in_place_of_the_results_file_is_a_clear_error(self):
+        (self.run.path / "results.jsonl").mkdir(parents=True)
+        with self.assertRaises(LlmManagerError) as caught:
+            self.run.read_results()
+        self.assertIn("results.jsonl", str(caught.exception))
+        self.assertEqual(len(str(caught.exception).splitlines()), 1)
+
+    def test_an_unreadable_results_file_is_a_clear_error(self):
+        self.run.append_result(TaskResult(task_id="t1", status=STATUS_PASSED))
+        with mock.patch.object(Path, "read_bytes", side_effect=PermissionError(13, "Permission denied")):
+            with self.assertRaises(LlmManagerError) as caught:
+                self.run.read_results()
+        self.assertIn("results.jsonl", str(caught.exception))
+        self.assertIn("Permission denied", str(caught.exception))
+
+    def test_a_line_that_is_not_json_is_skipped(self):
+        self.run.append_result(TaskResult(task_id="t1", status=STATUS_PASSED))
+        with open(str(self.run.path / "results.jsonl"), "ab") as handle:
+            handle.write(b"not json at all\n[1, 2]\n")
+        self.run.append_result(TaskResult(task_id="t2", status=STATUS_PASSED))
+        self.assertEqual([row["task_id"] for row in self.run.read_results()], ["t1", "t2"])
 
     def test_append_and_read_with_attempts(self):
         failed = TaskResult(
@@ -201,6 +238,79 @@ class ListingTests(TempDirCase):
         self.assertIsInstance(latest, RunDir)
         self.assertEqual(latest.run_id, "20261130-101500")
         self.assertEqual(latest.path, self.root / "20261130-101500")
+
+    def test_the_adhoc_folder_is_not_a_run(self):
+        RunDir(self.root, "20261129-235959").ensure()
+        RunDir(self.root / "adhoc", "20261130-101500").ensure()
+        self.assertEqual(runstate.list_runs(self.root), ["20261129-235959"])
+        self.assertEqual(runstate.latest_run(self.root).run_id, "20261129-235959")
+
+    def test_only_adhoc_runs_means_no_runs(self):
+        RunDir(self.root / "adhoc", "20261130-101500").ensure()
+        self.assertEqual(runstate.list_runs(self.root), [])
+        self.assertIsNone(runstate.latest_run(self.root))
+
+    def test_runs_started_in_the_same_second_keep_their_order(self):
+        for run_id in ("20261130-101500-10", "20261130-101501", "20261130-101500", "20261130-101500-2"):
+            RunDir(self.root, run_id).ensure()
+        self.assertEqual(
+            runstate.list_runs(self.root),
+            ["20261130-101500", "20261130-101500-2", "20261130-101500-10", "20261130-101501"],
+        )
+        self.assertEqual(runstate.latest_run(self.root).run_id, "20261130-101501")
+
+
+class NewRunDirTests(TempDirCase):
+    NOW = datetime(2026, 11, 30, 9, 5, 7)
+
+    def test_creates_the_folder_named_after_the_time(self):
+        run = runstate.new_run_dir(self.root, now=self.NOW)
+        self.assertIsInstance(run, RunDir)
+        self.assertEqual(run.run_id, "20261130-090507")
+        self.assertEqual(run.path, self.root / "20261130-090507")
+        self.assertTrue(run.path.is_dir())
+
+    def test_default_uses_the_current_time(self):
+        self.assertRegex(runstate.new_run_dir(self.root).run_id, r"^\d{8}-\d{6}$")
+
+    def test_an_existing_id_gets_a_numbered_suffix(self):
+        runs = [runstate.new_run_dir(self.root, now=self.NOW) for _ in range(3)]
+        self.assertEqual(
+            [run.run_id for run in runs],
+            ["20261130-090507", "20261130-090507-2", "20261130-090507-3"],
+        )
+        for run in runs:
+            self.assertEqual(run.path, self.root / run.run_id)
+            self.assertTrue(run.path.is_dir())
+        self.assertEqual(runstate.latest_run(self.root).run_id, "20261130-090507-3")
+
+    def test_an_existing_run_folder_is_never_reused(self):
+        first = runstate.new_run_dir(self.root, now=self.NOW)
+        first.save_state({"status": "finished"})
+        second = runstate.new_run_dir(self.root, now=self.NOW)
+        self.assertEqual(second.load_state(), {})
+        self.assertEqual(first.load_state(), {"status": "finished"})
+
+    def test_adhoc_runs_live_in_their_own_folder(self):
+        run = runstate.new_run_dir(self.root, now=self.NOW, adhoc=True)
+        self.assertEqual(run.run_id, "20261130-090507")
+        self.assertEqual(run.path, self.root / "adhoc" / "20261130-090507")
+        self.assertTrue(run.path.is_dir())
+        self.assertEqual(runstate.list_runs(self.root), [])
+
+    def test_adhoc_and_queue_runs_do_not_collide(self):
+        queue_run = runstate.new_run_dir(self.root, now=self.NOW)
+        adhoc_runs = [runstate.new_run_dir(self.root, now=self.NOW, adhoc=True) for _ in range(2)]
+        self.assertEqual(queue_run.run_id, "20261130-090507")
+        self.assertEqual([run.run_id for run in adhoc_runs], ["20261130-090507", "20261130-090507-2"])
+        self.assertEqual(runstate.list_runs(self.root), ["20261130-090507"])
+
+    def test_a_file_in_place_of_the_runs_folder_is_a_clear_error(self):
+        self.root.parent.mkdir(parents=True, exist_ok=True)
+        self.root.write_text("x", encoding="utf-8")
+        with self.assertRaises(LlmManagerError) as caught:
+            runstate.new_run_dir(self.root, now=self.NOW)
+        self.assertIn(str(self.root), str(caught.exception))
 
 
 if __name__ == "__main__":

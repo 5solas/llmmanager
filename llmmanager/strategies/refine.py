@@ -1,13 +1,15 @@
-"""The refine strategy: draft, critique by the opposite model, fix, repeat.
+"""The refine strategy: draft, critique by the review model, fix, repeat.
 
 One model does the work. After each pass the machine checks run and the
-other model lists blocking defects. The pass is accepted when the checks
-pass and the critic finds no blocking defect; otherwise the worker repairs
-its own work with the failures as feedback, up to ``rounds`` passes.
+review model (the other model, unless the site pins the review role) lists
+blocking defects. The pass is accepted when the checks pass and the critic
+finds no blocking defect; otherwise the worker repairs its own work with the
+failures as feedback, up to ``rounds`` passes.
 """
 
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 from typing import List, Optional
@@ -37,9 +39,6 @@ from llmmanager.verdict import parse_verdict
 DEFAULT_ROUNDS = 3
 NO_VERDICT = "critique had no verdict"
 NO_REASONS = "the critic found a blocking defect but gave no reasons"
-# What parsing finds when the output only repeats our own format text (the agent
-# reading the brief back) and the critic gave no verdict of its own.
-_FORMAT_ECHO = parse_verdict(REVIEW_FORMAT).reasons
 
 
 def critique_prompt(task: Task) -> str:
@@ -51,6 +50,7 @@ def critique_prompt(task: Task) -> str:
 def execute(task: Task, ctx: RunContext, workdir: Path, task_dir: Path) -> TaskResult:
     """Run one task with the refine strategy."""
     result = TaskResult(task_id=task.id, status=STATUS_FAILED, strategy=STRATEGY_REFINE)
+    result.extra["critique_files"] = []
     started = time.monotonic()
     try:
         _refine(task, ctx, workdir, task_dir, result)
@@ -63,14 +63,10 @@ def execute(task: Task, ctx: RunContext, workdir: Path, task_dir: Path) -> TaskR
 
 
 def _refine(task: Task, ctx: RunContext, workdir: Path, task_dir: Path, result: TaskResult) -> None:
-    rounds = _rounds(task)
-    if rounds < 1:
-        result.status = STATUS_ERROR
-        result.reason = "option rounds must be a positive whole number, got %r" % (task.options.get("rounds"),)
-        return
+    rounds = int(task.options.get("rounds", DEFAULT_ROUNDS))  # taskfile.validate_task rejects bad values
     site = ctx.site
     worker = site.role_model("execute")
-    critic = site.opposite(worker)
+    critic = site.role_model("review", worked_by=worker)
     variant = "think" if site.model(worker).thinking == THINKING_TOGGLE else ""
     task_dir.mkdir(parents=True, exist_ok=True)
 
@@ -90,6 +86,20 @@ def _refine(task: Task, ctx: RunContext, workdir: Path, task_dir: Path, result: 
             log_dir=attempt_dir,
             variant=variant,
         )
+        if work.error:
+            # The agent never started: there is no new work to check or criticize.
+            failure = "agent could not start: %s" % " ".join(work.error.split())
+            result.attempts.append(
+                AttemptRecord(
+                    number=number,
+                    model_alias=worker,
+                    mode=mode,
+                    duration_s=time.monotonic() - pass_started,
+                    failure=failure,
+                )
+            )
+            feedback = feedback or failure  # earlier findings still describe the unchanged work
+            continue
         # The checks and the critic decide; a worker process that ended badly may still have finished the work.
         report = ctx.checker(task, workdir)
         _write(attempt_dir / "checks.txt", report.summary())
@@ -103,7 +113,9 @@ def _refine(task: Task, ctx: RunContext, workdir: Path, task_dir: Path, result: 
             log_dir=attempt_dir / "critique",
         )
         verdict = _critic_verdict(critique)
-        _write(task_dir / ("critique-%d.md" % number), verdict.raw.strip() or "(the critic produced no output)")
+        critique_file = task_dir / ("critique-%d.md" % number)
+        _write(critique_file, verdict.raw.strip() or "(the critic produced no output)")
+        result.extra["critique_files"].append(os.path.abspath(str(critique_file)))
 
         accepted = report.ok and verdict.passed
         result.attempts.append(
@@ -123,21 +135,13 @@ def _refine(task: Task, ctx: RunContext, workdir: Path, task_dir: Path, result: 
             return
         feedback = _feedback(report, verdict)
 
-    result.reason = result.attempts[-1].failure
+    result.reason = result.attempts[-1].failure  # a valid task has at least one round
 
 
 def _write(path: Path, text: str) -> None:
     """Write a log file with ``\\n`` newlines on every platform."""
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(text + "\n")
-
-
-def _rounds(task: Task) -> int:
-    """The maximum number of work passes; 0 when the option is not a number."""
-    try:
-        return int(task.options.get("rounds", DEFAULT_ROUNDS))
-    except ValueError:
-        return 0
 
 
 def _critic_verdict(critique: EngineResult) -> Verdict:
@@ -164,7 +168,7 @@ def _stated_verdict(critique: EngineResult) -> Optional[Verdict]:
     """The verdict the critic wrote itself (text first, then raw stdout), or None."""
     for output in (critique.text, critique.raw_stdout):
         verdict = parse_verdict(output)
-        if verdict.well_formed and verdict.reasons != _FORMAT_ECHO:
+        if verdict.well_formed:
             return verdict
     return None
 

@@ -53,7 +53,11 @@ def _allocate_backup_dir(backups_root: Path, label: str, now: Optional[datetime]
 def create_backup(files: Sequence[Path], backups_root: Path, *, label: str) -> Path:
     """Copy existing files into a timestamped backup folder and record an index for restore."""
     now = datetime.now(timezone.utc)
-    backup_dir = _allocate_backup_dir(Path(backups_root), label, now=now)
+    try:
+        backup_dir = _allocate_backup_dir(Path(backups_root), label, now=now)
+    except OSError as exc:
+        raise InstallError("cannot create backup directory under %s: %s" % (backups_root, exc))
+
     entries: List[Dict[str, Any]] = []
     seen: set = set()
 
@@ -64,11 +68,20 @@ def create_backup(files: Sequence[Path], backups_root: Path, *, label: str) -> P
             continue
         seen.add(key)
 
-        if resolved.is_file():
+        try:
+            is_file = resolved.is_file()
+            exists = resolved.exists()
+        except OSError as exc:
+            raise InstallError("cannot inspect %s for backup: %s" % (resolved, exc))
+
+        if is_file:
             relpath = _root_anchored_relpath(resolved)
             destination = backup_dir.joinpath(*relpath.split("/"))
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(str(resolved), str(destination))
+            try:
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(str(resolved), str(destination))
+            except OSError as exc:
+                raise InstallError("cannot back up %s: %s" % (resolved, exc))
             entries.append(
                 {
                     "original": key,
@@ -76,7 +89,7 @@ def create_backup(files: Sequence[Path], backups_root: Path, *, label: str) -> P
                     "backup_relpath": relpath,
                 }
             )
-        elif not resolved.exists():
+        elif not exists:
             entries.append(
                 {
                     "original": key,
@@ -94,29 +107,33 @@ def create_backup(files: Sequence[Path], backups_root: Path, *, label: str) -> P
         "entries": entries,
     }
     index_bytes = (json.dumps(index_payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-    (backup_dir / INDEX_FILENAME).write_bytes(index_bytes)
+    try:
+        (backup_dir / INDEX_FILENAME).write_bytes(index_bytes)
+    except OSError as exc:
+        raise InstallError("cannot write backup index in %s: %s" % (backup_dir, exc))
     return backup_dir
 
 
 def list_backups(backups_root: Path) -> List[str]:
     """Return sorted backup directory names under ``backups_root``."""
     root = Path(backups_root)
-    if not root.is_dir():
-        return []
-    names = [
-        entry.name
-        for entry in root.iterdir()
-        if entry.is_dir() and (entry / INDEX_FILENAME).is_file()
-    ]
+    try:
+        if not root.is_dir():
+            return []
+        names = [
+            entry.name
+            for entry in root.iterdir()
+            if entry.is_dir() and (entry / INDEX_FILENAME).is_file()
+        ]
+    except OSError as exc:
+        raise InstallError("cannot list backups in %s: %s" % (root, exc))
     return sorted(names)
 
 
-def restore_backup(backup_dir: Path) -> List[Path]:
-    """Restore every backed-up file and delete files that did not exist before the backup."""
-    directory = Path(backup_dir)
-    index_path = directory / INDEX_FILENAME
+def _load_validated_entries(backup_dir: Path) -> List[Dict[str, Any]]:
+    index_path = backup_dir / INDEX_FILENAME
     if not index_path.is_file():
-        raise InstallError("backup not found: %s" % directory)
+        raise InstallError("backup not found: %s" % backup_dir)
 
     try:
         data = json.loads(index_path.read_text(encoding="utf-8-sig"))
@@ -127,7 +144,6 @@ def restore_backup(backup_dir: Path) -> List[Path]:
     if not isinstance(entries, list):
         raise InstallError("invalid backup index: %s" % index_path)
 
-    # Validate every backup copy before modifying any target file.
     validated: List[Dict[str, Any]] = []
     for entry in entries:
         if not isinstance(entry, dict) or "original" not in entry or "existed" not in entry:
@@ -136,22 +152,48 @@ def restore_backup(backup_dir: Path) -> List[Path]:
             relpath = entry.get("backup_relpath")
             if not isinstance(relpath, str) or not relpath:
                 raise InstallError("missing backup_relpath in %s" % index_path)
-            source = directory.joinpath(*relpath.split("/"))
+            source = backup_dir.joinpath(*relpath.split("/"))
             if not source.is_file():
                 raise InstallError("missing backup file: %s" % source)
         validated.append(entry)
+    return validated
+
+
+def _apply_restore_entry(backup_dir: Path, entry: Dict[str, Any]) -> Optional[Path]:
+    original = Path(entry["original"])
+    if entry["existed"]:
+        if original.is_dir() and not original.is_symlink():
+            raise InstallError("cannot restore file over directory: %s" % original)
+        source = backup_dir.joinpath(*entry["backup_relpath"].split("/"))
+        try:
+            original.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(str(source), str(original))
+        except OSError as exc:
+            raise InstallError("cannot restore %s: %s" % (original, exc))
+        return original
+    try:
+        if original.is_file() or original.is_symlink():
+            original.unlink()
+            return original
+        if original.is_dir():
+            raise InstallError("cannot remove directory created at file path: %s" % original)
+    except OSError as exc:
+        raise InstallError("cannot remove %s during restore: %s" % (original, exc))
+    return None
+
+
+def restore_backup(backup_dir: Path, *, only_paths: Optional[Sequence[Path]] = None) -> List[Path]:
+    """Restore every backed-up file and delete files that did not exist before the backup."""
+    directory = Path(backup_dir)
+    validated = _load_validated_entries(directory)
+    selected_keys = {str(Path(path).resolve()) for path in only_paths} if only_paths is not None else None
 
     restored: List[Path] = []
     for entry in validated:
-        original = Path(entry["original"])
-        if entry["existed"]:
-            source = directory.joinpath(*entry["backup_relpath"].split("/"))
-            original.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(str(source), str(original))
-            restored.append(original)
-        else:
-            if original.is_file() or original.is_symlink():
-                original.unlink()
-                restored.append(original)
+        if selected_keys is not None and str(Path(entry["original"]).resolve()) not in selected_keys:
+            continue
+        touched = _apply_restore_entry(directory, entry)
+        if touched is not None:
+            restored.append(touched)
 
     return restored

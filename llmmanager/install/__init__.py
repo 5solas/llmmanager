@@ -25,7 +25,7 @@ from llmmanager.contracts import (
 )
 from llmmanager.errors import InstallError
 from llmmanager.install import hermesset
-from llmmanager.install.backup import create_backup
+from llmmanager.install.backup import create_backup, restore_backup
 from llmmanager.install.hermesset import SetResult
 from llmmanager.install.jsonmerge import json_equal, merge_managed
 from llmmanager.install.manifest import (
@@ -42,6 +42,9 @@ ACTION_DELETE = "delete"
 ACTION_MERGE = "merge"
 ACTION_HERMES_SET = "hermes-set"
 ACTION_SKIP = "skip"
+
+MAX_CHECK_LINES = 15
+MAX_CHECK_CHARS = 1000
 
 _AGENT_DIR_KEYS: Dict[str, Optional[str]] = {
     AGENT_OPENCODE: "opencode_dir",
@@ -78,8 +81,10 @@ class InstallPlan:
     manifest: Manifest
     state_dir: Path
     backups_dir: Path
+    hermes_dir: Path
     active_agents: Set[str] = field(default_factory=set)
     stale_manifest_owned: List[str] = field(default_factory=list)
+    env: Optional[Dict[str, str]] = None
 
     @property
     def has_changes(self) -> bool:
@@ -87,6 +92,12 @@ class InstallPlan:
         if self.stale_manifest_owned:
             return True
         return any(action.kind != ACTION_SKIP for action in self.actions)
+
+    @property
+    def nothing_to_install(self) -> bool:
+        """Return True when all targets were skipped and nothing is installed or up to date."""
+        has_skips = any(action.kind == ACTION_SKIP for action in self.actions)
+        return not self.has_changes and not self.unchanged and has_skips
 
     def describe(self) -> str:
         """Format a plain-English ASCII summary suitable for ``--dry-run``."""
@@ -108,7 +119,12 @@ class InstallPlan:
             elif action.kind == ACTION_SKIP:
                 lines.append("[skip] %s: %s" % (target, action.reason))
         if not self.has_changes:
-            lines.append("No changes needed (already up to date).")
+            if self.nothing_to_install:
+                lines.append("Nothing to install (NOT installed; all targets were skipped).")
+            elif any(action.kind == ACTION_SKIP for action in self.actions):
+                lines.append("No new changes (some targets were skipped; existing files are up to date).")
+            else:
+                lines.append("No changes needed (already up to date).")
         if self.unchanged:
             lines.append("Unchanged: %d file(s)" % len(self.unchanged))
         return "\n".join(lines) + "\n"
@@ -120,17 +136,30 @@ class InstallResult:
 
     applied: List[InstallAction] = field(default_factory=list)
     skipped: List[Tuple[str, str]] = field(default_factory=list)
+    unchanged: List[Path] = field(default_factory=list)
     user_modified_replaced: List[Path] = field(default_factory=list)
     hermes_results: List[SetResult] = field(default_factory=list)
     checks: Dict[str, str] = field(default_factory=dict)
     backup_dir: Optional[Path] = None
     manifest_path: Optional[Path] = None
 
+    @property
+    def nothing_installed(self) -> bool:
+        """Return True when nothing succeeded or was already installed and items were skipped."""
+        any_file_applied = any(action.kind != ACTION_HERMES_SET for action in self.applied)
+        any_hermes_ok = any(item.ok for item in self.hermes_results)
+        return not any_file_applied and not any_hermes_ok and not self.unchanged and bool(self.skipped)
+
     def format_summary(self) -> str:
         """Format a plain-English ASCII summary of the install outcome."""
         lines: List[str] = []
-        if not self.applied and not self.hermes_results:
-            lines.append("Nothing changed (already up to date).")
+        if self.nothing_installed:
+            lines.append("Nothing installed (NOT installed; all targets were skipped).")
+        elif not self.applied and not self.hermes_results:
+            if self.skipped:
+                lines.append("No changes applied (some targets were skipped; existing files are up to date).")
+            else:
+                lines.append("Nothing changed (already up to date).")
         else:
             lines.append("Applied %d action(s):" % len(self.applied))
             for action in self.applied:
@@ -159,7 +188,12 @@ class InstallResult:
         if self.checks:
             lines.append("Verification checks:")
             for command_name, output in self.checks.items():
-                lines.append("  [%s] %s" % (command_name, output))
+                if "\n" in output:
+                    lines.append("  [%s]" % command_name)
+                    for out_line in output.splitlines():
+                        lines.append("    %s" % out_line)
+                else:
+                    lines.append("  [%s] %s" % (command_name, output))
 
         if self.backup_dir is not None:
             lines.append("Backup: %s" % self.backup_dir)
@@ -188,16 +222,43 @@ def _agent_tool_dir(site: Site, agent: str, env: Optional[Mapping[str, str]]) ->
     return site.path(path_key, env)
 
 
+def _to_ascii(text: str) -> str:
+    return text.encode("ascii", errors="replace").decode("ascii")
+
+
+def _truncate_check_text(text: str, max_lines: int = MAX_CHECK_LINES, max_chars: int = MAX_CHECK_CHARS) -> str:
+    clean = _to_ascii(text).strip()
+    lines = clean.splitlines()
+    truncated = False
+    if len(lines) > max_lines:
+        head_count = max(1, max_lines // 3)
+        tail_count = max(1, max_lines - head_count - 1)
+        omitted = len(lines) - head_count - tail_count
+        lines = lines[:head_count] + ["...(%d lines truncated)..." % omitted] + lines[-tail_count:]
+        clean = "\n".join(lines)
+        truncated = True
+    if len(clean) > max_chars:
+        marker = "...(truncated)...\n"
+        budget = max(0, max_chars - len(marker))
+        clean = marker + clean[-budget:] if budget else marker.strip()
+        truncated = True
+    if truncated and "truncated" not in clean:
+        clean = "...(truncated)...\n" + clean
+    return clean
+
+
 def _format_check_output(result: ProcResult) -> str:
     combined = (result.stdout.strip() + "\n" + result.stderr.strip()).strip()
     if result.ok:
-        return combined or "ok"
+        return _truncate_check_text(combined) if combined else "ok"
     if result.timed_out:
         return "timed out"
     if result.error:
-        return result.error
+        return _truncate_check_text(result.error)
     status = "exit code %s" % result.returncode
-    return "%s: %s" % (status, combined) if combined else status
+    if not combined:
+        return status
+    return _truncate_check_text("%s:\n%s" % (status, combined))
 
 
 def plan_install(
@@ -210,6 +271,7 @@ def plan_install(
     """Inspect existing files and the manifest to build an idempotent install plan."""
     selected_agents = _validate_only(only)
     state_dir = site.path("state_dir", env).resolve()
+    hermes_dir = site.path("hermes_dir", env).resolve()
     manifest_path = state_dir / "manifest.json"
     backups_dir = state_dir / "backups"
     current_manifest = Manifest.load(manifest_path)
@@ -451,8 +513,10 @@ def plan_install(
         manifest=current_manifest,
         state_dir=state_dir,
         backups_dir=backups_dir,
+        hermes_dir=hermes_dir,
         active_agents=active_agents,
         stale_manifest_owned=stale_manifest_owned,
+        env=dict(env) if env is not None else None,
     )
 
 
@@ -464,12 +528,19 @@ def _resolve_runner(run: Optional[RunCommand]) -> RunCommand:
     return default_run
 
 
+def _hermes_env(plan: InstallPlan) -> Dict[str, str]:
+    merged = dict(plan.env) if plan.env is not None else {}
+    merged["HERMES_HOME"] = str(plan.hermes_dir)
+    return merged
+
+
 def apply_install(plan: InstallPlan, *, run: Optional[RunCommand] = None) -> InstallResult:
     """Back up affected files, apply planned install actions, run tool checks, and save the manifest."""
-    result = InstallResult()
+    result = InstallResult(unchanged=list(plan.unchanged))
     runnable: List[InstallAction] = []
     hermes_available: Optional[bool] = None
     runner: Optional[RunCommand] = run
+    hermes_env = _hermes_env(plan)
 
     for action in plan.actions:
         if action.kind == ACTION_SKIP:
@@ -480,7 +551,7 @@ def apply_install(plan: InstallPlan, *, run: Optional[RunCommand] = None) -> Ins
             if runner is None:
                 runner = _resolve_runner(None)
             if hermes_available is None:
-                hermes_available = hermesset.is_available(runner)
+                hermes_available = hermesset.is_available(runner, env=hermes_env)
             if not hermes_available:
                 rel = action.relpath or "hermes/config.yaml"
                 target = str(action.dest) if action.dest is not None else rel
@@ -507,86 +578,112 @@ def apply_install(plan: InstallPlan, *, run: Optional[RunCommand] = None) -> Ins
 
     updated_manifest = copy.deepcopy(plan.manifest)
     applied_agents: Set[str] = set()
+    touched_files: List[Path] = []
 
-    for action in runnable:
-        if action.kind == ACTION_WRITE:
-            assert action.dest is not None
-            action.dest.parent.mkdir(parents=True, exist_ok=True)
-            payload = normalize_newlines(action.content)
-            action.dest.write_bytes(payload.encode("utf-8"))
-            dest_key = str(action.dest.resolve())
-            updated_manifest.owned_files[dest_key] = sha256_text(payload)
-            updated_manifest.owned_agents[dest_key] = action.agent
-            if action.user_modified:
-                result.user_modified_replaced.append(action.dest)
-            result.applied.append(action)
-            applied_agents.add(action.agent)
-
-        elif action.kind == ACTION_DELETE:
-            assert action.dest is not None
-            if action.dest.exists():
-                action.dest.unlink()
-            dest_key = str(action.dest.resolve())
-            updated_manifest.owned_files.pop(dest_key, None)
-            updated_manifest.owned_agents.pop(dest_key, None)
-            result.applied.append(action)
-            if action.agent:
+    try:
+        for action in runnable:
+            if action.kind == ACTION_WRITE:
+                assert action.dest is not None
+                action.dest.parent.mkdir(parents=True, exist_ok=True)
+                payload = normalize_newlines(action.content)
+                action.dest.write_bytes(payload.encode("utf-8"))
+                touched_files.append(action.dest)
+                dest_key = str(action.dest.resolve())
+                updated_manifest.owned_files[dest_key] = sha256_text(payload)
+                updated_manifest.owned_agents[dest_key] = action.agent
+                if action.user_modified:
+                    result.user_modified_replaced.append(action.dest)
+                result.applied.append(action)
                 applied_agents.add(action.agent)
 
-        elif action.kind == ACTION_MERGE:
-            assert action.dest is not None
-            action.dest.parent.mkdir(parents=True, exist_ok=True)
-            payload = normalize_newlines(action.content)
-            action.dest.write_bytes(payload.encode("utf-8"))
-            dest_key = str(action.dest.resolve())
-            updated_manifest.managed_json[dest_key] = copy.deepcopy(action.managed)
-            result.applied.append(action)
-            applied_agents.add(action.agent)
+            elif action.kind == ACTION_DELETE:
+                assert action.dest is not None
+                if action.dest.exists():
+                    action.dest.unlink()
+                    touched_files.append(action.dest)
+                dest_key = str(action.dest.resolve())
+                updated_manifest.owned_files.pop(dest_key, None)
+                updated_manifest.owned_agents.pop(dest_key, None)
+                result.applied.append(action)
+                if action.agent:
+                    applied_agents.add(action.agent)
 
-        elif action.kind == ACTION_HERMES_SET:
-            assert runner is not None
-            settings_by_key = {setting.key: setting for setting in action.settings}
-            outcomes = hermesset.apply_settings(action.settings, runner)
-            result.hermes_results.extend(outcomes)
-            rel = action.relpath or "hermes/config.yaml"
-            for outcome in outcomes:
-                if outcome.ok:
-                    setting = settings_by_key[outcome.key]
-                    updated_manifest.hermes_keys[outcome.key] = copy.deepcopy(setting.value)
-                else:
-                    result.skipped.append(
-                        (
-                            outcome.key,
-                            "hermes refused key (%s); merge manually from out/%s" % (outcome.message, rel),
+            elif action.kind == ACTION_MERGE:
+                assert action.dest is not None
+                action.dest.parent.mkdir(parents=True, exist_ok=True)
+                payload = normalize_newlines(action.content)
+                action.dest.write_bytes(payload.encode("utf-8"))
+                touched_files.append(action.dest)
+                dest_key = str(action.dest.resolve())
+                updated_manifest.managed_json[dest_key] = copy.deepcopy(action.managed)
+                result.applied.append(action)
+                applied_agents.add(action.agent)
+
+            elif action.kind == ACTION_HERMES_SET:
+                assert runner is not None
+                settings_by_key = {setting.key: setting for setting in action.settings}
+                outcomes = hermesset.apply_settings(action.settings, runner, env=hermes_env)
+                if action.dest is not None:
+                    touched_files.append(action.dest)
+                result.hermes_results.extend(outcomes)
+                rel = action.relpath or "hermes/config.yaml"
+                for outcome in outcomes:
+                    if outcome.ok:
+                        setting = settings_by_key[outcome.key]
+                        updated_manifest.hermes_keys[outcome.key] = copy.deepcopy(setting.value)
+                    else:
+                        result.skipped.append(
+                            (
+                                outcome.key,
+                                "hermes refused key (%s); merge manually from out/%s" % (outcome.message, rel),
+                            )
                         )
-                    )
-            result.applied.append(action)
-            applied_agents.add(action.agent)
+                result.applied.append(action)
+                applied_agents.add(action.agent)
 
-    for stale_key in plan.stale_manifest_owned:
-        updated_manifest.owned_files.pop(stale_key, None)
-        updated_manifest.owned_agents.pop(stale_key, None)
+        for stale_key in plan.stale_manifest_owned:
+            updated_manifest.owned_files.pop(stale_key, None)
+            updated_manifest.owned_agents.pop(stale_key, None)
 
-    updated_manifest.tool_version = __version__
-    updated_manifest.site_fingerprint = plan.site.fingerprint
-    updated_manifest.updated_at = utc_now_iso()
-    updated_manifest.save()
-    result.manifest_path = updated_manifest.path
+        updated_manifest.tool_version = __version__
+        updated_manifest.site_fingerprint = plan.site.fingerprint
+        updated_manifest.updated_at = utc_now_iso()
+        updated_manifest.save()
+        result.manifest_path = updated_manifest.path
+    except OSError as exc:
+        failed_target = action.dest if action.dest is not None else plan.manifest.path
+        rollback_note = ""
+        if touched_files and result.backup_dir is not None:
+            try:
+                restore_backup(result.backup_dir, only_paths=touched_files)
+                rollback_note = "; rolled back earlier changes"
+            except InstallError as rb_exc:
+                try:
+                    updated_manifest.tool_version = __version__
+                    updated_manifest.site_fingerprint = plan.site.fingerprint
+                    updated_manifest.updated_at = utc_now_iso()
+                    updated_manifest.save()
+                except InstallError:
+                    pass
+                rollback_note = "; rollback failed (%s)" % rb_exc
+        raise InstallError(
+            "install failed on %s: %s%s (backup: %s)" % (failed_target, exc, rollback_note, result.backup_dir)
+        )
 
     if AGENT_HERMES in applied_agents:
         if runner is None:
             runner = _resolve_runner(None)
         if hermes_available is None:
-            hermes_available = hermesset.is_available(runner)
+            hermes_available = hermesset.is_available(runner, env=hermes_env)
         if hermes_available:
-            check_res = hermesset.run_config_check(runner)
+            check_res = hermesset.run_config_check(runner, env=hermes_env)
             if not check_res.error:
                 result.checks["hermes config check"] = _format_check_output(check_res)
 
     if AGENT_OMO in applied_agents:
         if runner is None:
             runner = _resolve_runner(None)
-        omo_res = runner(["omo", "doctor", "--models"], timeout=30)
+        omo_res = runner(["omo", "doctor", "--models"], timeout=30, env=plan.env)
         if not omo_res.error:
             result.checks["omo doctor --models"] = _format_check_output(omo_res)
 

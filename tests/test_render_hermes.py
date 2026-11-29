@@ -16,6 +16,7 @@ from llmmanager.contracts import (
     Artifact,
     HermesSetting,
 )
+from llmmanager.errors import SiteError
 from llmmanager.render import hermes
 from tests.support import make_site
 
@@ -110,7 +111,7 @@ def provider_site(provider_id: str):
 def parse_generated_yaml(text: str) -> Dict[Tuple[str, ...], Any]:
     """Read the generated YAML subset (nested maps, JSON scalars, block lists) into key paths.
 
-    A mapping key is a plain word or a double-quoted (JSON) string, as a YAML reader takes it.
+    A mapping key is a plain word or a double-quoted string, as a YAML reader takes it.
     """
     values: Dict[Tuple[str, ...], Any] = {}
     opened: List[Tuple[str, ...]] = []
@@ -162,6 +163,7 @@ class ArtifactListTests(unittest.TestCase):
                 ),
                 ("hermes/cron-examples.md", KIND_DOC, ""),
                 ("hermes/SOUL-addendum.md", KIND_DOC, ""),
+                ("hermes/NOTES.md", KIND_DOC, ""),
             ],
         )
         for artifact in artifacts:
@@ -242,11 +244,19 @@ class SettingsTests(unittest.TestCase):
         self.assertIn("FAST_LLM_API_KEY", settings["auxiliary.web_extract.base_url"].note)
         self.assertTrue(settings["auxiliary.vision.base_url"].verified)
 
+    def test_auxiliary_key_notes_are_one_text_per_env_var(self):
+        settings = settings_map(make_site(TWO_PROVIDERS))
+        notes = [setting.note for key, setting in settings.items() if key.startswith("auxiliary.") and setting.note]
+        self.assertEqual(len(notes), 5)
+        self.assertEqual(len(set(notes)), 2)
+        for note in notes:
+            self.assertIn("api_key", note)
+
     def test_compression_settings(self):
         settings = settings_map(make_site())
         self.assertIs(settings["compression.enabled"].value, True)
         self.assertEqual(settings["compression.threshold"].value, 0.75)
-        self.assertIn("512K", settings["compression.threshold"].note)
+        self.assertEqual(settings["compression.threshold"].note, "")
         self.assertEqual(settings["compression.protect_last_n"].value, 20)
 
     def test_delegation_settings_come_from_the_site(self):
@@ -286,7 +296,7 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(unverified, DELEGATION_KEYS + ["skills.external_dirs"])
         for key in unverified:
             self.assertTrue(settings[key].note, key)
-        self.assertIn("by hand", settings["skills.external_dirs"].note)
+        self.assertIn("config.yaml", settings["skills.external_dirs"].note)
 
     def test_values_are_plain_json_types(self):
         for overrides in (None, TWO_PROVIDERS):
@@ -340,7 +350,7 @@ class ProvidersTests(unittest.TestCase):
 
 
 class ProviderIdCharacterTests(unittest.TestCase):
-    """The site file does not restrict provider_id, so the id must stay one key segment."""
+    """The site file allows letters, digits, '-' and '_' in provider_id; YAML reads some of those as non-strings."""
 
     LEAVES = ["base_url", "key_env", "api_mode"]
     VALUES = {
@@ -357,69 +367,33 @@ class ProviderIdCharacterTests(unittest.TestCase):
         parsed = parse_generated_yaml(config_artifact(provider_site(provider_id)).content)
         return {path: value for path, value in parsed.items() if path[0] == "providers"}
 
-    def test_a_dot_in_the_provider_id_is_escaped_in_the_setting_key(self):
-        settings = self.provider_settings("vllm.internal")
-        self.assertEqual(
-            [setting.key for setting in settings],
-            ["providers.vllm\\.internal.%s" % leaf for leaf in self.LEAVES],
-        )
-        self.assertEqual([setting.value for setting in settings], [self.VALUES[leaf] for leaf in self.LEAVES])
-
-    def test_an_escaped_provider_key_says_the_escape_is_not_confirmed(self):
-        for setting in self.provider_settings("vllm.internal"):
-            self.assertFalse(setting.verified, setting.key)
-            self.assertIn("hermes config check", setting.note, setting.key)
-            self.assertIn("\\.", setting.note, setting.key)
-            self.assertIn("by hand", setting.note, setting.key)
-            self.assertTrue(all(ord(char) < 128 for char in setting.note), setting.key)
-        for setting in self.provider_settings("corp-fast"):
-            self.assertNotIn("\\.", setting.note, setting.key)
-
-    def test_a_dot_in_the_provider_id_stays_one_yaml_key(self):
-        content = config_artifact(provider_site("vllm.internal")).content
-        self.assertEqual(
-            self.yaml_providers("vllm.internal"),
-            {("providers", "vllm.internal", leaf): self.VALUES[leaf] for leaf in self.LEAVES},
-        )
-        self.assertIn('\nproviders:\n  "vllm.internal":\n', content)
-        self.assertNotIn("\n  vllm:\n", content)
-        self.assertNotIn("\\.", "\n".join(line for line in content.splitlines() if not line.lstrip().startswith("#")))
-
-    def test_yaml_special_characters_in_the_provider_id_are_quoted(self):
-        for provider_id in ("corp: fast #1", "a b", "[x]", "{x}", "*x", "&x", "!x", "x,y", "-x", "'x'", 'say "hi"'):
-            settings = self.provider_settings(provider_id)
-            self.assertEqual(
-                [setting.key for setting in settings],
-                ["providers.%s.%s" % (provider_id, leaf) for leaf in self.LEAVES],
-                provider_id,
-            )
-            self.assertEqual(
-                self.yaml_providers(provider_id),
-                {("providers", provider_id, leaf): self.VALUES[leaf] for leaf in self.LEAVES},
-                provider_id,
-            )
-        self.assertIn('\n  "corp: fast #1":\n', config_artifact(provider_site("corp: fast #1")).content)
-
     def test_a_provider_id_yaml_would_not_read_as_a_string_is_quoted(self):
-        for provider_id in ("123", "1.5", "true", "No", "null", "~"):
+        for provider_id in ("123", "1e3", "true", "No", "null", "-x"):
             content = config_artifact(provider_site(provider_id)).content
-            self.assertIn("\n  %s:\n" % json.dumps(provider_id), content, provider_id)
+            self.assertIn('\n  "%s":\n' % provider_id, content, provider_id)
             self.assertEqual(
                 self.yaml_providers(provider_id),
                 {("providers", provider_id, leaf): self.VALUES[leaf] for leaf in self.LEAVES},
                 provider_id,
             )
 
-    def test_a_backslash_in_the_provider_id_does_not_hide_the_next_dot(self):
-        settings = self.provider_settings("a\\")
+    def test_a_provider_id_ending_in_a_line_break_stays_a_one_line_key(self):
+        # The site check uses `$`, which also matches before a trailing line break.
+        try:
+            site = provider_site("corp\n")
+        except SiteError:
+            self.skipTest("the site file rejects this provider id")
+        self.assertIn('\n  "corp\\n":\n', config_artifact(site).content)
         self.assertEqual(
-            [setting.key for setting in settings],
-            ["providers.a\\\\.%s" % leaf for leaf in self.LEAVES],
+            self.yaml_providers("corp\n"),
+            {("providers", "corp\n", leaf): self.VALUES[leaf] for leaf in self.LEAVES},
         )
-        self.assertEqual(
-            self.yaml_providers("a\\"),
-            {("providers", "a\\", leaf): self.VALUES[leaf] for leaf in self.LEAVES},
-        )
+
+    def test_a_quoted_key_is_one_line_and_reads_back_as_the_name(self):
+        for name in ("corp\n", "a\rb", "a\tb", 'a"b', "a\\b", "123"):
+            key = hermes._yaml_key(name)
+            self.assertNotRegex(key, r"[\r\n\t]", repr(name))
+            self.assertEqual(json.loads(key), name)
 
     def test_plain_provider_ids_are_written_unchanged(self):
         for provider_id in ("corp-fast", "vllm_2", "Fast"):
@@ -429,11 +403,6 @@ class ProviderIdCharacterTests(unittest.TestCase):
                 ["providers.%s.%s" % (provider_id, leaf) for leaf in self.LEAVES],
             )
             self.assertIn("\n  %s:\n" % provider_id, config_artifact(provider_site(provider_id)).content)
-
-    def test_every_setting_key_has_no_escape_without_a_special_provider_id(self):
-        for overrides in (None, TWO_PROVIDERS):
-            for setting in config_artifact(make_site(overrides)).managed:
-                self.assertNotIn("\\", setting.key)
 
 
 class CompactionTests(unittest.TestCase):
@@ -458,6 +427,7 @@ class CompactionTests(unittest.TestCase):
         self.assertIn("auxiliary.title_generation.model", keys)
         self.assertIn("compression.enabled", keys)
         self.assertIn("auxiliary.compression", artifact.note)
+        self.assertIn("roles.compaction", artifact.note)
 
     def test_the_note_does_not_mention_a_skipped_compression_model_by_default(self):
         self.assertNotIn("auxiliary.compression", config_artifact(make_site()).note)
@@ -535,10 +505,37 @@ class YamlContentTests(unittest.TestCase):
     def test_header_says_how_to_check(self):
         self.assertIn("hermes config check", config_artifact(make_site()).content.split("\nmodel:")[0])
 
-    def test_artifact_note_says_what_is_not_written(self):
-        note = config_artifact(make_site()).note
-        self.assertIn("api_key", note)
-        self.assertTrue(all(ord(char) < 128 for char in note))
+
+class NoteTests(unittest.TestCase):
+    """Notes are printed in the Korean INSTALL.md and only name what must be checked or done on site."""
+
+    SITES = (
+        None,
+        TWO_PROVIDERS,
+        {"models": {"fast": {"context": 65536}}, "roles": {"compaction": "fast"}},
+    )
+
+    def test_every_note_is_korean(self):
+        for overrides in self.SITES:
+            for artifact in hermes.build(make_site(overrides)):
+                notes = [(artifact.relpath, artifact.note)]
+                if artifact.kind == KIND_HERMES_SET:
+                    notes += [(setting.key, setting.note) for setting in artifact.managed]
+                for where, note in notes:
+                    if note:
+                        self.assertRegex(note, "[가-힣]", where)
+                        self.assertNotIn("\n", note, where)
+
+    def test_config_note_does_not_repeat_what_the_setting_notes_say(self):
+        for overrides in (None, TWO_PROVIDERS):
+            self.assertEqual(config_artifact(make_site(overrides)).note, "")
+
+    def test_files_with_nothing_to_check_have_no_note(self):
+        artifacts = by_relpath(hermes.build(make_site()))
+        self.assertEqual(artifacts["hermes/skills/llmmanager-run/SKILL.md"].note, "")
+        self.assertEqual(artifacts["hermes/SOUL-addendum.md"].note, "")
+        self.assertTrue(artifacts["hermes/cron-examples.md"].note)
+        self.assertIn("hermes -z", artifacts["hermes/cron-examples.md"].note)
 
 
 class SkillTests(unittest.TestCase):
@@ -597,6 +594,34 @@ class DocTests(unittest.TestCase):
         site = make_site({"paths": {"hermes_dir": "/srv/hermes"}})
         content = by_relpath(hermes.build(site))["hermes/cron-examples.md"].content
         self.assertIn("/srv/hermes/skills/llmmanager/llmmanager-run/SKILL.md", content)
+
+    def test_notes_doc_covers_what_is_tuned_by_hand(self):
+        artifact = self.artifacts["hermes/NOTES.md"]
+        content = artifact.content
+        self.assertRegex(content, "[가-힣]")
+        self.assertIn("타임아웃", content)
+        self.assertIn("도구 묶음", content)
+        self.assertIn("`hermes tools`", content)
+        self.assertIn("`hermes config check`", content)
+        self.assertIn("`~/.hermes/config.yaml`", content)
+        self.assertIn("512K", content)
+        self.assertNotIn("{{", content)
+        self.assertRegex(artifact.note, "[가-힣]")
+
+    def test_notes_doc_follows_the_hermes_dir_path(self):
+        site = make_site({"paths": {"hermes_dir": "/srv/hermes"}})
+        content = by_relpath(hermes.build(site))["hermes/NOTES.md"].content
+        self.assertIn("`/srv/hermes/config.yaml`", content)
+
+    def test_timeouts_and_toolsets_are_not_generated(self):
+        for overrides in (None, TWO_PROVIDERS):
+            artifact = config_artifact(make_site(overrides))
+            for setting in artifact.managed:
+                self.assertNotIn("timeout", setting.key)
+                self.assertNotIn("toolset", setting.key)
+            self.assertNotIn("timeout", artifact.content.lower())
+            self.assertNotIn("toolset", artifact.content.lower())
+            self.assertNotIn("toolset", artifact.note.lower())
 
     def test_soul_addendum_is_a_short_english_protocol(self):
         content = self.artifacts["hermes/SOUL-addendum.md"].content

@@ -33,7 +33,10 @@ def sha256_text(text: str) -> str:
 
 def sha256_file(path: Path) -> str:
     """Return the SHA-256 hex digest of an existing file's raw bytes."""
-    return sha256_bytes(path.read_bytes())
+    try:
+        return sha256_bytes(path.read_bytes())
+    except OSError as exc:
+        raise InstallError("cannot read %s: %s" % (path, exc))
 
 
 def utc_now_iso() -> str:

@@ -60,6 +60,28 @@ class CheckInstalledTest(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("site file changed since the last install", result.message)
 
+    def test_fingerprint_followed_by_other_characters_is_different(self):
+        for tail in ("xyz", "-old", "_", "."):
+            self.write_config("// %s%s\n{}\n" % (self.site.fingerprint_line(), tail))
+            result = check_installed(self.site, self.env)
+            self.assertFalse(result.ok, tail)
+            self.assertIn("site file changed since the last install", result.message)
+
+    def test_only_the_first_marker_in_the_file_counts(self):
+        installed = make_site({"limits": {"max_attempts": 2}})
+        self.write_config(
+            "// %s\n{\n  // old header: %s\n}\n" % (installed.fingerprint_line(), self.site.fingerprint_line())
+        )
+        result = check_installed(self.site, self.env)
+        self.assertFalse(result.ok)
+        self.assertIn("site file changed since the last install", result.message)
+
+    def test_first_marker_without_a_fingerprint_is_not_rescued_by_a_later_one(self):
+        self.write_config("// %s\n// %s\n{}\n" % (FINGERPRINT_MARKER, self.site.fingerprint_line()))
+        result = check_installed(self.site, self.env)
+        self.assertFalse(result.ok)
+        self.assertIn("config was not installed by llmmanager", result.message)
+
     def test_equal_fingerprint_is_ok(self):
         self.write_config("// llmmanager generated file\n// %s\n{\n}\n" % self.site.fingerprint_line())
         result = check_installed(self.site, self.env)
@@ -68,6 +90,11 @@ class CheckInstalledTest(unittest.TestCase):
 
     def test_equal_fingerprint_in_a_file_with_bom_is_ok(self):
         self.write_config("// %s\n{}\n" % self.site.fingerprint_line(), encoding="utf-8-sig")
+        self.assertTrue(check_installed(self.site, self.env).ok)
+
+    def test_equal_fingerprint_in_a_file_with_crlf_line_ends_is_ok(self):
+        self.config.parent.mkdir(parents=True, exist_ok=True)
+        self.config.write_bytes(("// %s\r\n{}\r\n" % self.site.fingerprint_line()).encode("utf-8"))
         self.assertTrue(check_installed(self.site, self.env).ok)
 
     def test_unreadable_config_is_not_ok_instead_of_a_traceback(self):

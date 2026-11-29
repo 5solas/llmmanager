@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import _thread
+import os
 import tempfile
 import threading
 import time
@@ -11,7 +13,6 @@ from typing import Any, Dict, List, Optional
 
 from llmmanager.contracts import (
     AGENT_REVIEWER,
-    STATUS_ERROR,
     STATUS_FAILED,
     STATUS_PASSED,
     STRATEGY_VOTE,
@@ -29,9 +30,10 @@ def reply(answer: str, reasoning: str = "I read the files.") -> str:
 
 
 class FakeEngine:
-    """Thread-safe engine fake. ``replies[i]`` is what sample i gets (found through its log folder).
+    """Thread-safe engine fake. ``replies[i]`` is what sample i + 1 gets (found through its log folder).
 
-    A reply is the session's final text, an ``EngineResult`` or an exception to raise.
+    A reply is the session's final text, an ``EngineResult``, an exception to raise,
+    or a function that is called inside the session and returns one of those.
     ``gate`` is an optional ``threading.Barrier`` every call waits on: it proves that
     many calls really are inside ``run_agent`` at the same time.
     """
@@ -45,7 +47,7 @@ class FakeEngine:
         self._lock = threading.Lock()
 
     def run_agent(self, *, agent, model_alias, prompt, workdir, timeout_s, log_dir=None, variant=""):
-        index = int(log_dir.name.split("-")[1])
+        index = int(log_dir.name.split("-")[1]) - 1
         with self._lock:
             self._active += 1
             self.max_active = max(self.max_active, self._active)
@@ -66,6 +68,8 @@ class FakeEngine:
                 self.gate.wait(timeout=10)
                 time.sleep(0.05)  # stay active long enough for any extra call to be counted
             value = self.replies[index]
+            if callable(value):
+                value = value()
             if isinstance(value, Exception):
                 raise value
             if isinstance(value, EngineResult):
@@ -219,7 +223,6 @@ class VoteDecisionTest(VoteTestCase):
 
     def test_echoed_format_placeholder_is_not_an_answer(self) -> None:
         echo = "I read the files.\n" + self.format_line()
-        self.assertEqual(parse_marker(echo, "ANSWER"), "<short answer>")  # the echo does carry an ANSWER line
         task = self.make_task(deliverables=["answer.txt"])
         result, _ = self.run_vote([echo, echo, echo], task)
         self.assertEqual(result.status, STATUS_FAILED)
@@ -227,7 +230,7 @@ class VoteDecisionTest(VoteTestCase):
         self.assertIs(result.extra["needs_human"], True)
         self.assertEqual(result.extra["answer"], "")
         self.assertEqual(result.extra["tally"], {})
-        self.assertEqual([a.failure for a in result.attempts], ["placeholder instead of an answer"] * 3)
+        self.assertEqual([a.failure for a in result.attempts], ["no ANSWER line"] * 3)
         self.assertEqual(list(self.workdir.iterdir()), [])
         text = self.answer_md()
         self.assertIn("합의 없음", text)
@@ -238,21 +241,17 @@ class VoteDecisionTest(VoteTestCase):
         result, _ = self.run_vote([echo, reply("yes"), echo])
         self.assertEqual(result.status, STATUS_FAILED)
         self.assertEqual(result.extra["tally"], {"yes": 1})
-        self.assertEqual(
-            [a.failure for a in result.attempts],
-            ["placeholder instead of an answer", "", "placeholder instead of an answer"],
-        )
+        self.assertEqual([a.failure for a in result.attempts], ["no ANSWER line", "", "no ANSWER line"])
 
-    def test_decorated_placeholder_echoes_are_invalid_too(self) -> None:
-        for answer in ("<Short Answer>", "`<short answer>`", "**<short  answer>**.", '"<short answer>"', "short answer"):
-            result, _ = self.run_vote([reply(answer), reply(answer), reply("yes")])
-            self.assertEqual(result.status, STATUS_FAILED, answer)
-            self.assertEqual(result.extra["tally"], {"yes": 1}, answer)
-
-    def test_answer_that_only_contains_the_placeholder_words_is_valid(self) -> None:
-        result, _ = self.run_vote([reply("a short answer field")] * 3)
+    def test_answer_is_found_next_to_an_echoed_brief(self) -> None:
+        # The engine's text can hold the brief the agent read, before or after its reply.
+        brief = vote.build_prompt(self.make_task())
+        example = self.format_line()
+        before = brief + "\n" + example + "\n" + reply("yes")
+        after = reply("yes") + "\n" + brief + "\n" + example
+        result, _ = self.run_vote([before, after, reply("no")])
         self.assertEqual(result.status, STATUS_PASSED)
-        self.assertEqual(result.extra["answer"], "a short answer field")
+        self.assertEqual(result.extra["tally"], {"yes": 2, "no": 1})
 
     def test_answer_is_read_from_raw_stdout_when_there_is_no_text(self) -> None:
         raw = EngineResult(ok=True, text="", raw_stdout='{"part": "reasoning\\nANSWER: yes"}', returncode=0)
@@ -268,14 +267,22 @@ class VoteDecisionTest(VoteTestCase):
         self.assertEqual([a.engine_ok for a in result.attempts], [False, False, True])
         self.assertEqual([a.failure for a in result.attempts], ["timed out", "exit code 3", ""])
 
-    def test_answer_counts_even_when_the_session_ended_badly(self) -> None:
-        # Only a sample without an ANSWER line is invalid; the bad exit is still recorded.
+    def test_answer_of_a_failed_session_does_not_count(self) -> None:
+        # A session that timed out, exited non-zero or could not start is an invalid sample, whatever it printed.
+        timed_out = EngineResult(ok=False, text=reply("yes"), timed_out=True)
         crashed = EngineResult(ok=False, text=reply("yes"), returncode=1)
-        result, _ = self.run_vote([crashed, reply("yes"), reply("no")])
-        self.assertEqual(result.status, STATUS_PASSED)
-        self.assertEqual(result.extra["tally"], {"yes": 2, "no": 1})
-        self.assertFalse(result.attempts[0].engine_ok)
-        self.assertEqual(result.attempts[0].failure, "")
+        not_started = EngineResult(ok=False, text="", raw_stdout=reply("yes"), error="command not found: opencode")
+        task = self.make_task(options={"samples": "5"})
+        result, _ = self.run_vote([timed_out, crashed, not_started, reply("yes"), reply("yes")], task)
+        self.assertEqual(result.status, STATUS_FAILED)
+        self.assertEqual(result.reason, "no agreement")
+        self.assertEqual(result.extra["tally"], {"yes": 2})
+        self.assertEqual([a.engine_ok for a in result.attempts], [False, False, False, True, True])
+        self.assertEqual(
+            [a.failure for a in result.attempts],
+            ["timed out", "exit code 1", "command not found: opencode", "", ""],
+        )
+        self.assertIn("| (답 없음) | 3 |", self.answer_md())
 
     def test_engine_exception_fails_only_that_sample(self) -> None:
         result, _ = self.run_vote([RuntimeError("engine exploded"), reply("yes"), reply("yes")])
@@ -292,13 +299,12 @@ class VoteDecisionTest(VoteTestCase):
         self.assertEqual(result.extra["tally"], {"a": 3, "b": 2})
         self.assertEqual(len(result.attempts), 5)
 
-    def test_invalid_samples_option_is_an_error_without_any_session(self) -> None:
-        for value in ("0", "-1", "many"):
-            task = self.make_task(options={"samples": value})
-            result, engine = self.run_vote([], task)
-            self.assertEqual(result.status, STATUS_ERROR, value)
-            self.assertIn("samples", result.reason)
-            self.assertEqual(engine.calls, [])
+    def test_samples_option_may_be_an_int(self) -> None:
+        # Command line flags set ints; task files set strings.
+        task = self.make_task(options={"samples": 5})
+        result, engine = self.run_vote([reply("a")] * 5, task)
+        self.assertEqual(len(engine.calls), 5)
+        self.assertEqual(result.extra["tally"], {"a": 5})
 
 
 class VoteSessionTest(VoteTestCase):
@@ -323,7 +329,8 @@ class VoteSessionTest(VoteTestCase):
             self.assertEqual(call["agent"], AGENT_REVIEWER)
             self.assertEqual(call["timeout_s"], 77)
             self.assertEqual(call["workdir"], self.workdir)
-            self.assertEqual(call["log_dir"], self.task_dir / ("sample-%d" % index))
+            self.assertEqual(call["variant"], "")
+            self.assertEqual(call["log_dir"], self.task_dir / ("sample-%d" % (index + 1)))
 
     def test_every_sample_gets_the_same_prompt(self) -> None:
         task = self.make_task(context="The service restarts every night.")
@@ -334,7 +341,6 @@ class VoteSessionTest(VoteTestCase):
         self.assertIn(task.goal, prompt)
         self.assertIn("The service restarts every night.", prompt)
         self.assertIn("ANSWER: <short answer>", prompt)
-        self.assertIn("ANSWER: " + vote._PLACEHOLDER, prompt)  # the rejected echo is the brief's own example
         self.assertIn("single word", prompt)
         self.assertNotIn("{{", prompt)
 
@@ -357,6 +363,77 @@ class VoteSessionTest(VoteTestCase):
         self.assertEqual(engine.max_active, 1)
 
 
+class VoteInterruptTest(VoteTestCase):
+    def test_interrupt_cancels_queued_samples_and_is_raised(self) -> None:
+        release = threading.Event()
+        self.addCleanup(release.set)
+        released: List[bool] = []
+        threads_before = set(threading.enumerate())
+
+        def interrupted() -> str:
+            time.sleep(0.3)  # let the main thread queue every sample and start waiting
+            _thread.interrupt_main()  # what Ctrl+C does: KeyboardInterrupt in the main thread
+            # This session is still running when the interrupt arrives.
+            released.append(release.wait(timeout=5))
+            return reply("yes")
+
+        engine = FakeEngine([interrupted, reply("yes"), reply("yes")])
+        with self.assertRaises(KeyboardInterrupt):
+            vote.execute(self.make_task(), self.make_ctx(engine, {"concurrency": 1}), self.workdir, self.task_dir)
+        release.set()
+        for thread in set(threading.enumerate()) - threads_before:
+            thread.join(timeout=10)
+        self.assertEqual(released, [True], "the interrupt must not wait for the running session")
+        self.assertEqual([call["index"] for call in engine.calls], [0])
+        self.assertFalse((self.task_dir / "answer.md").exists())
+
+    def test_no_sample_starts_after_an_interrupt_that_also_ends_the_running_session(self) -> None:
+        # On Windows the agent processes share the console, so Ctrl+C ends them too:
+        # the session returns at once and its pool thread is free while the interrupt is pending.
+        threads_before = set(threading.enumerate())
+
+        def killed() -> EngineResult:
+            time.sleep(0.3)  # let the main thread start waiting for the samples
+            _thread.interrupt_main()
+            return EngineResult(ok=False, text="", returncode=1)
+
+        engine = FakeEngine([killed, reply("yes"), reply("yes")])
+        with self.assertRaises(KeyboardInterrupt):
+            vote.execute(self.make_task(), self.make_ctx(engine, {"concurrency": 1}), self.workdir, self.task_dir)
+        for thread in set(threading.enumerate()) - threads_before:
+            thread.join(timeout=10)
+        self.assertEqual([call["index"] for call in engine.calls], [0])
+        self.assertFalse((self.task_dir / "answer.md").exists())
+
+    def test_freed_worker_starts_nothing_after_an_interrupt(self) -> None:
+        # Two sessions run together. Ctrl+C ends one of them; the other keeps running.
+        both_running = threading.Barrier(2)
+        release = threading.Event()
+        self.addCleanup(release.set)
+        threads_before = set(threading.enumerate())
+
+        def killed() -> EngineResult:
+            both_running.wait(timeout=10)
+            time.sleep(0.3)  # let the main thread start waiting for the samples
+            _thread.interrupt_main()
+            return EngineResult(ok=False, text="", returncode=1)
+
+        def still_running() -> str:
+            both_running.wait(timeout=10)
+            release.wait(timeout=5)
+            return reply("yes")
+
+        engine = FakeEngine([killed, still_running] + [reply("yes")] * 4)
+        task = self.make_task(options={"samples": 6})
+        with self.assertRaises(KeyboardInterrupt):
+            vote.execute(task, self.make_ctx(engine, {"concurrency": 2}), self.workdir, self.task_dir)
+        release.set()
+        for thread in set(threading.enumerate()) - threads_before:
+            thread.join(timeout=10)
+        self.assertEqual(sorted(call["index"] for call in engine.calls), [0, 1])
+        self.assertFalse((self.task_dir / "answer.md").exists())
+
+
 class VoteFilesTest(VoteTestCase):
     def test_answer_md_with_a_majority(self) -> None:
         self.run_vote([reply("Yes.", "The cache never evicts."), reply("yes", "No eviction in put()."), reply("no", "Looks fine.")])
@@ -369,6 +446,24 @@ class VoteFilesTest(VoteTestCase):
         self.assertNotIn("합의 없음", text)
         for fragment in ("strong", "fast", "The cache never evicts.", "No eviction in put().", "Looks fine."):
             self.assertIn(fragment, text)
+        for number in (1, 2, 3):
+            self.assertIn("### 표본 %d" % number, text)
+            self.assertIn("- 로그 폴더: sample-%d\n" % number, text)
+        self.assertNotIn("sample-0", text)
+
+    def test_answer_file_is_reported(self) -> None:
+        for replies in ([reply("yes")] * 3, [reply("yes"), reply("no"), reply("maybe")]):
+            result, _ = self.run_vote(replies)
+            self.assertEqual(result.extra["answer_file"], str(self.task_dir / "answer.md"))
+            self.assertTrue(os.path.isabs(result.extra["answer_file"]))
+
+    def test_answer_file_is_absolute_for_a_relative_task_folder(self) -> None:
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(str(self.run_dir.parent))
+        engine = FakeEngine([reply("yes")] * 3)
+        result = vote.execute(self.make_task(), self.make_ctx(engine), self.workdir, Path("run") / "tasks" / "q1")
+        self.assertTrue(os.path.isabs(result.extra["answer_file"]))
+        self.assertTrue(os.path.samefile(result.extra["answer_file"], str(self.task_dir / "answer.md")))
 
     def test_answer_md_is_written_without_agreement(self) -> None:
         self.run_vote([reply("yes", "Reason one."), reply("no", "Reason two."), "No decision here."])

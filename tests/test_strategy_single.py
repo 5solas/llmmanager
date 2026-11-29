@@ -189,6 +189,13 @@ class SingleStrategyTest(unittest.TestCase):
         )
         self.assertIs(result.attempts[0].review_ok, True)
 
+    def test_reviewer_model_comes_from_the_review_role(self) -> None:
+        # Decision D4: site.role_model("review", worked_by=...), not site.opposite().
+        result = self.run_task(self.criteria_task(), site_overrides={"roles": {"review": "strong"}})
+
+        self.assertEqual(result.status, STATUS_PASSED)
+        self.assertEqual([call[1] for call in self.reviewer.calls], ["strong"])
+
     def test_review_is_skipped_when_checks_fail(self) -> None:
         self.checker.reports = [FAILING]
 
@@ -372,6 +379,18 @@ class SingleStrategyTest(unittest.TestCase):
         self.assertTrue(all(a.review_ok is None for a in result.attempts))
         self.assertIn("agent could not run", self.engine.calls[1]["prompt"])
 
+    def test_agent_with_an_error_set_fails_even_when_the_result_says_ok(self) -> None:
+        # Decision D4: EngineResult.error set fails the attempt, whatever the checks say.
+        self.engine.results = [EngineResult(ok=True, text="DONE", returncode=0, error="opencode not found")]
+
+        result = self.run_task()
+
+        self.assertEqual(result.status, STATUS_FAILED)
+        self.assertEqual(len(result.attempts), 3)
+        self.assertTrue(all(not a.engine_ok and a.checks_ok is True for a in result.attempts))
+        self.assertEqual(result.reason, "agent could not run: opencode not found")
+        self.assertIn("agent could not run: opencode not found", self.engine.calls[1]["prompt"])
+
     def test_agent_that_never_started_then_a_good_attempt_passes(self) -> None:
         self.engine.results = [
             EngineResult(ok=False, text="", error="opencode: command not found"),
@@ -407,6 +426,18 @@ class SingleStrategyTest(unittest.TestCase):
         self.assertIn("timed out", result.attempts[1].failure)
         self.assertIn("opencode: command not found", result.attempts[2].failure)
         self.assertNotIn("\n", result.reason)
+
+    def test_blank_agent_text_does_not_hide_the_raw_output_in_the_feedback(self) -> None:
+        self.engine.results = [
+            EngineResult(ok=False, text=" \n\t", raw_stdout="OOM killed\n", raw_stderr="", returncode=137)
+        ]
+        self.checker.reports = [FAILING]
+
+        self.run_task()
+
+        second = self.engine.calls[1]["prompt"]
+        self.assertIn("agent exited with code 137", second)
+        self.assertIn("OOM killed", second)
 
     # ---- errors ---------------------------------------------------------------
 

@@ -12,9 +12,15 @@ from typing import Dict, List, Optional, Tuple
 from unittest import mock
 
 from llmmanager.errors import GitError
-from llmmanager.gitsafe import RUN_BRANCH_PREFIX, GitWorkspace, git_for
+from llmmanager.gitsafe import RUN_BRANCH_PREFIX, GitWorkspace, explain_unusable, git_for
 
 GIT_AVAILABLE = shutil.which("git") is not None
+
+
+def _write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
 
 
 def _run_git(
@@ -63,9 +69,9 @@ class GitSafeTests(unittest.TestCase):
         if configure_identity:
             _run_git(path, ["config", "user.name", "Test User"])
             _run_git(path, ["config", "user.email", "test@example.com"])
-        (path / ".gitignore").write_text("ignored.log\n", encoding="utf-8", newline="\n")
-        (path / "hello.txt").write_text("hello\n", encoding="utf-8", newline="\n")
-        (path / "remove_me.txt").write_text("bye\n", encoding="utf-8", newline="\n")
+        _write_text(path / ".gitignore", "ignored.log\n")
+        _write_text(path / "hello.txt", "hello\n")
+        _write_text(path / "remove_me.txt", "bye\n")
         _run_git(path, ["add", "-A"])
         commit_args = ["commit", "-m", "initial commit"]
         if not configure_identity:
@@ -76,7 +82,8 @@ class GitSafeTests(unittest.TestCase):
                 "user.email=init@example.com",
             ] + commit_args
         _run_git(path, commit_args)
-        branch = _run_git(path, ["symbolic-ref", "--short", "HEAD"]).stdout.strip()
+        full_ref = _run_git(path, ["symbolic-ref", "HEAD"]).stdout.strip()
+        branch = full_ref[len("refs/heads/") :]
         commit = _run_git(path, ["rev-parse", "HEAD"]).stdout.strip()
         return branch, commit
 
@@ -85,46 +92,143 @@ class GitSafeTests(unittest.TestCase):
         non_repo.mkdir()
         self.assertIsNone(git_for(non_repo))
         self.assertFalse(GitWorkspace(non_repo).is_repo())
+        self.assertEqual(explain_unusable(non_repo), "")
 
         missing_path = self.root / "does_not_exist"
         self.assertIsNone(git_for(missing_path))
+        self.assertEqual(explain_unusable(missing_path), "")
 
         workspace = git_for(self.repo_path)
         self.assertIsNotNone(workspace)
         assert workspace is not None
         self.assertTrue(workspace.is_repo())
+        self.assertEqual(workspace.toplevel(), self.repo_path.resolve())
+        self.assertEqual(workspace.head_commit(), self.original_commit)
+        self.assertEqual(explain_unusable(self.repo_path), "")
 
         subdir = self.repo_path / "nested"
         subdir.mkdir()
         sub_workspace = git_for(subdir)
         self.assertIsNotNone(sub_workspace)
+        assert sub_workspace is not None
+        self.assertEqual(sub_workspace.toplevel(), self.repo_path.resolve())
 
     def test_git_for_returns_none_when_git_missing(self) -> None:
         with mock.patch("llmmanager.gitsafe.subprocess.run", side_effect=FileNotFoundError("git")):
             self.assertIsNone(git_for(self.repo_path))
+            self.assertEqual(explain_unusable(self.repo_path), "")
+
+    def test_unborn_repo_returns_none_and_explains_reason(self) -> None:
+        empty_repo = self.root / "empty_repo"
+        empty_repo.mkdir()
+        _run_git(empty_repo, ["init"])
+
+        self.assertIsNone(git_for(empty_repo))
+        self.assertFalse(GitWorkspace(empty_repo).is_repo())
+        reason = explain_unusable(empty_repo)
+        self.assertTrue(reason)
+        self.assertNotIn("\n", reason)
+        self.assertIn("no commits", reason.lower())
+
+    def test_refused_repo_raises_git_error_and_explains_reason(self) -> None:
+        broken_repo = self.root / "broken_gitfile"
+        broken_repo.mkdir()
+        _write_text(broken_repo / ".git", "gitdir: /nonexistent/path/to/gitdir\n")
+
+        with self.assertRaises(GitError):
+            git_for(broken_repo)
+        with self.assertRaises(GitError):
+            GitWorkspace(broken_repo).is_repo()
+        reason = explain_unusable(broken_repo)
+        self.assertTrue(reason)
+        self.assertNotIn("\n", reason)
+
+        # Simulate git rejecting a repository for dubious ownership (safe.directory).
+        dubious_result = subprocess.CompletedProcess(
+            args=["git", "rev-parse", "--is-inside-work-tree"],
+            returncode=128,
+            stdout="",
+            stderr="fatal: detected dubious ownership in repository at '%s'\nTo add an exception..." % self.repo_path,
+        )
+        with mock.patch("llmmanager.gitsafe.subprocess.run", return_value=dubious_result):
+            with self.assertRaises(GitError) as context:
+                git_for(self.repo_path)
+            self.assertIn("dubious ownership", str(context.exception).lower())
+            dubious_reason = explain_unusable(self.repo_path)
+            self.assertIn("dubious ownership", dubious_reason.lower())
+            self.assertNotIn("\n", dubious_reason)
 
     def test_clean_and_dirty_detection(self) -> None:
         workspace = GitWorkspace(self.repo_path)
         self.assertTrue(workspace.is_clean())
 
         # Ignored file does not make the repo dirty.
-        (self.repo_path / "ignored.log").write_text("debug\n", encoding="utf-8", newline="\n")
+        _write_text(self.repo_path / "ignored.log", "debug\n")
         self.assertTrue(workspace.is_clean())
 
         # Untracked file makes the repo dirty.
         untracked = self.repo_path / "untracked.txt"
-        untracked.write_text("new\n", encoding="utf-8", newline="\n")
+        _write_text(untracked, "new\n")
+        self.assertFalse(workspace.is_clean())
+
+        # Even with status.showUntrackedFiles=no, untracked files must be detected.
+        _run_git(self.repo_path, ["config", "status.showUntrackedFiles", "no"])
         self.assertFalse(workspace.is_clean())
         untracked.unlink()
         self.assertTrue(workspace.is_clean())
 
         # Unstaged edit to tracked file makes the repo dirty.
-        (self.repo_path / "hello.txt").write_text("modified\n", encoding="utf-8", newline="\n")
+        _write_text(self.repo_path / "hello.txt", "modified\n")
         self.assertFalse(workspace.is_clean())
 
         # Staged edit also makes the repo dirty.
         _run_git(self.repo_path, ["add", "hello.txt"])
         self.assertFalse(workspace.is_clean())
+
+    def test_ensure_excluded(self) -> None:
+        workspace = GitWorkspace(self.repo_path)
+        queue_dir = self.repo_path / "queue"
+        runs_dir = self.repo_path / "runs"
+        queue_dir.mkdir()
+        outside_dir = self.root / "outside_dir"
+        outside_dir.mkdir()
+        single_file = self.repo_path / "local_only.tmp"
+        _write_text(single_file, "tmp\n")
+
+        # Include an existing dir, a not-yet-existing dir, an existing file, an outside path, and repo root.
+        workspace.ensure_excluded([queue_dir, runs_dir, single_file, outside_dir, self.repo_path])
+        # Second call must be idempotent.
+        workspace.ensure_excluded([queue_dir, runs_dir, single_file])
+
+        exclude_file = self.repo_path / ".git" / "info" / "exclude"
+        lines = [line.strip() for line in exclude_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(lines.count("/queue/"), 1)
+        self.assertEqual(lines.count("/runs/"), 1)
+        self.assertEqual(lines.count("/local_only.tmp"), 1)
+        self.assertFalse(any("outside_dir" in line for line in lines))
+
+        # Excluded folders do not dirty the tree, are not committed, not patched, and not discarded.
+        _write_text(queue_dir / "ready" / "t1.md", "# task\n")
+        _write_text(runs_dir / "r1" / "state.json", "{}\n")
+        self.assertTrue(workspace.is_clean())
+
+        # A nested folder with the same name is NOT excluded because entries are anchored at repo root.
+        _write_text(self.repo_path / "src" / "queue" / "code.py", "x = 1\n")
+        self.assertFalse(workspace.is_clean())
+
+        workspace.start_run_branch("exclude-test")
+        patch_path = self.root / "exclude.patch"
+        self.assertTrue(workspace.save_patch(patch_path))
+        patch_text = patch_path.read_text(encoding="utf-8")
+        self.assertIn("src/queue/code.py", patch_text)
+        self.assertNotIn("state.json", patch_text)
+        self.assertNotIn("t1.md", patch_text)
+
+        workspace.discard_changes()
+        self.assertTrue((queue_dir / "ready" / "t1.md").is_file())
+        self.assertTrue((runs_dir / "r1" / "state.json").is_file())
+        self.assertFalse((self.repo_path / "src" / "queue" / "code.py").exists())
+        workspace.finish_run()
 
     def test_start_resume_and_finish_run_branch(self) -> None:
         workspace = GitWorkspace(self.repo_path)
@@ -136,7 +240,7 @@ class GitSafeTests(unittest.TestCase):
         self.assertEqual(run_branch, RUN_BRANCH_PREFIX + "20261130-010000")
         self.assertEqual(workspace.current_branch(), run_branch)
 
-        (self.repo_path / "hello.txt").write_text("changed on run\n", encoding="utf-8", newline="\n")
+        _write_text(self.repo_path / "hello.txt", "changed on run\n")
         commit_hash = workspace.commit_all("task 1")
         self.assertEqual(len(commit_hash), 40)
 
@@ -156,54 +260,60 @@ class GitSafeTests(unittest.TestCase):
         workspace.finish_run()
         self.assertEqual(workspace.current_branch(), self.original_branch)
 
+    def test_finish_run_returns_to_branch_when_tag_shares_branch_name(self) -> None:
+        _run_git(self.repo_path, ["tag", self.original_branch])
+        workspace = GitWorkspace(self.repo_path)
+        self.assertEqual(workspace.current_branch(), self.original_branch)
+
+        workspace.start_run_branch("tag-collision")
+        workspace.finish_run()
+
+        self.assertEqual(workspace.current_branch(), self.original_branch)
+        full_ref = _run_git(self.repo_path, ["symbolic-ref", "HEAD"]).stdout.strip()
+        self.assertEqual(full_ref, "refs/heads/" + self.original_branch)
+
     def test_start_run_branch_with_base_and_from_detached_head(self) -> None:
-        # Create a second branch with an extra commit to use as base.
         _run_git(self.repo_path, ["checkout", "-b", "feature-base"])
-        (self.repo_path / "base.txt").write_text("from base\n", encoding="utf-8", newline="\n")
+        _write_text(self.repo_path / "base.txt", "from base\n")
         _run_git(self.repo_path, ["add", "base.txt"])
         _run_git(self.repo_path, ["commit", "-m", "base commit"])
         base_commit = _run_git(self.repo_path, ["rev-parse", "HEAD"]).stdout.strip()
 
-        # Detach HEAD at original_commit.
         _run_git(self.repo_path, ["checkout", "--detach", self.original_commit])
         workspace = GitWorkspace(self.repo_path)
 
         run_branch = workspace.start_run_branch("from-base", base="feature-base")
         self.assertEqual(workspace.current_branch(), run_branch)
-        self.assertEqual(_run_git(self.repo_path, ["rev-parse", "HEAD"]).stdout.strip(), base_commit)
+        self.assertEqual(workspace.head_commit(), base_commit)
 
         workspace.finish_run()
-        self.assertEqual(_run_git(self.repo_path, ["rev-parse", "HEAD"]).stdout.strip(), self.original_commit)
+        self.assertEqual(workspace.head_commit(), self.original_commit)
         self.assertEqual(workspace.current_branch(), "HEAD")
 
     def test_commit_all_returns_hash_and_empty_when_unchanged(self) -> None:
         workspace = GitWorkspace(self.repo_path)
         workspace.start_run_branch("commit-test")
 
-        # Nothing changed -> empty string.
         self.assertEqual(workspace.commit_all("no-op"), "")
 
-        (self.repo_path / "added.txt").write_text("new file\n", encoding="utf-8", newline="\n")
+        _write_text(self.repo_path / "added.txt", "new file\n")
         commit_hash = workspace.commit_all("add file")
         self.assertEqual(len(commit_hash), 40)
-        self.assertEqual(_run_git(self.repo_path, ["rev-parse", "HEAD"]).stdout.strip(), commit_hash)
+        self.assertEqual(workspace.head_commit(), commit_hash)
         self.assertTrue(workspace.is_clean())
 
-        # Configured user identity was used.
         author_email = _run_git(self.repo_path, ["log", "-1", "--format=%ae"]).stdout.strip()
         self.assertEqual(author_email, "test@example.com")
 
-        # Subsequent commit with no changes -> empty string.
         self.assertEqual(workspace.commit_all("no-op 2"), "")
         workspace.finish_run()
 
     def test_commit_all_refuses_on_normal_branch(self) -> None:
         workspace = GitWorkspace(self.repo_path)
-        (self.repo_path / "hello.txt").write_text("user edit\n", encoding="utf-8", newline="\n")
+        _write_text(self.repo_path / "hello.txt", "user edit\n")
         with self.assertRaises(GitError):
             workspace.commit_all("should fail")
 
-        # Nothing was staged and branch did not change.
         staged = _run_git(self.repo_path, ["diff", "--cached", "--name-only"]).stdout.strip()
         self.assertEqual(staged, "")
         self.assertEqual(workspace.current_branch(), self.original_branch)
@@ -212,21 +322,20 @@ class GitSafeTests(unittest.TestCase):
         no_id_repo = self.root / "no_id_repo"
         no_id_repo.mkdir()
         empty_config = self.root / "empty_gitconfig"
-        empty_config.write_text("", encoding="utf-8", newline="\n")
+        _write_text(empty_config, "")
 
         env_override = {
             "GIT_CONFIG_GLOBAL": str(empty_config),
             "GIT_CONFIG_NOSYSTEM": "1",
         }
         with mock.patch.dict(os.environ, env_override, clear=False):
-            # Also remove environment identity overrides if present.
             for var_name in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
                 os.environ.pop(var_name, None)
 
             original_branch, original_commit = self._init_repo(no_id_repo, configure_identity=False)
             workspace = GitWorkspace(no_id_repo)
             workspace.start_run_branch("no-id")
-            (no_id_repo / "hello.txt").write_text("edited without id\n", encoding="utf-8", newline="\n")
+            _write_text(no_id_repo / "hello.txt", "edited without id\n")
 
             commit_hash = workspace.commit_all("fallback identity")
             self.assertEqual(len(commit_hash), 40)
@@ -248,28 +357,23 @@ class GitSafeTests(unittest.TestCase):
         self.assertFalse(workspace.save_patch(empty_patch))
         self.assertFalse(empty_patch.exists())
 
-        # Create tracked edit, deletion, and untracked file in a subdirectory.
-        (self.repo_path / "hello.txt").write_text("hello patched\n", encoding="utf-8", newline="\n")
+        _write_text(self.repo_path / "hello.txt", "hello patched\n")
         (self.repo_path / "remove_me.txt").unlink()
         nested_dir = self.repo_path / "sub"
-        nested_dir.mkdir()
-        (nested_dir / "brand_new.txt").write_text("new content\n", encoding="utf-8", newline="\n")
+        _write_text(nested_dir / "brand_new.txt", "new content\n")
 
         patch_path = self.root / "patches" / "changes.patch"
         self.assertTrue(workspace.save_patch(patch_path))
         self.assertTrue(patch_path.is_file())
 
-        # Patch includes tracked edit and new file.
         patch_text = patch_path.read_text(encoding="utf-8")
         self.assertIn("hello patched", patch_text)
         self.assertIn("brand_new.txt", patch_text)
         self.assertIn("new content", patch_text)
 
-        # Nothing is left staged.
         staged = _run_git(self.repo_path, ["diff", "--cached", "--name-only"]).stdout.strip()
         self.assertEqual(staged, "")
 
-        # Discard and re-apply patch to verify exact reproduction.
         workspace.discard_changes()
         self.assertTrue(workspace.is_clean())
         self.assertFalse((nested_dir / "brand_new.txt").exists())
@@ -283,16 +387,148 @@ class GitSafeTests(unittest.TestCase):
         workspace.discard_changes()
         workspace.finish_run()
 
+    def test_save_patch_with_base_includes_commits_and_uncommitted_changes(self) -> None:
+        workspace = GitWorkspace(self.repo_path)
+        worktree_path = self.root / "wt-base"
+        workspace.add_worktree(worktree_path, RUN_BRANCH_PREFIX + "wt-base")
+
+        wt_git = git_for(worktree_path)
+        assert wt_git is not None
+        base_commit = wt_git.head_commit()
+
+        # Candidate commits a change AND leaves uncommitted and untracked changes.
+        _write_text(worktree_path / "hello.txt", "committed change\n")
+        _write_text(worktree_path / "committed_new.txt", "in commit\n")
+        (worktree_path / "remove_me.txt").unlink()
+        wt_git.commit_all("candidate commit")
+        _write_text(worktree_path / "uncommitted.txt", "still dirty\n")
+
+        patch_path = self.root / "base.patch"
+        self.assertTrue(wt_git.save_patch(patch_path, base=base_commit))
+        staged = _run_git(worktree_path, ["diff", "--cached", "--name-only"]).stdout.strip()
+        self.assertEqual(staged, "")
+
+        workspace.remove_worktree(worktree_path, delete_branch=True)
+
+        workspace.start_run_branch("apply-base-patch")
+        workspace.apply_patch(patch_path)
+        self.assertEqual((self.repo_path / "hello.txt").read_text(encoding="utf-8"), "committed change\n")
+        self.assertEqual((self.repo_path / "committed_new.txt").read_text(encoding="utf-8"), "in commit\n")
+        self.assertEqual((self.repo_path / "uncommitted.txt").read_text(encoding="utf-8"), "still dirty\n")
+        self.assertFalse((self.repo_path / "remove_me.txt").exists())
+        workspace.discard_changes()
+        workspace.finish_run()
+
+    def test_save_patch_neutralizes_user_diff_config(self) -> None:
+        _run_git(self.repo_path, ["config", "diff.noprefix", "true"])
+        _run_git(self.repo_path, ["config", "color.ui", "always"])
+        _run_git(self.repo_path, ["config", "diff.external", "nonexistent-external-diff-tool"])
+
+        workspace = GitWorkspace(self.repo_path)
+        workspace.start_run_branch("diff-config")
+        _write_text(self.repo_path / "hello.txt", "neutralized diff\n")
+        _write_text(self.repo_path / "한글 파일.txt", "내용\n")
+
+        patch_path = self.root / "neutral.patch"
+        self.assertTrue(workspace.save_patch(patch_path))
+        patch_text = patch_path.read_text(encoding="utf-8")
+        self.assertNotIn("\x1b[", patch_text)
+        self.assertIn("diff --git a/hello.txt b/hello.txt", patch_text)
+
+        workspace.discard_changes()
+        workspace.apply_patch(patch_path)
+        self.assertEqual((self.repo_path / "hello.txt").read_text(encoding="utf-8"), "neutralized diff\n")
+        self.assertEqual((self.repo_path / "한글 파일.txt").read_text(encoding="utf-8"), "내용\n")
+        workspace.discard_changes()
+        workspace.finish_run()
+
+    def test_subdirectory_workspace_acts_on_whole_repository(self) -> None:
+        backend = self.repo_path / "backend"
+        frontend = self.repo_path / "frontend"
+        _write_text(backend / "app.py", "v1\n")
+        _write_text(frontend / "ui.js", "v1\n")
+        _run_git(self.repo_path, ["add", "-A"])
+        _run_git(self.repo_path, ["commit", "-m", "add subdirs"])
+        self.original_commit = _run_git(self.repo_path, ["rev-parse", "HEAD"]).stdout.strip()
+
+        sub_workspace = GitWorkspace(backend)
+        self.assertEqual(sub_workspace.toplevel(), self.repo_path.resolve())
+        sub_workspace.start_run_branch("subdir-whole-repo")
+
+        _write_text(backend / "app.py", "v2\n")
+        _write_text(frontend / "ui.js", "v2\n")
+        _write_text(self.repo_path / "top_new.txt", "at root\n")
+
+        patch_path = self.root / "subdir.patch"
+        self.assertTrue(sub_workspace.save_patch(patch_path))
+
+        # discard_changes from subdir must clean untracked files outside subdir too.
+        sub_workspace.discard_changes()
+        self.assertTrue(sub_workspace.is_clean())
+        self.assertFalse((self.repo_path / "top_new.txt").exists())
+        self.assertEqual((frontend / "ui.js").read_text(encoding="utf-8"), "v1\n")
+
+        # apply_patch from subdir must apply hunks outside subdir too.
+        sub_workspace.apply_patch(patch_path)
+        self.assertEqual((backend / "app.py").read_text(encoding="utf-8"), "v2\n")
+        self.assertEqual((frontend / "ui.js").read_text(encoding="utf-8"), "v2\n")
+        self.assertEqual((self.repo_path / "top_new.txt").read_text(encoding="utf-8"), "at root\n")
+
+        sub_workspace.discard_changes()
+        sub_workspace.finish_run()
+
+    def test_nested_git_repositories_do_not_break_patch_commit_or_discard(self) -> None:
+        workspace = GitWorkspace(self.repo_path)
+        workspace.start_run_branch("nested-repos")
+
+        # Agent creates an empty nested repo, a committed nested repo, and a regular edit.
+        empty_nested = self.repo_path / "newproj"
+        empty_nested.mkdir()
+        _run_git(empty_nested, ["init"])
+        _write_text(empty_nested / "draft.txt", "draft\n")
+
+        committed_nested = self.repo_path / "vendor" / "dep"
+        committed_nested.mkdir(parents=True)
+        _run_git(committed_nested, ["init"])
+        _write_text(committed_nested / "lib.py", "x = 1\n")
+        _run_git(committed_nested, ["add", "-A"])
+        _run_git(committed_nested, ["-c", "user.name=u", "-c", "user.email=u@e", "commit", "-m", "sub"])
+
+        _write_text(self.repo_path / "hello.txt", "real edit\n")
+        _write_text(self.repo_path / "ignored.log", "keep ignored\n")
+
+        # save_patch succeeds without raising or emitting a gitlink.
+        patch_path = self.root / "nested.patch"
+        self.assertTrue(workspace.save_patch(patch_path))
+        patch_text = patch_path.read_text(encoding="utf-8")
+        self.assertIn("real edit", patch_text)
+        self.assertNotIn("Subproject commit", patch_text)
+
+        # commit_all succeeds without adding a 160000 gitlink.
+        commit_hash = workspace.commit_all("commit with nested repos present")
+        self.assertEqual(len(commit_hash), 40)
+        tree_listing = _run_git(self.repo_path, ["ls-tree", "-r", "HEAD"]).stdout
+        self.assertNotIn("160000", tree_listing)
+
+        # discard_changes removes both untracked nested repos while keeping ignored files.
+        workspace.discard_changes()
+        self.assertFalse(empty_nested.exists())
+        self.assertFalse(committed_nested.exists())
+        self.assertTrue((self.repo_path / "ignored.log").is_file())
+        self.assertTrue(workspace.is_clean())
+
+        workspace.finish_run()
+
     def test_apply_patch_conflict_raises_git_error(self) -> None:
         workspace = GitWorkspace(self.repo_path)
         workspace.start_run_branch("conflict-test")
 
-        (self.repo_path / "hello.txt").write_text("version A\n", encoding="utf-8", newline="\n")
+        _write_text(self.repo_path / "hello.txt", "version A\n")
         patch_path = self.root / "conflict.patch"
         self.assertTrue(workspace.save_patch(patch_path))
 
         workspace.discard_changes()
-        (self.repo_path / "hello.txt").write_text("version B\n", encoding="utf-8", newline="\n")
+        _write_text(self.repo_path / "hello.txt", "version B\n")
         workspace.commit_all("conflicting commit")
 
         with self.assertRaises(GitError):
@@ -302,29 +538,26 @@ class GitSafeTests(unittest.TestCase):
 
     def test_discard_changes_refuses_on_normal_branch_and_cleans_on_run_branch(self) -> None:
         workspace = GitWorkspace(self.repo_path)
-        (self.repo_path / "hello.txt").write_text("user work\n", encoding="utf-8", newline="\n")
-        (self.repo_path / "user_new.txt").write_text("keep me\n", encoding="utf-8", newline="\n")
+        _write_text(self.repo_path / "hello.txt", "user work\n")
+        _write_text(self.repo_path / "user_new.txt", "keep me\n")
 
         with self.assertRaises(GitError):
             workspace.discard_changes()
 
-        # User's uncommitted changes remain untouched.
         self.assertEqual((self.repo_path / "hello.txt").read_text(encoding="utf-8"), "user work\n")
         self.assertTrue((self.repo_path / "user_new.txt").exists())
 
-        # Clean up manually to proceed to run branch test.
         (self.repo_path / "user_new.txt").unlink()
         _run_git(self.repo_path, ["checkout", "--", "hello.txt"])
 
         workspace.start_run_branch("discard-test")
-        (self.repo_path / "hello.txt").write_text("agent edit\n", encoding="utf-8", newline="\n")
-        (self.repo_path / "agent_new.txt").write_text("temp file\n", encoding="utf-8", newline="\n")
+        _write_text(self.repo_path / "hello.txt", "agent edit\n")
+        _write_text(self.repo_path / "agent_new.txt", "temp file\n")
         untracked_dir = self.repo_path / "temp_dir"
-        untracked_dir.mkdir()
-        (untracked_dir / "nested.txt").write_text("nested\n", encoding="utf-8", newline="\n")
-        (self.repo_path / "staged_new.txt").write_text("staged\n", encoding="utf-8", newline="\n")
+        _write_text(untracked_dir / "nested.txt", "nested\n")
+        _write_text(self.repo_path / "staged_new.txt", "staged\n")
         _run_git(self.repo_path, ["add", "staged_new.txt"])
-        (self.repo_path / "ignored.log").write_text("keep ignored\n", encoding="utf-8", newline="\n")
+        _write_text(self.repo_path / "ignored.log", "keep ignored\n")
 
         workspace.discard_changes()
         self.assertTrue(workspace.is_clean())
@@ -337,32 +570,34 @@ class GitSafeTests(unittest.TestCase):
 
         workspace.finish_run()
 
-    def test_unmerged_run_branches(self) -> None:
+    def test_unmerged_run_branches_and_column_ui(self) -> None:
+        _run_git(self.repo_path, ["config", "column.ui", "always"])
         workspace = GitWorkspace(self.repo_path)
 
-        # Create a run branch with a new commit (unmerged).
-        branch_one = workspace.start_run_branch("unmerged-1")
-        (self.repo_path / "hello.txt").write_text("branch one\n", encoding="utf-8", newline="\n")
-        workspace.commit_all("commit on branch one")
-        workspace.finish_run()
+        created_branches: List[str] = []
+        for name in ("run0", "run1", "run2"):
+            branch_name = workspace.start_run_branch(name)
+            _write_text(self.repo_path / "hello.txt", "branch %s\n" % name)
+            workspace.commit_all("commit on %s" % name)
+            workspace.finish_run()
+            created_branches.append(branch_name)
 
-        # Create a run branch with no commits (already merged into HEAD).
+        # Run branch with no extra commits (already merged into HEAD).
         workspace.start_run_branch("empty-run")
         workspace.finish_run()
 
-        # Create a non-run branch with a commit (must not be listed).
+        # Non-run branch with a commit (must not be listed).
         _run_git(self.repo_path, ["checkout", "-b", "other-feature"])
-        (self.repo_path / "other.txt").write_text("other\n", encoding="utf-8", newline="\n")
+        _write_text(self.repo_path / "other.txt", "other\n")
         _run_git(self.repo_path, ["add", "other.txt"])
         _run_git(self.repo_path, ["commit", "-m", "other commit"])
         _run_git(self.repo_path, ["checkout", self.original_branch])
 
-        # From original branch, only llmmanager/unmerged-1 is listed.
-        self.assertEqual(workspace.unmerged_run_branches(), [branch_one])
+        self.assertEqual(workspace.unmerged_run_branches(), created_branches)
 
-        # While currently checked out on branch_one, it is excluded.
-        workspace.start_run_branch("unmerged-1")
-        self.assertEqual(workspace.unmerged_run_branches(), [])
+        # While on run0, run0 is excluded and run1/run2 remain separate elements.
+        workspace.start_run_branch("run0")
+        self.assertEqual(workspace.unmerged_run_branches(), created_branches[1:])
         workspace.finish_run()
 
     def test_add_and_remove_worktree(self) -> None:
@@ -375,9 +610,8 @@ class GitSafeTests(unittest.TestCase):
         self.assertTrue(worktree_one.is_dir())
         self.assertEqual(GitWorkspace(worktree_one).current_branch(), branch_one)
 
-        # Dirty the worktree, save its patch, and remove it from a fresh GitWorkspace instance.
-        (worktree_one / "hello.txt").write_text("from worktree\n", encoding="utf-8", newline="\n")
-        (worktree_one / "dirty.txt").write_text("dirty\n", encoding="utf-8", newline="\n")
+        _write_text(worktree_one / "hello.txt", "from worktree\n")
+        _write_text(worktree_one / "dirty.txt", "dirty\n")
         worktree_patch = self.root / "wt-a.patch"
         worktree_git = git_for(worktree_one)
         self.assertIsNotNone(worktree_git)
@@ -389,7 +623,6 @@ class GitSafeTests(unittest.TestCase):
         branches_output = _run_git(self.repo_path, ["branch", "--list", branch_one]).stdout.strip()
         self.assertEqual(branches_output, "")
 
-        # Apply the worktree patch on a run branch in the main workspace.
         workspace.start_run_branch("apply-wt")
         workspace.apply_patch(worktree_patch)
         self.assertEqual((self.repo_path / "hello.txt").read_text(encoding="utf-8"), "from worktree\n")
@@ -397,7 +630,6 @@ class GitSafeTests(unittest.TestCase):
         workspace.discard_changes()
         workspace.finish_run()
 
-        # Test delete_branch=False keeps the branch.
         worktree_two = self.root / "wt-b"
         branch_two = RUN_BRANCH_PREFIX + "wt-branch-b"
         workspace.add_worktree(worktree_two, branch_two)
@@ -405,6 +637,35 @@ class GitSafeTests(unittest.TestCase):
         self.assertFalse(worktree_two.exists())
         branches_output = _run_git(self.repo_path, ["branch", "--list", branch_two]).stdout.strip()
         self.assertIn(branch_two, branches_output)
+
+    def test_remove_worktree_never_deletes_user_branch_if_agent_switched(self) -> None:
+        # User has a local branch with unmerged work.
+        _run_git(self.repo_path, ["checkout", "-b", "feature-user"])
+        _write_text(self.repo_path / "user_feature.txt", "precious\n")
+        _run_git(self.repo_path, ["add", "user_feature.txt"])
+        _run_git(self.repo_path, ["commit", "-m", "user feature commit"])
+        _run_git(self.repo_path, ["checkout", self.original_branch])
+
+        workspace = GitWorkspace(self.repo_path)
+        wt_one = self.root / "wt-switch-same"
+        run_branch_one = RUN_BRANCH_PREFIX + "r1-t1-A"
+        workspace.add_worktree(wt_one, run_branch_one)
+        # Agent switches to the user's branch inside the worktree.
+        _run_git(wt_one, ["checkout", "feature-user"])
+
+        workspace.remove_worktree(wt_one, delete_branch=True)
+        self.assertFalse(wt_one.exists())
+        self.assertEqual(_run_git(self.repo_path, ["branch", "--list", "feature-user"]).stdout.strip(), "feature-user")
+        self.assertEqual(_run_git(self.repo_path, ["branch", "--list", run_branch_one]).stdout.strip(), "")
+
+        # Even from a fresh GitWorkspace instance, a non-prefix branch must never be deleted.
+        wt_two = self.root / "wt-switch-fresh"
+        run_branch_two = RUN_BRANCH_PREFIX + "r1-t1-B"
+        workspace.add_worktree(wt_two, run_branch_two)
+        _run_git(wt_two, ["checkout", "feature-user"])
+        GitWorkspace(self.repo_path).remove_worktree(wt_two, delete_branch=True)
+        self.assertFalse(wt_two.exists())
+        self.assertEqual(_run_git(self.repo_path, ["branch", "--list", "feature-user"]).stdout.strip(), "feature-user")
 
     def test_apply_patch_missing_file_raises_git_error(self) -> None:
         workspace = GitWorkspace(self.repo_path)

@@ -131,6 +131,38 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(task.checks, [])
         self.assertEqual(task.title, "T")
 
+    def test_fence_closes_only_on_the_same_character_and_at_least_the_same_length(self):
+        for opener, inner, closer in (
+            ("```", "~~~", "```"),
+            ("~~~", "```", "~~~"),
+            ("````", "```", "````"),
+            ("~~~~", "~~~", "~~~~"),
+            ("```", "```sh", "````"),
+            ("  ```text", "~~~", "  ```  "),
+        ):
+            with self.subTest(opener=opener, inner=inner):
+                fenced = "\n".join([opener, inner, "## Checks", "rm -rf build", inner, closer])
+                task = parse_task("# T\n\n## Goal\ng\n\n## Context\n%s\n\n## Criteria\n- c\n" % fenced)
+                self.assertEqual(task.context, fenced.strip())
+                self.assertEqual(task.checks, [])
+                self.assertEqual(task.criteria, ["c"])
+
+    def test_line_that_opens_and_closes_a_fence_is_not_a_fence(self):
+        for line in ("```pytest -q```", "``` pytest -q ```", "- ```pytest -q```"):
+            with self.subTest(line=line):
+                task = parse_task("# T\n\n## Goal\ng\n\n## Checks\n%s\nruff check .\n\n## Criteria\n- c\n" % line)
+                self.assertEqual(task.checks, ["pytest -q", "ruff check ."])
+                self.assertEqual(task.criteria, ["c"])
+        task = parse_task("# T\n\n## Goal\nRun this:\n~~~pytest -q~~~\n\n## Deliverables\n```a.py```\n\n## Criteria\n- c\n")
+        self.assertEqual(task.goal, "Run this:\n~~~pytest -q~~~")
+        self.assertEqual(task.deliverables, ["a.py"])
+        self.assertEqual(task.criteria, ["c"])
+
+    def test_fence_marker_inside_a_longer_fence_is_a_fenced_line(self):
+        task = parse_task("# T\n\n## Goal\ng\n\n## Checks\n````\n```\npytest -q\n````\n\n## Criteria\n- c\n")
+        self.assertEqual(task.checks, ["```", "pytest -q"])
+        self.assertEqual(task.criteria, ["c"])
+
     def test_title_is_the_first_heading_only(self):
         task = parse_task("# First\n# Second\n\n## Goal\ng\n\n## Checks\n# comment\nx\n")
         self.assertEqual(task.title, "First")
@@ -268,6 +300,36 @@ class ProblemTest(unittest.TestCase):
         self.assertIn("frontmatter", message)
         self.assertNotIn("Goal", message)
 
+    def test_unclosed_code_fence_is_the_only_problem(self):
+        head = "# T\n\n## Goal\ng\n\n"  # five lines, so each fence below opens on line 7
+        for body, marker in (
+            ("## Checks\n````\npytest -q\n```\n\n## Criteria\n- delete the old cache folder\n", "````"),
+            ("## Checks\n```\npytest -q\n~~~\n\n## Criteria\n- delete the old cache folder\n", "```"),
+            ("## Checks\n```bash\npytest -q\n```bash\n\n## Criteria\n- delete the old cache folder\n", "```"),
+            ("## Checks\n```\npytest -q\n\n## Criteria\n- echo works\n", "```"),
+            ("## Context\n````\nsome code\n```\n\n## Checks\npytest -q\n\n## Criteria\n- c\n", "````"),
+            ("## Notes\n  ~~~~text\nnot kept\n\n## Checks\npytest -q\n", "~~~~"),
+            ("## Checks\n```\npytest -q\n", "```"),
+        ):
+            with self.subTest(body=body):
+                message = problems_of(head + body)
+                self.assertIn("code fence opened with %s on line 7 is never closed" % marker, message)
+                self.assertIn("only %s)" % marker, message)
+                self.assertNotIn("; ", message)
+
+    def test_unclosed_code_fence_is_listed_with_the_other_problems(self):
+        text = "---\nid: x\nstrategy: swarm\n---\n# T\n\n## Goal\ng\n\n## Deliverables\n- a.md\n\n## Context\n```\ncode\n"
+        message = problems_of(text, Path("queue/draft/x.md"))
+        self.assertIn("code fence opened with ``` on line 14 is never closed", message)
+        self.assertIn("swarm", message)
+        self.assertIn("Criteria is required", message)
+        self.assertNotIn("Goal", message)
+
+    def test_unclosed_code_fence_line_counts_an_unclosed_frontmatter(self):
+        message = problems_of("---\nid: x\n# T\n\n## Goal\ng\n\n## Checks\n```\npytest -q\n")
+        self.assertIn("frontmatter", message)
+        self.assertIn("code fence opened with ``` on line 9 is never closed", message)
+
     def test_bad_strategy(self):
         message = problems_of("---\nstrategy: swarm\n---\n" + MINIMAL)
         self.assertIn("swarm", message)
@@ -277,10 +339,12 @@ class ProblemTest(unittest.TestCase):
         for key, value in (
             ("candidates", "0"),
             ("candidates", "two"),
+            ("candidates", "27"),
             ("rounds", "-1"),
             ("samples", "1.5"),
             ("pick", "robot"),
             ("review_only", "true"),
+            ("lenses", ","),
         ):
             with self.subTest(key=key, value=value):
                 self.assertIn(key, problems_of("---\n%s: %s\n---\n%s" % (key, value, MINIMAL)))
@@ -317,8 +381,46 @@ class ValidateTest(unittest.TestCase):
         self.assertIn("depends", problems[0])
 
     def test_option_values_set_by_code_may_be_integers(self):
-        task = Task(id="a", title="t", goal="g", checks=["x"], options={"candidates": 3, "review_only": 1})
+        options = {"candidates": 3, "rounds": 1, "samples": 5, "review_only": 0, "lenses": "security, 보안"}
+        task = Task(id="a", title="t", goal="g", checks=["x"], options=options)
         self.assertEqual(validate_task(task), [])
+
+    def test_candidates_cannot_be_more_than_compete_can_run(self):
+        def problems(options):
+            return validate_task(Task(id="a", title="t", goal="g", checks=["x"], strategy="compete", options=options))
+
+        for value in (26, "26", "026"):
+            with self.subTest(value=value):
+                self.assertEqual(problems({"candidates": value}), [])
+        for value in (27, "27", "0027", 1000):
+            with self.subTest(value=value):
+                found = problems({"candidates": value})
+                self.assertEqual(len(found), 1)
+                self.assertIn("candidates", found[0])
+                self.assertIn("26", found[0])
+                self.assertIn(repr(value), found[0])
+        self.assertEqual(problems({"rounds": 27, "samples": "1000"}), [])
+
+    def test_bad_option_values_set_by_code(self):
+        for key, value in (
+            ("candidates", 0),
+            ("rounds", -1),
+            ("samples", 2.5),
+            ("samples", True),
+            ("candidates", None),
+            ("pick", 1),
+            ("review_only", 2),
+            ("review_only", True),
+            ("lenses", 3),
+            ("lenses", ["correctness"]),
+            ("lenses", None),
+            ("lenses", ""),
+            ("lenses", " , "),
+        ):
+            with self.subTest(key=key, value=value):
+                problems = validate_task(Task(id="a", title="t", goal="g", checks=["x"], options={key: value}))
+                self.assertEqual(len(problems), 1)
+                self.assertIn(key, problems[0])
 
 
 class LoadTest(unittest.TestCase):
@@ -413,6 +515,21 @@ class RenderTest(unittest.TestCase):
         ):
             with self.subTest(goal=goal):
                 task = Task(id="a", title="t", goal=goal, context="after the fence", checks=["x"], criteria=["c"])
+                self.assert_round_trip(task)
+
+    def test_round_trip_of_free_text_with_fences_inside_fences(self):
+        for goal in (
+            "````\n```\n## Checks\nrm -rf build\n```\n````",
+            "```\n~~~\n## Checks\nrm -rf build\n~~~\n```",
+            "Run it:\n```pytest -q```\n## Checks\nrm -rf build",
+            "~~~pytest -q~~~\n## Checks\nrm -rf build\n~~~",
+            "````\n```\n## Checks\nrm -rf build\n```",
+            "```\n## Checks\nrm -rf build\n~~~",
+            "`````\n````\n```\n## Checks\nrm -rf build",
+            "```sh\npytest\n```sh\n## Checks\nrm -rf build",
+        ):
+            with self.subTest(goal=goal):
+                task = Task(id="a", title="t", goal=goal, context=goal, checks=["x"], criteria=["c"])
                 self.assert_round_trip(task)
 
     def test_free_text_whitespace_and_option_types_are_normalized(self):

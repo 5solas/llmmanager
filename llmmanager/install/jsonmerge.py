@@ -38,7 +38,7 @@ def _short_value(value: Any) -> str:
 def _merge_lists(current_list: List[Any], managed_list: List[Any], previous_list: List[Any]) -> List[Any]:
     kept: List[Any] = []
     for item in current_list:
-        if not _contains_item(previous_list, item):
+        if not _contains_item(previous_list, item) and not _contains_item(managed_list, item):
             kept.append(copy.deepcopy(item))
     for item in managed_list:
         if not _contains_item(kept, item):

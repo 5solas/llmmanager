@@ -29,8 +29,8 @@ python -m pytest tests/http -q
    `python -m llmmanager compete TASK.md [--site F] [--workdir DIR] [--candidates N] [--pick model|human]`
    Example: `python -m llmmanager compete compete-task.md --candidates 2`
 5. Wait until the command ends. It can take a long time. Do not start it a second time.
-6. Read the last lines of the output. They say where the result files are.
-7. Read `comparison.md` in that folder. It lists the candidates, their check results, pros and cons, and the winner.
+6. The command prints the path of `comparison.md`. Read that file. It lists the candidates, their check results, pros and cons, and the winner.
+7. The folders `cand-A`, `cand-B` ... next to `comparison.md` hold the logs of each candidate.
 8. Tell the user which candidate won and why. Quote the pros and cons from `comparison.md`.
 9. With `--pick human` nothing is applied. Show the comparison to the user and stop.
 10. If no candidate passed the checks, say so. Do not claim success.
@@ -40,8 +40,8 @@ To use it from the task queue instead, add the lines `strategy: compete` and `ca
 ## 2. Without the tool
 
 1. Write two different approaches, one line each. Example: the simplest direct change, and the most robust change.
-2. Build candidate A in its own copy of the project folder. Run the check commands there. Save the output.
-3. Build candidate B in another copy. Do not look at candidate A. Run the same check commands. Save the output.
+2. Build candidate A in its own copy of the project folder, named `cand-A`. Run the check commands there. Save the output.
+3. Build candidate B in another copy, named `cand-B`. Do not look at candidate A. Run the same check commands. Save the output.
 4. Drop every candidate whose checks fail. If no candidate is left, stop and report the failures.
 5. If one candidate is left, keep it.
 6. If two or more are left, write `comparison.md`: the pros and cons of each candidate by letter, then one last line `WINNER: <letter>`.

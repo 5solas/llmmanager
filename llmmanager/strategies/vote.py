@@ -6,16 +6,16 @@ with every sample's reasoning written to ``answer.md``.
 
 from __future__ import annotations
 
+import os
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Set
 
 from llmmanager import assets
 from llmmanager.contracts import (
     AGENT_REVIEWER,
-    STATUS_ERROR,
     STATUS_FAILED,
     STATUS_PASSED,
     STRATEGY_VOTE,
@@ -31,9 +31,9 @@ from llmmanager.verdict import parse_marker
 # change an answer's meaning (+ - # % $ /) are kept, so "C++" is not "C" and "-1" is not "1".
 _SURROUNDING = " .,;:!?\"'`*_()[]{}<>“”‘’"
 
-# The example answer in the format line of prompts/vote.md. A weak model may copy it
-# verbatim; that is an echo of the brief, not an answer.
-_PLACEHOLDER = "<short answer>"
+# How often the wait for the samples wakes up. A wait without a timeout does not notice
+# Ctrl+C on Windows until a session ends.
+_POLL_S = 0.2
 
 
 @dataclass
@@ -69,27 +69,20 @@ def _run_sample(ctx: RunContext, prompt: str, workdir: Path, task_dir: Path, tim
             prompt=prompt,
             workdir=workdir,
             timeout_s=timeout_s,
-            log_dir=task_dir / ("sample-%d" % index),
+            log_dir=task_dir / ("sample-%d" % (index + 1)),
+            variant="",
         )
     except Exception as exc:  # one broken session must not lose the other samples
         return _Sample(index, model, "", "", False, 0.0, "engine error: %s" % exc)
     text = result.text or result.raw_stdout
-    answer = parse_marker(text, "ANSWER") or ""
-    echoed = normalize_answer(answer) == normalize_answer(_PLACEHOLDER)
-    if echoed or not normalize_answer(answer):
-        answer = ""
-    if answer:
-        failure = ""
-    elif echoed:
-        failure = "placeholder instead of an answer"
-    elif result.timed_out:
-        failure = "timed out"
-    elif result.error:
-        failure = result.error
-    elif not result.ok:
-        failure = "exit code %s" % result.returncode
+    answer = ""
+    if not result.ok:  # whatever a failed session printed is not an answer
+        failure = "timed out" if result.timed_out else result.error or "exit code %s" % result.returncode
     else:
-        failure = "no ANSWER line"
+        answer = parse_marker(text, "ANSWER") or ""
+        if not normalize_answer(answer):
+            answer = ""
+        failure = "" if answer else "no ANSWER line"
     return _Sample(index, model, answer, text, result.ok, result.duration_s, failure)
 
 
@@ -119,7 +112,7 @@ def _answer_md(task: Task, samples: List[_Sample], tally: Dict[str, int], winner
             "",
             "- 모델: %s" % sample.model,
             "- 답: %s" % (sample.answer or "답 없음 (%s)" % sample.failure),
-            "- 로그 폴더: sample-%d" % sample.index,
+            "- 로그 폴더: sample-%d" % (sample.index + 1),
             "",
             "근거:",
             "",
@@ -131,20 +124,28 @@ def _answer_md(task: Task, samples: List[_Sample], tally: Dict[str, int], winner
 def execute(task: Task, ctx: RunContext, workdir: Path, task_dir: Path) -> TaskResult:
     """Run the task with the vote strategy: N independent answers, adopted when more than half agree."""
     started = time.monotonic()
-    raw_count = task.options.get("samples", 3)
-    try:
-        count = int(raw_count)
-    except ValueError:
-        count = 0
-    if count < 1:
-        return TaskResult(
-            task.id, STATUS_ERROR, STRATEGY_VOTE, reason="samples must be a positive integer, got %r" % (raw_count,)
-        )
-
+    count = int(task.options.get("samples", 3))  # taskfile.validate_task has rejected bad values
     prompt = build_prompt(task)
     timeout_s = ctx.site.limit("review_timeout_s")
-    with ThreadPoolExecutor(max_workers=min(count, ctx.site.limit("concurrency"))) as pool:
-        samples = list(pool.map(lambda i: _run_sample(ctx, prompt, workdir, task_dir, timeout_s, i), range(count)))
+    workers = min(count, ctx.site.limit("concurrency"))
+    pool = ThreadPoolExecutor(max_workers=workers)
+    futures: List[Future] = []
+    running: Set[Future] = set()
+    try:
+        # This thread hands a sample to the pool only when a worker is free, so nothing waits
+        # in the pool's queue. KeyboardInterrupt is raised in this thread: once Ctrl+C is
+        # pending, no further sample starts, even when the same Ctrl+C ended a running session.
+        while len(futures) < count or running:
+            while len(futures) < count and len(running) < workers:
+                future = pool.submit(_run_sample, ctx, prompt, workdir, task_dir, timeout_s, len(futures))
+                futures.append(future)
+                running.add(future)
+            running = wait(running, timeout=_POLL_S, return_when=FIRST_COMPLETED).not_done
+    except BaseException:  # KeyboardInterrupt: do not wait for the running sessions
+        pool.shutdown(wait=False, cancel_futures=True)
+        raise
+    pool.shutdown()
+    samples = [future.result() for future in futures]
 
     groups: Dict[str, List[_Sample]] = {}  # normalized answer -> the samples that gave it
     for sample in samples:
@@ -155,7 +156,8 @@ def execute(task: Task, ctx: RunContext, workdir: Path, task_dir: Path) -> TaskR
     tally = dict((members[0].answer, len(members)) for members in ranked)
     winner = ranked[0][0].answer if ranked and len(ranked[0]) * 2 > count else ""
 
-    _write(task_dir / "answer.md", _answer_md(task, samples, tally, winner))
+    answer_file = task_dir / "answer.md"
+    _write(answer_file, _answer_md(task, samples, tally, winner))
     if winner and len(task.deliverables) == 1:
         _write(workdir / task.deliverables[0], winner + "\n")
 
@@ -174,7 +176,7 @@ def execute(task: Task, ctx: RunContext, workdir: Path, task_dir: Path) -> TaskR
             for s in samples
         ],
         duration_s=time.monotonic() - started,
-        extra={"answer": winner, "tally": tally},
+        extra={"answer": winner, "tally": tally, "answer_file": os.path.abspath(str(answer_file))},
     )
     if not winner:
         result.reason = "no agreement"

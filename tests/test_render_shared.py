@@ -7,6 +7,7 @@ from typing import Dict, List, Tuple
 from llmmanager import assets
 from llmmanager.contracts import AGENT_DOCS, AGENT_OMO, AGENT_SKILLS, KIND_DOC, KIND_OWNED
 from llmmanager.render import shared
+from llmmanager.verdict import parse_marker, parse_verdict
 from tests.support import make_site
 
 SKILL_NAMES = [
@@ -20,17 +21,43 @@ SKILL_NAMES = [
     "llmm-panel-review",
 ]
 
-# The syntax from the plan's "Fixed names", with single spaces.
-CLI_LINES = {
-    "llmm-compete": "python -m llmmanager compete TASK.md [--site F] [--workdir DIR] [--candidates N] [--pick model|human]",
-    "llmm-refine": "python -m llmmanager refine TASK.md [--site F] [--workdir DIR] [--rounds N]",
-    "llmm-vote": "python -m llmmanager vote TASK.md [--site F] [--workdir DIR] [--samples N]",
-    "llmm-panel-review": "python -m llmmanager panel TASK.md [--site F] [--workdir DIR]",
+# The syntax from the plan's "Fixed names", without the padding that aligns the block there.
+FIXED_CLI = {
+    "probe": "python -m llmmanager probe [--site F] [--timeout N] [--json]",
+    "render": "python -m llmmanager render [--site F] [--out DIR]",
+    "install": "python -m llmmanager install [--site F] [--dry-run] [--only opencode,hermes,omo,skills]",
+    "restore": "python -m llmmanager restore [--site F] [--list] [--backup NAME]",
+    "plan": "python -m llmmanager plan REQUEST.md [--site F] [--workdir DIR]",
+    "run": "python -m llmmanager run [--site F] [--only ID ...] [--base REF] [--skip-preflight] [--stop-on-failure]",
+    "verify": "python -m llmmanager verify TASK.md [--site F] [--workdir DIR]",
+    "status": "python -m llmmanager status [--site F] [--run ID]",
+    "report": "python -m llmmanager report [--site F] [--run ID]",
+    "feedback": "python -m llmmanager feedback [--site F] [--run ID] [--out FILE]",
+    "compete": "python -m llmmanager compete TASK.md [--site F] [--workdir DIR] [--candidates N] [--pick model|human]",
+    "refine": "python -m llmmanager refine TASK.md [--site F] [--workdir DIR] [--rounds N]",
+    "vote": "python -m llmmanager vote TASK.md [--site F] [--workdir DIR] [--samples N]",
+    "panel": "python -m llmmanager panel TASK.md [--site F] [--workdir DIR]",
 }
 
-CLI_COMMANDS = {
-    "probe", "render", "install", "restore", "plan", "run", "verify", "status",
-    "report", "feedback", "compete", "refine", "vote", "panel",
+CLI_LINES = {
+    "llmm-compete": FIXED_CLI["compete"],
+    "llmm-refine": FIXED_CLI["refine"],
+    "llmm-vote": FIXED_CLI["vote"],
+    "llmm-panel-review": FIXED_CLI["panel"],
+}
+
+# Decision D4: the result file of each strategy command and the folders next to it.
+RESULT_FILES = {
+    "llmm-compete": r"the path of `comparison\.md`",
+    "llmm-refine": r"the paths of the critique files `critique-1\.md`, `critique-2\.md` \.\.\.",
+    "llmm-vote": r"the path of `answer\.md`",
+    "llmm-panel-review": r"the path of `panel\.md`",
+}
+RUN_FOLDERS = {
+    "llmm-compete": ["`cand-A`", "`cand-B`"],
+    "llmm-refine": ["`attempt-1`", "`attempt-2`"],
+    "llmm-vote": ["`sample-1`", "`sample-2`"],
+    "llmm-panel-review": ["`attempt-1`"],
 }
 
 
@@ -138,6 +165,7 @@ class SharedRenderTest(unittest.TestCase):
         for name in SKILL_NAMES:
             note = self.by_relpath["omo/skills/%s/SKILL.md" % name].note
             self.assertIn("~/.omo/agent/skills/", note)
+            self.assertRegex(note, "[가-힣]")  # Hangul: the note is printed in the Korean INSTALL.md
             notes.add(note)
             self.assertEqual(self.skill(name).note, "")
         self.assertEqual(len(notes), 1)  # one identical note, so INSTALL.md can list it once
@@ -156,10 +184,23 @@ class SharedRenderTest(unittest.TestCase):
             self.assertTrue(artifact.content.endswith("\n"), artifact.relpath)
             self.assertFalse(artifact.content.endswith("\n\n"), artifact.relpath)
 
-    def test_only_known_cli_commands_are_mentioned(self) -> None:
+    def test_every_cli_mention_matches_the_fixed_syntax(self) -> None:
+        mentions = 0
         for artifact in self.artifacts:
-            for command in re.findall(r"python -m llmmanager (\S+)", artifact.content):
-                self.assertIn(command, CLI_COMMANDS, artifact.relpath)
+            spans = re.findall(r"`(python -m llmmanager [^`\n]*)`", artifact.content)
+            # Every mention is inline code, so none escapes the comparison below.
+            self.assertEqual(len(spans), artifact.content.count("python -m llmmanager"), artifact.relpath)
+            mentions += len(spans)
+            for span in spans:
+                command = span.split()[3]
+                self.assertIn(command, FIXED_CLI, artifact.relpath)
+                if "[" in span:
+                    self.assertEqual(span, FIXED_CLI[command], artifact.relpath)
+                else:  # an example call: only flags the command has
+                    known = re.findall(r"--[a-z-]+", FIXED_CLI[command])
+                    for flag in re.findall(r"--[a-z-]+", span):
+                        self.assertIn(flag, known, span)
+        self.assertGreaterEqual(mentions, 2 * 10)  # 6 syntax lines and 4 examples, in both destinations
 
     # ---- skill file format ------------------------------------------------
 
@@ -224,15 +265,33 @@ class SharedRenderTest(unittest.TestCase):
             for heading in headings:
                 self.assertIn(heading, ["## Goal", "## Context", "## Deliverables", "## Checks", "## Criteria"], name)
 
-    def test_strategy_skills_name_their_result_file(self) -> None:
-        expected = {
-            "llmm-compete": "comparison.md",
-            "llmm-refine": "critique-",
-            "llmm-vote": "answer.md",
-            "llmm-panel-review": "panel.md",
-        }
-        for name, result_file in expected.items():
-            self.assertIn(result_file, self.skill(name).content, name)
+    def tool_steps(self, name: str) -> List[str]:
+        """The numbered steps of the "Use the tool" section, after the step that shows the command."""
+        _fields, body = split_frontmatter(self.skill(name).content)
+        section = body[body.index("## 1. Use the tool") : body.index("## 2. Without the tool")]
+        cli = next(i for i, line in enumerate(section) if CLI_LINES[name] in line)
+        return [line for line in section[cli:] if re.match(r"^\d+\. ", line)]
+
+    def test_strategy_skills_say_the_command_prints_the_result_file(self) -> None:
+        for name, wording in RESULT_FILES.items():
+            pattern = r"^\d+\. The command prints %s" % wording
+            printing = [line for line in self.tool_steps(name) if re.search(pattern, line)]
+            self.assertEqual(len(printing), 1, name)
+            self.assertRegex(printing[0], r"\. Read (that file|them)\.", name)
+
+    def test_strategy_skills_name_the_folders_of_the_run(self) -> None:
+        for name, folders in RUN_FOLDERS.items():
+            naming = [line for line in self.tool_steps(name) if all(folder in line for folder in folders)]
+            self.assertEqual(len(naming), 1, name)
+            self.assertRegex(naming[0], r"\blogs? of each\b", name)
+
+    def test_skill_text_never_reads_as_an_agent_judgment(self) -> None:
+        # A skill an agent loads can be echoed into its output, like the brief.
+        for name in SKILL_NAMES:
+            content = self.skill(name).content
+            self.assertFalse(parse_verdict(content).passed, name)
+            self.assertIsNone(parse_marker(content, "ANSWER"), name)
+            self.assertIsNone(parse_marker(content, "WINNER"), name)
 
     def test_fixed_reply_endings_match_the_parsers(self) -> None:
         self.assertIn("WINNER: <letter>", self.skill("llmm-compete").content)

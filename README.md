@@ -1,0 +1,61 @@
+# llmmanager
+
+사내에서 자체 호스팅하는 약한 모델 두 개(`strong`, `fast`)와 에이전트 세 종(Hermes, OpenCode 2, OmO Native)을 함께 쓰기 위한 설정 생성기이자 범용 작업 실행 하네스입니다.
+
+하나의 사이트 파일(`site.json`)에서 세 에이전트의 설정·프롬프트·명령·스킬을 생성하고 재설치할 수 있습니다. 작업 실행 시에는 "토큰으로 품질을 산다"는 원칙에 따라 작업을 작게 쪼개고, 매번 새 세션으로 실행한 뒤, 모델의 완료 선언이 아니라 기계 검사와 반대 모델의 교차 리뷰로 통과 여부를 판정합니다.
+
+## 요구 사항
+
+- Python 3.9 이상 (표준 라이브러리만 사용, 추가 패키지 설치 없음)
+- Windows 또는 Linux
+- 사내 OpenAI 호환 모델 서버(예: vLLM) 및 사용할 에이전트(OpenCode 2, Hermes, OmO Native 중 설치된 것)
+
+## 빠른 시작
+
+```bash
+cp site.example.json site.json
+# site.json에 사내 서버 주소, 모델 ID, 컨텍스트 한도, API 키 환경변수 이름을 적습니다.
+python -m llmmanager probe
+python -m llmmanager render
+python -m llmmanager install --dry-run
+python -m llmmanager install
+# OmO Native를 쓴다면 omo setup으로 모델을 먼저 등록하고 omo doctor --models로 확인합니다.
+# 작업 파일(.md)을 queue/ready/에 넣은 뒤 실행합니다.
+python -m llmmanager run
+python -m llmmanager report
+```
+
+Windows PowerShell에서는 첫 줄 대신 `Copy-Item site.example.json site.json`을 사용합니다.
+
+## 명령 목록
+
+| 명령 | 하는 일 |
+|---|---|
+| `python -m llmmanager probe [--site F] [--timeout N] [--json]` | `site.json`의 모델 엔드포인트(모델 ID, 컨텍스트, 도구 호출, 추론 전환, 이미지)를 점검합니다. |
+| `python -m llmmanager render [--site F] [--out DIR]` | 세 에이전트의 설정, 프롬프트, 스킬, `INSTALL.md`를 출력 폴더(기본 `out/`)에 생성합니다. |
+| `python -m llmmanager install [--site F] [--dry-run] [--only opencode,hermes,omo,skills]` | 기존 설정을 백업한 뒤 생성된 설정을 홈 폴더에 안전하게 설치·병합합니다. |
+| `python -m llmmanager restore [--site F] [--list] [--backup NAME]` | 설치 전 백업으로 설정 파일을 되돌립니다. |
+| `python -m llmmanager plan REQUEST.md [--site F] [--workdir DIR]` | 요청 문서를 작업 파일 초안으로 분할해 `queue/draft/`에 저장합니다. |
+| `python -m llmmanager run [--site F] [--only ID ...] [--base REF] [--skip-preflight] [--stop-on-failure]` | `queue/ready/`의 작업을 순서대로 실행·검사·교차 리뷰·재시도하고 보고서를 만듭니다. |
+| `python -m llmmanager verify TASK.md [--site F] [--workdir DIR]` | 에이전트 실행 없이 작업 파일의 산출물(`Deliverables`)과 검사 명령(`Checks`)만 확인합니다. |
+| `python -m llmmanager status [--site F] [--run ID]` | 최근 또는 지정한 실행의 상태와 통과·실패 건수를 출력합니다. |
+| `python -m llmmanager report [--site F] [--run ID]` | 최근 또는 지정한 실행의 한국어 결과 보고서(`report.md`)를 출력합니다. |
+| `python -m llmmanager feedback [--site F] [--run ID] [--out FILE]` | 호스트와 키를 가린 개선용 피드백 묶음을 만듭니다. |
+| `python -m llmmanager compete TASK.md [--site F] [--workdir DIR] [--candidates N] [--pick model\|human]` | 후보 N개를 병렬로 만들어 검사 통과 후보끼리 비교한 뒤 하나를 고릅니다. |
+| `python -m llmmanager refine TASK.md [--site F] [--workdir DIR] [--rounds N]` | 초안 작성, 반대 모델 결함 지적, 수정을 최대 N회 반복합니다. |
+| `python -m llmmanager vote TASK.md [--site F] [--workdir DIR] [--samples N]` | 짧은 답이 필요한 질문을 독립 세션 N번에 물어 과반 일치 여부를 판정합니다. |
+| `python -m llmmanager panel TASK.md [--site F] [--workdir DIR]` | 여러 관점의 리뷰어를 동시에 돌려 완료 전 검토 결과를 모읍니다. |
+| `python -m llmmanager version` | 현재 `llmmanager` 버전을 출력합니다. |
+
+## 알려진 한계
+
+- 이 도구는 사내 실서버와 실에이전트 없이 로컬 가짜 서버·가짜 에이전트로만 검증했습니다. 설치 후 반드시 `probe`와 각 에이전트의 확인 명령을 실행해야 합니다.
+- OmO Native는 무인 실행 명령과 `models.json` 형식이 공식 문서에 없어, 하네스가 직접 호출하지 않으며 `models.json`도 생성하지 않습니다.
+- 일부 Hermes 설정 키는 공식 문서에서 확정하지 못해 `out/INSTALL.md`의 "사내 확인 필요" 목록에 표시했습니다.
+- 대화형 사용 시 작업 규약은 프롬프트 권고이므로 약한 모델이 어길 수 있습니다. 기계 검사와 교차 리뷰를 강제하려면 대기열(`run`)이나 `verify`를 사용하세요.
+
+## 문서
+
+- [전체 사용 안내 (docs/usage-ko.md)](docs/usage-ko.md): 처음 설치부터 재설치, 대화형·대기열 사용, 전략, Hermes 야간 실행, 피드백, 문제 해결까지
+- [설계 문서](docs/superpowers/specs/2026-11-30-weak-model-agent-harness-design.md): 설계 의도와 구조
+- [변경 기록 (CHANGELOG.md)](CHANGELOG.md): 버전별 변경 사항

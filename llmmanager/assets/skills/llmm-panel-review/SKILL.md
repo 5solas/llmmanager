@@ -31,8 +31,8 @@ python -m pytest tests/http -q
    `python -m llmmanager panel TASK.md [--site F] [--workdir DIR]`
    Example: `python -m llmmanager panel panel-task.md`
 4. Wait until the command ends. Do not start it a second time.
-5. Read the last lines of the output. They say where the result files are.
-6. Read `panel.md` in that folder. It has the verdict and the reasons of each viewpoint.
+5. The command prints the path of `panel.md`. Read that file. It has the verdict and the reasons of each viewpoint.
+6. The folder `attempt-1` of the same run holds the log of each reviewer.
 7. The work passes only when the checks pass and every viewpoint says PASS.
 8. Fix every reason given with a FAIL verdict. Then run the command again.
 9. Tell the user the verdict of each viewpoint. Do not hide a FAIL.

@@ -105,6 +105,19 @@ class TestBackup(unittest.TestCase):
             with self.assertRaises(InstallError):
                 backup.restore_backup(Path(tmp) / "nope")
 
+    def test_restore_os_error_raises_install_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "home" / "cfg.json"
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"original\n")
+            bdir = backup.create_backup([target], root / "backups", label="install")
+            # Replace target file with a directory so copy2 raises OSError/IsADirectoryError/PermissionError.
+            target.unlink()
+            target.mkdir()
+            with self.assertRaises(InstallError):
+                backup.restore_backup(bdir)
+
 
 class TestJsonMerge(unittest.TestCase):
     def test_recursive_dict_merge_preserves_user_keys(self) -> None:
@@ -161,6 +174,21 @@ class TestJsonMerge(unittest.TestCase):
         merged, changes = jsonmerge.merge_managed(existing, managed, None)
         self.assertEqual(merged["instructions"], ["~/my.md", "~/.config/opencode/llmm-protocol.md"])
         self.assertEqual(changes, [])
+
+    def test_list_merge_normalizes_managed_item_ahead_of_user_item_for_idempotency(self) -> None:
+        ours = "~/.config/opencode/llmm-protocol.md"
+        user_item = "~/my-rules.md"
+        existing = {"instructions": [ours, user_item]}
+        managed = {"instructions": [ours]}
+
+        merged1, changes1 = jsonmerge.merge_managed(existing, managed, None)
+        self.assertEqual(merged1["instructions"], [user_item, ours])
+        self.assertTrue(changes1)
+
+        # Second merge with previous=managed must be a complete no-op.
+        merged2, changes2 = jsonmerge.merge_managed(merged1, managed, managed)
+        self.assertEqual(merged2, merged1)
+        self.assertEqual(changes2, [])
 
     def test_dropped_key_removed_only_if_unchanged_by_user(self) -> None:
         existing = {"kept_by_user": "user-edited", "stale_key": "old-managed", "user_key": 42}
@@ -257,6 +285,19 @@ class TestHermesSet(unittest.TestCase):
             return ProcResult(list(cmd), None, "", "", 0.0, error="No such file or directory: hermes")
 
         self.assertFalse(hermesset.is_available(missing_run))
+
+    def test_is_available_relies_on_proc_error_and_forwards_env(self) -> None:
+        seen_envs: List[Any] = []
+
+        def nonzero_but_present(cmd, *, env=None, **kwargs) -> ProcResult:
+            seen_envs.append(env)
+            return ProcResult(list(cmd), 1, "", "unknown flag --version", 0.01, error="")
+
+        hermes_env = {"HERMES_HOME": "/tmp/sandbox/.hermes"}
+        self.assertTrue(hermesset.is_available(nonzero_but_present, env=hermes_env))
+        hermesset.apply_settings([HermesSetting("model.default", "m")], nonzero_but_present, env=hermes_env)
+        hermesset.run_config_check(nonzero_but_present, env=hermes_env)
+        self.assertEqual(seen_envs, [hermes_env, hermes_env, hermes_env])
 
 
 if __name__ == "__main__":

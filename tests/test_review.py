@@ -15,6 +15,13 @@ LOG_DIR = Path("logs") / "review"
 PASS_TEXT = "All criteria hold.\nREASONS:\n- retry count is read from config (src/http/retry.py:12)\nVERDICT: PASS\n"
 FAIL_TEXT = "REASONS:\n- retry.py is missing\n- no test covers the timeout\nVERDICT: FAIL\n"
 MALFORMED_TEXT = "I think the work looks good."
+# Line prefixes that read tools, quoting and numbered listings put in front of an echoed brief.
+ECHO_PREFIXES = ("> ", "    ", "12: ", "12\t", "| ", "12. ", "12) ", "    12\t", "00012| ", "12|")
+
+
+def numbered(text):
+    """``text`` as a read tool shows it: every line with its line number."""
+    return "\n".join("%05d| %s" % (number, line) for number, line in enumerate(text.splitlines(), 1))
 
 
 def make_task():
@@ -150,6 +157,19 @@ class AskVerdictTest(unittest.TestCase):
         self.assertEqual(verdict.reasons, ["review output had no VERDICT line"])
         self.assertEqual(len(engine.calls), 2)
 
+    def test_malformed_twice_keeps_the_agent_text(self):
+        engine = FakeEngine(EngineResult(ok=True, text=MALFORMED_TEXT), EngineResult(ok=True, text="Still fine."))
+        self.assertEqual(ask(engine).raw, "Still fine.")
+
+    def test_malformed_twice_keeps_raw_stdout_when_the_text_is_blank(self):
+        engine = FakeEngine(
+            EngineResult(ok=True, text=MALFORMED_TEXT),
+            EngineResult(ok=True, text=" \n", raw_stdout='{"type":"step"}'),
+        )
+        verdict = ask(engine)
+        self.assertEqual(verdict.reasons, ["review output had no VERDICT line"])
+        self.assertEqual(verdict.raw, '{"type":"step"}')
+
     def test_empty_output_twice(self):
         engine = FakeEngine(EngineResult(ok=True, text=""), EngineResult(ok=True, text=""))
         verdict = ask(engine)
@@ -182,6 +202,17 @@ class AskVerdictTest(unittest.TestCase):
         verdict = ask(engine)
         self.assertFalse(verdict.passed)
         self.assertIn("exit code 1", verdict.reasons[0])
+
+    def test_engine_failure_keeps_the_agent_text(self):
+        engine = FakeEngine(EngineResult(ok=False, text="partial answer", raw_stdout="{}", returncode=1))
+        self.assertEqual(ask(engine).raw, "partial answer")
+
+    def test_engine_failure_with_blank_text_keeps_raw_stdout(self):
+        engine = FakeEngine(EngineResult(ok=False, text="   \n", raw_stdout="OOM killed", returncode=137))
+        verdict = ask(engine)
+        self.assertFalse(verdict.passed)
+        self.assertIn("exit code 137", verdict.reasons[0])
+        self.assertEqual(verdict.raw, "OOM killed")
 
     def test_engine_failure_on_the_retry(self):
         engine = FakeEngine(EngineResult(ok=True, text=MALFORMED_TEXT), EngineResult(ok=False, text="", timed_out=True))
@@ -246,51 +277,112 @@ class AskVerdictTest(unittest.TestCase):
         self.assertEqual(verdict.reasons, [])
         self.assertEqual(len(engine.calls), 1)
 
-    def test_reply_that_copies_one_half_of_the_format_is_a_verdict(self):
+    def test_reply_with_placeholder_reasons_is_not_a_verdict(self):
         prompt = build_review_prompt(make_task())
-        for line, passed in (("VERDICT: PASS", True), ("VERDICT: FAIL", False)):
-            for text in (
-                "REASONS:\n- <one reason per line>\n" + line + "\n",
-                prompt + "\nREASONS:\n- <one reason per line>\n" + line + "\n",
-            ):
-                engine = FakeEngine(EngineResult(ok=True, text=text))
-                verdict = ask(engine, prompt=prompt)
-                self.assertEqual(verdict.passed, passed, text)
-                self.assertTrue(verdict.well_formed, text)
-                self.assertEqual(len(engine.calls), 1, text)
+        for line in ("VERDICT: PASS", "VERDICT: FAIL"):
+            text = "REASONS:\n- <one reason per line>\n" + line + "\n"
+            engine = FakeEngine(EngineResult(ok=True, text=text), EngineResult(ok=True, text=prompt + "\n" + text))
+            verdict = ask(engine, prompt=prompt)
+            self.assertEqual(len(engine.calls), 2, line)
+            self.assertFalse(verdict.passed, line)
+            self.assertFalse(verdict.well_formed, line)
+            self.assertEqual(verdict.reasons, ["review output had no VERDICT line"], line)
+
+    def assert_asked_twice_without_a_verdict(self, engine, verdict, label=""):
+        self.assertEqual(len(engine.calls), 2, label)
+        self.assertFalse(verdict.passed, label)
+        self.assertFalse(verdict.well_formed, label)
+        self.assertEqual(verdict.reasons, ["review output had no VERDICT line"], label)
 
     def test_line_numbered_echo_of_the_brief_is_not_a_verdict(self):
+        # The default prompt mode is file-reference: the reviewer reads the brief through a tool,
+        # and the tool output (with line numbers) is part of the raw stream.
         prompt = build_review_prompt(make_task())
-        numbered = "\n".join("%05d| %s" % (number, line) for number, line in enumerate(prompt.splitlines(), 1))
-        echo = json.dumps({"tool": "read", "output": numbered}) + "\n" + json.dumps({"text": MALFORMED_TEXT})
+        echo = json.dumps({"tool": "read", "output": numbered(prompt)}) + "\n" + json.dumps({"text": MALFORMED_TEXT})
         engine = FakeEngine(
             EngineResult(ok=True, text=MALFORMED_TEXT, raw_stdout=echo),
             EngineResult(ok=True, text=MALFORMED_TEXT, raw_stdout=echo),
         )
         verdict = ask(engine, prompt=prompt)
-        self.assertEqual(len(engine.calls), 2)
-        self.assertEqual(engine.calls[1]["log_dir"], LOG_DIR / "retry")
-        self.assertFalse(verdict.passed)
-        self.assertFalse(verdict.well_formed)
-        self.assertEqual(verdict.reasons, ["review output had no VERDICT line"])
+        self.assert_asked_twice_without_a_verdict(engine, verdict)
+        self.assertEqual(verdict.raw, MALFORMED_TEXT)
+        self.assertTrue(engine.calls[1]["prompt"].startswith(prompt))
+        self.assertTrue(engine.calls[1]["prompt"].endswith(REVIEW_FORMAT))
 
     def test_prefixed_echoes_of_the_brief_are_not_a_verdict(self):
         prompt = build_review_prompt(make_task())
-        for prefix in ("> ", "    ", "12: ", "12\t"):
+        for prefix in ECHO_PREFIXES:
             echo = "\n".join(prefix + line for line in prompt.splitlines())
             engine = FakeEngine(
                 EngineResult(ok=True, text=echo + "\n" + MALFORMED_TEXT),
                 EngineResult(ok=True, text=echo.replace("\n", "\r\n") + "\r\n" + MALFORMED_TEXT),
             )
+            self.assert_asked_twice_without_a_verdict(engine, ask(engine, prompt=prompt), repr(prefix))
+
+    def test_prefixed_echoes_in_raw_stdout_are_not_a_verdict(self):
+        prompt = build_review_prompt(make_task())
+        for prefix in ECHO_PREFIXES:
+            echo = "\n".join(prefix + line for line in prompt.splitlines())
+            raw = json.dumps({"tool": "read", "output": echo}) + "\n" + json.dumps({"text": MALFORMED_TEXT})
+            engine = FakeEngine(
+                EngineResult(ok=True, text=MALFORMED_TEXT, raw_stdout=raw),
+                EngineResult(ok=True, text="", raw_stdout=raw),
+            )
+            self.assert_asked_twice_without_a_verdict(engine, ask(engine, prompt=prompt), repr(prefix))
+
+    def test_echo_cut_after_the_first_alternative_never_passes(self):
+        # An echo that stops right after the example "VERDICT: PASS" must not count as a PASS.
+        prompt = build_review_prompt(make_task())
+        cut = prompt[: prompt.index("VERDICT: PASS") + len("VERDICT: PASS")]
+        self.assertNotIn("VERDICT: FAIL", cut)
+        echoes = [numbered(cut)] + ["\n".join(prefix + line for line in cut.splitlines()) for prefix in ECHO_PREFIXES]
+        for echo in [cut] + echoes:
+            text = echo + "\n" + MALFORMED_TEXT
+            engine = FakeEngine(EngineResult(ok=True, text=text), EngineResult(ok=True, text=text))
+            self.assert_asked_twice_without_a_verdict(engine, ask(engine, prompt=prompt), repr(echo[-60:]))
+
+    def test_echo_cut_after_the_first_alternative_in_raw_stdout_never_passes(self):
+        prompt = build_review_prompt(make_task())
+        cut = prompt[: prompt.index("VERDICT: PASS") + len("VERDICT: PASS")]
+        raw = json.dumps({"tool": "read", "output": numbered(cut)}) + "\n" + json.dumps({"text": MALFORMED_TEXT})
+        engine = FakeEngine(
+            EngineResult(ok=True, text=MALFORMED_TEXT, raw_stdout=raw),
+            EngineResult(ok=True, text=MALFORMED_TEXT, raw_stdout=raw),
+        )
+        self.assert_asked_twice_without_a_verdict(engine, ask(engine, prompt=prompt))
+
+    def test_real_verdict_after_a_prefixed_echo_is_used(self):
+        prompt = build_review_prompt(make_task())
+        for prefix in ECHO_PREFIXES:
+            text = "\n".join(prefix + line for line in prompt.splitlines()) + "\n" + FAIL_TEXT
+            engine = FakeEngine(EngineResult(ok=True, text=text))
             verdict = ask(engine, prompt=prompt)
-            self.assertEqual(len(engine.calls), 2, prefix)
-            self.assertFalse(verdict.well_formed, prefix)
-            self.assertEqual(verdict.reasons, ["review output had no VERDICT line"], prefix)
+            self.assertEqual(len(engine.calls), 1, repr(prefix))
+            self.assertFalse(verdict.passed, repr(prefix))
+            self.assertTrue(verdict.well_formed, repr(prefix))
+            self.assertEqual(verdict.reasons, ["retry.py is missing", "no test covers the timeout"], repr(prefix))
+            self.assertEqual(verdict.raw, text, repr(prefix))
+
+    def test_numbered_reasons_are_kept(self):
+        text = "REASONS:\n1. retry.py is missing\n2) no test covers the timeout\nVERDICT: FAIL\n"
+        engine = FakeEngine(EngineResult(ok=True, text=text))
+        verdict = ask(engine)
+        self.assertTrue(verdict.well_formed)
+        self.assertEqual(verdict.reasons, ["retry.py is missing", "no test covers the timeout"])
+        self.assertEqual(len(engine.calls), 1)
+
+    def test_reason_that_ends_with_an_angle_bracket_term_is_kept(self):
+        text = "REASONS:\n- met: the page has a title - <title>\n- met: returns List<int>\nVERDICT: PASS\n"
+        engine = FakeEngine(EngineResult(ok=True, text=text))
+        verdict = ask(engine)
+        self.assertTrue(verdict.passed)
+        self.assertEqual(verdict.reasons, ["met: the page has a title - <title>", "met: returns List<int>"])
+        self.assertEqual(verdict.raw, text)
+        self.assertEqual(len(engine.calls), 1)
 
     def test_real_verdict_after_a_line_numbered_echo_is_used(self):
         prompt = build_review_prompt(make_task())
-        numbered = "\n".join("%05d| %s" % (number, line) for number, line in enumerate(prompt.splitlines(), 1))
-        raw = json.dumps({"tool": "read", "output": numbered}) + "\n" + json.dumps({"text": FAIL_TEXT})
+        raw = json.dumps({"tool": "read", "output": numbered(prompt)}) + "\n" + json.dumps({"text": FAIL_TEXT})
         engine = FakeEngine(EngineResult(ok=True, text="", raw_stdout=raw))
         verdict = ask(engine, prompt=prompt)
         self.assertFalse(verdict.passed)

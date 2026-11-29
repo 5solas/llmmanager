@@ -1,13 +1,14 @@
 """The feedback bundle: one text the user reads, trims and sends back to improve the tool.
 
 Hosts, keys and the home path are masked. Task titles, reasons and code are
-left out; of a run only statuses, timings and the log tails of failed tasks
-are included.
+left out; of a run only statuses and timings are included. The log tails of
+failed tasks can show task content, so they are added only on request.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import platform
 import re
 from pathlib import Path
@@ -19,11 +20,18 @@ from llmmanager.contracts import STATUS_ERROR, STATUS_FAILED, STATUS_PASSED, STA
 from llmmanager.errors import LlmManagerError
 from llmmanager.site import ALIASES, home_dir
 
-NOTE = """\
+_NOTE = """\
 이 파일은 llmmanager 개선에 쓰는 피드백 묶음입니다. 공유하기 전에 반드시 직접 읽어 보십시오.
-작업 내용과 코드는 기본적으로 포함하지 않습니다. 주소의 호스트 이름, 키, 홈 폴더 경로는 가렸습니다.
-다만 실패한 작업의 검사 로그와 오류 출력의 끝부분은 들어 있어, 파일 이름이나 출력 일부가 보일 수 있습니다.
+들어 있는 것: 도구 버전, 사이트 파일 요약(모델 이름, 한도, 역할, 실행 명령), 점검 출력, 실행 결과(상태, 전략, 모델, 소요 시간, 실패 사유의 첫 줄).
+작업 내용과 코드는 기본적으로 포함하지 않습니다. 작업 제목과 사유는 뺐고, 작업 이름은 task-1, task-2 ... 로 바꿨습니다.
+주소의 호스트 이름, 키, 홈 폴더 경로는 가렸습니다.
+%s
 내보내면 안 되는 내용이 남아 있으면 지우고, 가져갈 부분만 골라서 전달하십시오."""
+_NOTE_WITHOUT_LOGS = "실패한 작업의 로그는 넣지 않았습니다. 로그가 필요하면 --include-logs 옵션을 붙여 다시 만드십시오."
+_NOTE_WITH_LOGS = (
+    "--include-logs 옵션에 따라 실패한 작업의 검사 로그(checks.txt)와 오류 출력(stderr.log)의 끝부분을 넣었습니다. "
+    "여기에는 파일 이름, 코드, 작업 내용의 일부가 보일 수 있으니 특히 주의해서 읽으십시오."
+)
 
 _STATUSES = (STATUS_PASSED, STATUS_FAILED, STATUS_SKIPPED, STATUS_ERROR)
 _ATTEMPT_KEYS = ("number", "model_alias", "mode", "engine_ok", "checks_ok", "review_ok", "duration_s")
@@ -51,8 +59,14 @@ _AUTH_RE = re.compile(
     re.IGNORECASE | re.VERBOSE,
 )
 _BEARER_RE = re.compile(r"\b(bearer)[ \t]+[A-Za-z0-9._~+/=-]+", re.IGNORECASE)
-_URL_RE = re.compile(r"(https?://)[^/\s\"'<>]+", re.IGNORECASE)
+# The authority of a URL ends where the next URL starts, so each URL of a list written
+# without spaces ("http://a:1,http://b:2") is matched, and masked, on its own.
+_URL_RE = re.compile(r"(https?://)((?:(?!https?://)[^/\s\"'<>])+)", re.IGNORECASE)
 _ATTEMPT_DIR_RE = re.compile(r"attempt-(\d+)$")
+_RUN_ID_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
+_NUMBERED_RUN_ID_RE = re.compile(r"(\d{8}-\d{6})-(\d+)")  # a run id repeated within one second
+_ADHOC = "adhoc"  # holds the runs of the strategy commands; not a run itself
+_WORK_DIRS = ("wt", "work")  # compete keeps each candidate's checkout of the work in these
 _NAME_CHAR = r"[A-Za-z0-9_.-]"  # the characters of a task id, and "_"
 
 
@@ -77,6 +91,14 @@ def _home_forms() -> List[str]:
     return sorted(forms, key=len, reverse=True)
 
 
+def _mask_url(found) -> str:
+    """The URL start with its host masked; punctuation after a URL without a path is kept."""
+    authority = found.group(2)
+    # "]" closes a bracketed IPv6 host; otherwise it is punctuation like the rest.
+    host = authority.rstrip(".,;:!?)}" if "[" in authority else ".,;:!?)]}")
+    return found.group(1) + "<host>" + authority[len(host) :]
+
+
 def redact(text: str, site) -> str:
     """Mask API keys, authorization tokens, URL hosts, the model hosts and the home folder path."""
     keys = {spec.api_key() for spec in site.models.values()}
@@ -84,11 +106,13 @@ def redact(text: str, site) -> str:
         text = text.replace(key, "<key>")
     text = _AUTH_RE.sub(r"\g<head><key>", text)
     text = _BEARER_RE.sub(r"\1 <key>", text)
-    text = _URL_RE.sub(r"\1<host>", text)
+    text = _URL_RE.sub(_mask_url, text)
     for host in _model_hosts(site):
         text = re.sub(r"(?<![\w<-])%s(?::\d+)?(?![\w-])" % re.escape(host), "<host>", text, flags=re.IGNORECASE)
     for home in _home_forms():
-        text = re.sub(re.escape(home), "~", text, flags=re.IGNORECASE)
+        # Not inside a longer folder name: with the home ".../kim", ".../kimberly" stays.
+        pattern = re.escape(home) + r"(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])"
+        text = re.sub(pattern, "~", text, flags=re.IGNORECASE)
     return text
 
 
@@ -180,16 +204,30 @@ def _safe_row(site, row: dict, names: Dict[str, str], run_id: str) -> dict:
     }
 
 
-def _last_attempt(task_dir: Path) -> Optional[Tuple[int, Path]]:
-    """The highest numbered ``attempt-<n>`` folder of a task, or None."""
-    best: Optional[Tuple[int, Path]] = None
-    if not task_dir.is_dir():
-        return None
-    for entry in task_dir.iterdir():
-        found = _ATTEMPT_DIR_RE.match(entry.name)
-        if found and entry.is_dir() and (best is None or int(found.group(1)) > best[0]):
-            best = (int(found.group(1)), entry)
-    return best
+def _attempt_number(name: str) -> Optional[int]:
+    found = _ATTEMPT_DIR_RE.match(name)
+    return int(found.group(1)) if found else None
+
+
+def _log_files(task_dir: Path) -> List[Path]:
+    """Every ``checks.txt`` and ``stderr.log`` below a task folder, in path order.
+
+    Strategies lay the folder out differently (``attempt-<n>/``, ``cand-<L>/``,
+    ``sample-<i>/``, nested reviewer folders), so it is walked. Of the
+    ``attempt-<n>`` folders only the last is entered. A checkout of the work is
+    never entered: the files in it are the user's, not logs.
+    """
+    found: List[Path] = []
+    for root, dirs, files in os.walk(str(task_dir)):
+        if ".git" in dirs or ".git" in files:
+            del dirs[:]
+            continue
+        last = max((number for number in map(_attempt_number, dirs) if number is not None), default=None)
+        dirs[:] = sorted(
+            name for name in dirs if name not in _WORK_DIRS and _attempt_number(name) in (None, last)
+        )
+        found += [Path(root) / name for name in _LOG_NAMES if name in files]
+    return found
 
 
 def _tail(text: str, max_chars: int) -> str:
@@ -200,31 +238,46 @@ def _tail(text: str, max_chars: int) -> str:
 
 
 def _failed_log_lines(site, run_dir: Path, task_id: str, names: Dict[str, str], max_log_chars: int) -> List[str]:
-    last = _last_attempt(run_dir / "tasks" / task_id) if task_id else None
-    if last is None:
-        return []
-    number, folder = last
+    task_dir = run_dir / "tasks" / task_id
     lines: List[str] = []
-    for name in _LOG_NAMES:
+    for path in _log_files(task_dir) if task_id else []:
         try:
-            text = (folder / name).read_text(encoding="utf-8", errors="replace")
+            text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
         # Masked before cutting, so the cut can never leave half of a key or host visible.
         lines += [
             "",
-            "--- %s attempt-%d %s (tail) ---" % (names[task_id], number, name),
+            "--- %s %s (tail) ---" % (names[task_id], path.relative_to(task_dir).as_posix()),
             _tail(_mask(text, site, names, run_dir.name), max_log_chars) or "(empty)",
         ]
     return lines
 
 
-def _run_lines(site, runs_root: Path, run_id: Optional[str], max_log_chars: int) -> List[str]:
+def _run_order(run_id: str) -> Tuple[str, int]:
+    """Sort key of a run id, the same order as ``runstate.list_runs``.
+
+    A run started in the same second as another gets ``-2``, ``-3`` ... after
+    its id; the number is compared as a number, so ``-10`` comes after ``-9``.
+    """
+    numbered = _NUMBERED_RUN_ID_RE.fullmatch(run_id)
+    return (numbered.group(1), int(numbered.group(2))) if numbered else (run_id, 1)
+
+
+def _run_lines(site, runs_root: Path, run_id: Optional[str], max_log_chars: int, include_logs: bool) -> List[str]:
     if run_id is None:
-        run_ids = sorted(entry.name for entry in runs_root.iterdir() if entry.is_dir()) if runs_root.is_dir() else []
+        entries = runs_root.iterdir() if runs_root.is_dir() else []
+        run_ids = sorted(
+            (entry.name for entry in entries if entry.is_dir() and entry.name != _ADHOC), key=_run_order
+        )
         if not run_ids:
             return ["== run ==", "(no runs found)"]
         run_id = run_ids[-1]
+    elif not _RUN_ID_RE.fullmatch(run_id) or run_id == _ADHOC:
+        # A name only: "", "..", a path or a drive would read outside the runs folder.
+        raise LlmManagerError(
+            "not a run id: %r (run ids are the names of the run folders under %s)" % (run_id, runs_root)
+        )
     run_dir = runs_root / run_id
     if not run_dir.is_dir():
         raise LlmManagerError("run not found: %s (run ids are the folder names under %s)" % (run_id, runs_root))
@@ -246,7 +299,7 @@ def _run_lines(site, runs_root: Path, run_id: Optional[str], max_log_chars: int)
     ]
     lines += [json.dumps(_safe_row(site, row, names, run_id), ensure_ascii=False) for row in rows]
     for task_id, row in latest.items():
-        if row.get("status") in (STATUS_FAILED, STATUS_ERROR):
+        if include_logs and row.get("status") in (STATUS_FAILED, STATUS_ERROR):
             lines += _failed_log_lines(site, run_dir, task_id, names, max_log_chars)
     return lines
 
@@ -260,10 +313,11 @@ def build_feedback(
     probe_text: str = "",
     check_outputs: Optional[Dict[str, str]] = None,
     max_log_chars: int = 2000,
+    include_logs: bool = False,
 ) -> str:
-    """The feedback bundle as one redacted text: versions, site summary, probe, checks and one run."""
+    """The feedback bundle as one redacted text; ``include_logs`` adds the log tails of failed tasks."""
     lines = [
-        NOTE,
+        _NOTE % (_NOTE_WITH_LOGS if include_logs else _NOTE_WITHOUT_LOGS),
         "",
         "== versions ==",
         "llmmanager: %s" % __version__,
@@ -278,5 +332,5 @@ def build_feedback(
         lines.append("(not collected)")
     for name, output in sorted((check_outputs or {}).items()):
         lines += ["--- %s ---" % name, str(output).strip()]
-    lines += [""] + _run_lines(site, Path(runs_root), run_id, max_log_chars)
+    lines += [""] + _run_lines(site, Path(runs_root), run_id, max_log_chars, include_logs)
     return redact("\n".join(lines) + "\n", site)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from llmmanager import httpapi
 from llmmanager.site import ModelSpec, Site, THINKING_NONE, THINKING_OFF, THINKING_TOGGLE
@@ -52,9 +52,9 @@ class ProbeCheck:
 
 
 def _auth_or_connection_suggestion(spec: ModelSpec, error: httpapi.HttpError) -> str:
-    if error.status in (401, 403):
+    if error.status in (401, 403) or error.message.startswith("invalid API key"):
         if spec.api_key_env:
-            return "set environment variable %s with a valid API key" % spec.api_key_env
+            return "check environment variable %s (must hold a valid API key without trailing newlines)" % spec.api_key_env
         return "configure api_key_env for models.%s" % spec.alias
     if error.status is None:
         return "check models.%s.base_url (%s) and server availability" % (spec.alias, spec.base_url)
@@ -376,22 +376,34 @@ def _check_image(spec: ModelSpec, timeout: int) -> ProbeCheck:
     return ProbeCheck(name="image", status=STATUS_OK, detail="image input accepted (%d chars)" % len(content))
 
 
-def probe_model(spec: ModelSpec, *, timeout: int = 60) -> List[ProbeCheck]:
+def probe_model(
+    spec: ModelSpec,
+    *,
+    timeout: int = 60,
+    progress: Optional[Callable[[str], None]] = None,
+) -> List[ProbeCheck]:
     """Run all endpoint probe checks in order for one model without stopping on failure."""
-    return [
-        _check_models(spec, timeout),
-        _check_chat(spec, timeout),
-        _check_tools(spec, timeout),
-        _check_thinking(spec, timeout),
-        _check_image(spec, timeout),
-    ]
+    checks: List[ProbeCheck] = []
+    for check_fn in (_check_models, _check_chat, _check_tools, _check_thinking, _check_image):
+        result = check_fn(spec, timeout)
+        checks.append(result)
+        if progress is not None:
+            progress("%s/%s: %s" % (spec.alias, result.name, result.status))
+    return checks
 
 
-def probe_site(site: Site, *, timeout: int = 60) -> Dict[str, List[ProbeCheck]]:
+def probe_site(
+    site: Site,
+    *,
+    timeout: int = 60,
+    progress: Optional[Callable[[str], None]] = None,
+) -> Dict[str, List[ProbeCheck]]:
     """Run endpoint probe checks for every model configured in ``site``."""
     results: Dict[str, List[ProbeCheck]] = {}
     for alias, spec in site.models.items():
-        results[alias] = probe_model(spec, timeout=timeout)
+        if progress is not None:
+            progress("probing %s (%s)..." % (alias, spec.model_id))
+        results[alias] = probe_model(spec, timeout=timeout, progress=progress)
     return results
 
 

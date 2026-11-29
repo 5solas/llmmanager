@@ -5,20 +5,21 @@ when the work folder is not a repository), its own model and approach hint.
 A worktree holds the whole repository, so a candidate works in the task's
 folder inside its worktree, which is the worktree root only when the work
 folder is the repository root.
-Machine checks decide who may win; a judge that sees only letters picks
-between the candidates that passed.
+Machine checks decide who may win, and only a candidate that changed
+something can; a judge that sees only letters picks between those.
 """
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import string
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from llmmanager import assets, brief, verdict
 from llmmanager.contracts import (
@@ -35,8 +36,8 @@ from llmmanager.contracts import (
     Task,
     TaskResult,
 )
-from llmmanager.errors import GitError, LlmManagerError
-from llmmanager.site import ALIAS_STRONG, ALIASES
+from llmmanager.errors import GitError
+from llmmanager.site import ALIAS_STRONG, ALIASES, THINKING_TOGGLE
 
 BRANCH_PREFIX = "llmmanager/"
 HINTS = (
@@ -45,8 +46,12 @@ HINTS = (
     "Make the smallest possible change.",
 )
 SUMMARY_MAX_CHARS = 20000
-JUDGE_UNPARSEABLE = "unparseable"
+INTERRUPT_POLL_S = 0.2  # how long the wait for the candidates may go without looking for Ctrl-C
+JUDGE_UNPARSEABLE = "unparseable"  # the judge answered, but named no candidate it could pick
+JUDGE_FAILED = "failed"  # the judge's process failed, so what it wrote decides nothing
+NO_CHANGES = "made no changes"
 _WINNER_RE = re.compile(r"(?:candidate\s+)?([A-Z])[.)]?", re.IGNORECASE)
+_PLACEHOLDER_RE = re.compile(r"\{\{(\w+)\}\}")
 
 
 @dataclass
@@ -56,6 +61,8 @@ class _Candidate:
     hint: str
     workspace: Path  # where the candidate works and is checked
     worktree: Optional[Path] = None  # git mode: the root of the candidate's worktree
+    git: Optional[GitWorkspaceProtocol] = None  # git mode: the workspace of that worktree
+    base: str = ""  # git mode: the commit the worktree started from
     engine_ok: bool = False
     checks_ok: Optional[bool] = None  # None: not run
     checks_text: str = ""
@@ -63,6 +70,7 @@ class _Candidate:
     failure: str = ""
     duration_s: float = 0.0
     patch: Optional[Path] = None  # git mode: the saved changes, None when there are none
+    changed: bool = False  # it produced something that can be applied
 
 
 def execute(task: Task, ctx: RunContext, workdir: Path, task_dir: Path) -> TaskResult:
@@ -96,16 +104,11 @@ def execute(task: Task, ctx: RunContext, workdir: Path, task_dir: Path) -> TaskR
 def _compete(
     task: Task, ctx: RunContext, workdir: Path, task_dir: Path, candidates: List[_Candidate], result: TaskResult
 ) -> None:
-    count = _candidate_count(task)
+    count = int(task.options.get("candidates", 2))  # taskfile.validate_task has rejected bad values
     git = ctx.git_for(workdir)
     below_root = Path()  # the work folder, relative to the root of its repository
     if git is not None:
-        root = _repo_root(workdir)
-        below_root = workdir.resolve().relative_to(root)
-        if below_root.parts:
-            # Patch paths start at the repository root, and git applies only the part of a
-            # patch that lies below the folder it runs in: apply at the root to lose nothing.
-            git = ctx.git_for(root) or git
+        below_root = workdir.resolve().relative_to(Path(git.toplevel()).resolve())
     worktrees: List[Path] = []
     winner: Optional[_Candidate] = None
     try:
@@ -113,10 +116,17 @@ def _compete(
             letter = string.ascii_uppercase[index]
             folder = task_dir / ("cand-%s" % letter)
             worktree: Optional[Path] = None
+            cand_git: Optional[GitWorkspaceProtocol] = None
+            base = ""
             if git is not None:
                 branch = "%s%s-%s-%s" % (BRANCH_PREFIX, ctx.run_id, task.id, letter)
                 worktree = Path(git.add_worktree(folder / "wt", branch))
                 worktrees.append(worktree)
+                cand_git = ctx.git_for(worktree)
+                if cand_git is None:
+                    raise GitError("candidate worktree is not a git repository: %s" % worktree)
+                # Read now: a candidate that commits its work moves the worktree off this commit.
+                base = cand_git.head_commit()
                 workspace = worktree / below_root
                 # A work folder with nothing committed in it yet is missing from the checkout.
                 workspace.mkdir(parents=True, exist_ok=True)
@@ -125,25 +135,40 @@ def _compete(
                 if workspace.exists():
                     shutil.rmtree(workspace)
                 workspace.mkdir(parents=True)
-            candidates.append(
-                _Candidate(letter, ALIASES[index % 2], HINTS[index % len(HINTS)], Path(workspace), worktree)
-            )
+            candidate = _Candidate(letter, ALIASES[index % 2], HINTS[index % len(HINTS)], Path(workspace), worktree)
+            candidate.git, candidate.base = cand_git, base
+            candidates.append(candidate)
 
         limit = max(1, min(int(ctx.site.limit("concurrency")), count))
-        with ThreadPoolExecutor(max_workers=limit) as pool:
-            list(pool.map(lambda c: _run_candidate(task, ctx, c, task_dir), candidates))
+        pool = ThreadPoolExecutor(max_workers=limit)
+        try:
+            running = {pool.submit(_run_candidate, task, ctx, c, task_dir) for c in candidates}
+            while running:
+                # A wait without a time limit can keep Ctrl-C from being seen until a candidate ends
+                # (Windows with Python 3.9), so come back to the interpreter at short intervals.
+                ended, running = wait(running, timeout=INTERRUPT_POLL_S)
+                for future in ended:
+                    future.result()  # an interrupt raised inside a candidate comes out here
+        except BaseException:
+            # An interrupt: drop the candidates that have not started and do not wait for the running ones.
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        pool.shutdown()
 
-        if git is not None:
-            for c in candidates:
-                _save_patch(ctx, c, task_dir)
+        for c in candidates:
+            _record_changes(c, task_dir)
 
-        passing = [c for c in candidates if c.checks_ok]
+        passing = [c for c in candidates if c.checks_ok and c.changed]
         human = task.options.get("pick") == "human" and len(passing) >= 2
         judge_text = ""
+        judge_state = ""
         if len(passing) >= 2:
-            picked, judge_text = _judge(task, ctx, task_dir, passing)
+            picked, judge_text, problem = _judge(task, ctx, task_dir, passing)
             if picked is None:
-                result.extra["judge"] = JUDGE_UNPARSEABLE
+                judge_state = JUDGE_FAILED if problem else JUDGE_UNPARSEABLE
+                result.extra["judge"] = judge_state
+                if problem:
+                    result.extra["judge_reason"] = problem
                 picked = passing[0]
         elif passing:
             picked = passing[0]
@@ -152,15 +177,14 @@ def _compete(
         winner = None if human else picked
 
         comparison = task_dir / "comparison.md"
-        unparseable = result.extra.get("judge") == JUDGE_UNPARSEABLE
-        _write(comparison, _comparison_text(task, ctx, candidates, judge_text, picked, human, unparseable))
-        result.extra["comparison"] = str(comparison)
+        _write(comparison, _comparison_text(task, ctx, candidates, judge_text, picked, human, judge_state))
+        result.extra["comparison_file"] = os.path.abspath(str(comparison))
 
         if human:
             result.reason = "awaiting human pick"
             result.extra["needs_human"] = True
         elif winner is None:
-            result.reason = "no candidate passed the checks"
+            result.reason = "no candidate produced a passing change"
         else:
             result.extra.update(winner=winner.letter, winner_model=winner.model)
             _apply(winner, git, workdir)
@@ -174,35 +198,14 @@ def _compete(
     if winner is None:
         return
     if task.criteria:
-        review = ctx.reviewer(task, ctx.site.opposite(winner.model), workdir, task_dir / "review")
+        reviewer_model = ctx.site.role_model("review", worked_by=winner.model)
+        review = ctx.reviewer(task, reviewer_model, workdir, task_dir / "review")
         winner.review_ok = review.passed
         if not review.passed:
             winner.failure = "Reviewer findings: %s" % ("; ".join(review.reasons) or "no reasons given")
             result.reason = winner.failure
             return
     result.status = STATUS_PASSED
-
-
-def _repo_root(workdir: Path) -> Path:
-    """The folder at or above ``workdir`` that holds the repository's ``.git``; ``workdir`` when none is found."""
-    here = workdir.resolve()
-    for folder in [here] + list(here.parents):
-        if (folder / ".git").exists():
-            return folder
-    return here
-
-
-def _candidate_count(task: Task) -> int:
-    value = task.options.get("candidates", 2)
-    try:
-        count = int(value)
-    except (TypeError, ValueError):
-        count = 0
-    if not 1 <= count <= len(string.ascii_uppercase):
-        raise LlmManagerError(
-            "task %s: candidates must be a number from 1 to %d, got %r" % (task.id, len(string.ascii_uppercase), value)
-        )
-    return count
 
 
 def _run_candidate(task: Task, ctx: RunContext, c: _Candidate, task_dir: Path) -> None:
@@ -218,11 +221,16 @@ def _run_candidate(task: Task, ctx: RunContext, c: _Candidate, task_dir: Path) -
                 workdir=c.workspace,
                 timeout_s=ctx.site.limit("execute_timeout_s"),
                 log_dir=log_dir,
+                variant="think" if ctx.site.model(c.model).thinking == THINKING_TOGGLE else "",
             )
         except Exception as exc:
             c.failure = "engine error: %s" % (str(exc) or exc.__class__.__name__)
             return
         c.engine_ok = bool(run.ok)
+        if run.error:
+            # The agent never started, so whatever the checks say is not about its work.
+            c.failure = _engine_problem(run)
+            return
         try:
             report = ctx.checker(task, c.workspace)
             c.checks_text = report.summary()
@@ -246,38 +254,48 @@ def _engine_problem(run: EngineResult) -> str:
     return "agent exit code %s" % run.returncode
 
 
-def _save_patch(ctx: RunContext, c: _Candidate, task_dir: Path) -> None:
-    cand_git = ctx.git_for(c.worktree)
-    if cand_git is None:
-        raise GitError("candidate worktree is not a git repository: %s" % c.worktree)
-    dest = task_dir / ("cand-%s.patch" % c.letter)
-    if cand_git.save_patch(dest):
-        c.patch = dest
+def _record_changes(c: _Candidate, task_dir: Path) -> None:
+    """Save what the candidate produced (git mode: as a patch) and note whether there is anything."""
+    if c.git is not None:
+        dest = task_dir / ("cand-%s.patch" % c.letter)
+        # From the starting commit, so work the candidate committed is in the patch as well.
+        if c.git.save_patch(dest, base=c.base):
+            c.patch = dest
+        c.changed = c.patch is not None
+    else:
+        c.changed = any(p.is_file() for p in c.workspace.rglob("*"))
+    if c.checks_ok and not c.changed:
+        c.failure = NO_CHANGES
 
 
 def _summary(c: _Candidate) -> str:
     """What the candidate produced: its patch in git mode, else its files with sizes."""
-    if c.worktree is not None:
-        # Without a patch nothing changed; the worktree's files are the repository's, not the candidate's.
-        text = c.patch.read_text(encoding="utf-8", errors="replace") if c.patch is not None else ""
+    if c.patch is not None:
+        text = c.patch.read_text(encoding="utf-8", errors="replace")
     else:
         files = sorted(p for p in c.workspace.rglob("*") if p.is_file())
         text = "\n".join("- %s (%d bytes)" % (p.relative_to(c.workspace).as_posix(), p.stat().st_size) for p in files)
-    if not text.strip():
-        return "(no changes)"
     if len(text) > SUMMARY_MAX_CHARS:
         text = text[:SUMMARY_MAX_CHARS] + "\n...(cut)..."
     return text
 
 
-def _judge(task: Task, ctx: RunContext, task_dir: Path, passing: List[_Candidate]) -> Tuple[Optional[_Candidate], str]:
-    """Ask the judge to compare. Returns (the picked candidate or None, the judge's text or why there is none)."""
+def _judge(
+    task: Task, ctx: RunContext, task_dir: Path, passing: List[_Candidate]
+) -> Tuple[Optional[_Candidate], str, str]:
+    """Ask the judge to compare.
+
+    Returns (the picked candidate or None, the text for ``comparison.md``, why the judgment failed or "").
+    """
     sections = ["## Candidate %s\nFolder: %s\n\n%s" % (c.letter, c.workspace, _summary(c)) for c in passing]
-    prompt = assets.fill(
-        assets.read_text("prompts/compare.md"),
-        letters=", ".join(c.letter for c in passing),
-        task=brief.task_block(task),
-        candidates="\n\n".join(sections),
+    values: Dict[str, str] = {
+        "letters": ", ".join(c.letter for c in passing),
+        "task": brief.task_block(task),
+        "candidates": "\n\n".join(sections),
+    }
+    # One pass, so a placeholder written inside the task or inside a candidate's files stays as it is.
+    prompt = _PLACEHOLDER_RE.sub(
+        lambda found: values.get(found.group(1), found.group(0)), assets.read_text("prompts/compare.md")
     )
     try:
         run = ctx.engine.run_agent(
@@ -289,26 +307,26 @@ def _judge(task: Task, ctx: RunContext, task_dir: Path, passing: List[_Candidate
             log_dir=task_dir / "judge",
         )
     except Exception as exc:
-        return None, "judge error: %s" % (str(exc) or exc.__class__.__name__)
+        problem = "engine error: %s" % (str(exc) or exc.__class__.__name__)
+        return None, "판정 모델 실행이 실패했습니다: %s." % problem, problem
+    text = (run.text or verdict.normalize(run.raw_stdout)).strip()
+    if not run.ok:
+        note = "판정 모델 실행이 실패했습니다: %s. 아래 답은 판정에 쓰지 않았습니다." % _failure_cause(run)
+        return None, (note + "\n\n" + text).strip(), _engine_problem(run)
     value = verdict.parse_marker(run.text, "WINNER") or verdict.parse_marker(run.raw_stdout, "WINNER") or ""
     found = _WINNER_RE.fullmatch(value.strip())
     letter = found.group(1).upper() if found else ""
     picked = next((c for c in passing if c.letter == letter), None)
-    text = run.text or verdict.normalize(run.raw_stdout)
-    if not text.strip():
-        text = "판정 모델을 실행했지만 답을 받지 못했습니다: %s." % _no_answer_cause(run)
-    return picked, text
+    return picked, text or "판정 모델이 빈 답을 돌려주었습니다.", ""
 
 
-def _no_answer_cause(run: EngineResult) -> str:
-    """Why the judge session left no text, in the language of ``comparison.md``."""
+def _failure_cause(run: EngineResult) -> str:
+    """``_engine_problem`` in the language of ``comparison.md``."""
     if run.timed_out:
         return "제한 시간을 넘겼습니다"
     if run.error:
         return "실행 오류 (%s)" % run.error
-    if not run.ok:
-        return "종료 코드 %s" % run.returncode
-    return "빈 답을 돌려주었습니다"
+    return "종료 코드 %s" % run.returncode
 
 
 def _apply(winner: _Candidate, git: Optional[GitWorkspaceProtocol], workdir: Path) -> None:
@@ -331,7 +349,7 @@ def _comparison_text(
     judge_text: str,
     picked: Optional[_Candidate],
     human: bool,
-    unparseable: bool,
+    judge_state: str,
 ) -> str:
     lines = ["# 후보 비교: %s" % (task.title or task.id), "", "## 후보", ""]
     lines += ["| 후보 | 모델 | 접근 지시 | 검사 | 결과물 |", "|---|---|---|---|---|"]
@@ -339,7 +357,7 @@ def _comparison_text(
         # A worktree is removed after the run, so only its patch is worth pointing at.
         if c.patch is not None:
             output = str(c.patch)
-        elif c.worktree is not None:
+        elif not c.changed:
             output = "변경 없음"
         else:
             output = str(c.workspace)
@@ -355,20 +373,24 @@ def _comparison_text(
     if judge_text.strip():
         lines.append(judge_text.strip())
     else:
-        lines.append("검사를 통과한 후보가 둘 이상일 때만 비교합니다. 이번에는 비교하지 않았습니다.")
+        lines.append("검사를 통과하고 변경을 만든 후보가 둘 이상일 때만 비교합니다. 이번에는 비교하지 않았습니다.")
 
     lines += ["", "## 선택", ""]
     if picked is None:
-        lines.append("- 검사를 통과한 후보가 없습니다. 반영한 것이 없습니다.")
+        lines.append("- 검사를 통과하고 변경을 만든 후보가 없습니다. 반영한 것이 없습니다.")
     elif human:
         lines.append("- 사람의 선택을 기다립니다. 반영한 것이 없습니다.")
-        if unparseable:
+        if judge_state == JUDGE_FAILED:
+            lines.append("- 판정 모델 실행이 실패해 추천이 없습니다.")
+        elif judge_state == JUDGE_UNPARSEABLE:
             lines.append("- 판정 모델의 답에서 추천을 읽지 못했습니다.")
         else:
             lines.append("- 판정 모델의 추천: 후보 %s" % picked.letter)
         lines.append("- 고른 후보의 결과물(위 표의 패치 파일 또는 폴더)을 작업 폴더에 직접 반영하세요.")
     else:
-        if unparseable:
+        if judge_state == JUDGE_FAILED:
+            lines.append("- 판정 모델 실행이 실패해, 검사를 통과한 첫 후보를 골랐습니다.")
+        elif judge_state == JUDGE_UNPARSEABLE:
             lines.append("- 판정 모델의 답에서 선택을 읽지 못해, 검사를 통과한 첫 후보를 골랐습니다.")
         lines.append("- 채택: 후보 %s (%s)" % (picked.letter, picked.model))
     return "\n".join(lines) + "\n"

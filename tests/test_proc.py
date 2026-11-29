@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from typing import Dict, List, Union
 from unittest import mock
 
 from llmmanager import proc
@@ -40,6 +42,58 @@ import os
 raw = __import__("nt").environ if os.name == "nt" else os.environ
 print(sorted("%s=%s" % (k, v) for k, v in raw.items() if k.upper() == "LLMM_MIXED_VAR"))
 """
+
+
+TOOL = "llmm-shim-tool"
+
+
+def make_tool(folder: Path) -> Path:
+    """Install TOOL in ``folder`` the way npm does: a .cmd shim on Windows, a script elsewhere."""
+    folder.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        path = folder / (TOOL + ".cmd")
+        path.write_bytes(b"@echo off\r\necho shim-ran %1\r\n")
+    else:
+        path = folder / TOOL
+        path.write_bytes(b"#!/bin/sh\necho shim-ran $1\n")
+        path.chmod(0o755)
+    return path
+
+
+ARGS_TOOL = "llmm-args-tool"
+
+# Prints the arguments it received, as JSON.
+SHOW_ARGS = "import json, sys\nprint(json.dumps(sys.argv[1:]))\n"
+
+# Writes its pid to the file named by argv[1], then sleeps.
+PID_SLEEPER = "import os, sys, time\nopen(sys.argv[1], 'w').write(str(os.getpid()))\ntime.sleep(60)\n"
+
+
+def make_python_tool(folder: Path, code: str, name: str = ARGS_TOOL) -> Path:
+    """Install ``name`` in ``folder`` as npm installs a Node tool: a shim that hands its arguments to a script.
+
+    The shim finds the interpreter through LLMM_TEST_PYTHON (see ``tool_env``) and the script
+    next to itself, so its own text is plain ASCII whatever the folders are called.
+    """
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / (name + ".py")).write_bytes(code.encode("utf-8"))
+    if os.name == "nt":
+        path = folder / (name + ".cmd")
+        path.write_bytes(('@echo off\r\n"%%LLMM_TEST_PYTHON%%" "%%~dp0%s.py" %%*\r\n' % name).encode("ascii"))
+    else:
+        path = folder / name
+        path.write_bytes(('#!/bin/sh\nexec "$LLMM_TEST_PYTHON" "$0.py" "$@"\n').encode("ascii"))
+        path.chmod(0o755)
+    return path
+
+
+def path_with(folder: Union[Path, str]) -> str:
+    return str(folder) + os.pathsep + os.environ.get("PATH", "")
+
+
+def tool_env(folder: Union[Path, str]) -> Dict[str, str]:
+    """The environment that finds and runs a tool made by ``make_python_tool`` in ``folder``."""
+    return {"PATH": path_with(folder), "LLMM_TEST_PYTHON": PY}
 
 
 def pid_alive(pid: int) -> bool:
@@ -114,6 +168,22 @@ class RunBasicsTest(TempDirCase):
         self.assertIn("no-such-folder", result.error)
         self.assertFalse(result.ok)
 
+    def test_unreadable_cwd_returns_error_without_raising(self) -> None:
+        # What Path.is_dir() does before Python 3.12 when a parent folder cannot be entered.
+        with mock.patch.object(Path, "is_dir", side_effect=PermissionError(13, "Permission denied")):
+            result = proc.run([PY, "-c", "print('hi')"], cwd=self.tmp / "locked" / "work")
+        self.assertIsNone(result.returncode)
+        self.assertIn("work", result.error)
+        self.assertIn("Permission denied", result.error)
+        self.assertFalse(result.ok)
+
+    def test_cwd_with_a_nul_byte_returns_error_without_raising(self) -> None:
+        for cwd in (Path("bad\0folder"), "bad\0folder"):
+            result = proc.run([PY, "-c", "print('hi')"], cwd=cwd)
+            self.assertIsNone(result.returncode)
+            self.assertTrue(result.error)
+            self.assertFalse(result.ok)
+
     def test_empty_command_returns_error_without_raising(self) -> None:
         result = proc.run([])
         self.assertIsNone(result.returncode)
@@ -162,6 +232,201 @@ class RunBasicsTest(TempDirCase):
         code = "import sys; sys.stdout.buffer.write('\\ud55c\\uae00'.encode('utf-8'))"
         result = proc.run([PY, "-c", code])
         self.assertEqual(result.stdout, "한글")
+
+
+class CommandLookupTest(TempDirCase):
+    def test_tool_installed_as_a_shim_is_found_by_name(self) -> None:
+        make_tool(self.tmp / "bin")
+        result = proc.run([TOOL, "one"], env={"PATH": path_with(self.tmp / "bin")})
+        self.assertEqual(result.error, "")
+        self.assertTrue(result.ok, result)
+        self.assertEqual(result.stdout, "shim-ran one\n")
+        self.assertEqual(result.argv, [TOOL, "one"])
+
+    @unittest.skipUnless(os.name == "nt", "Windows spells the variable Path")
+    def test_search_path_is_read_under_any_spelling_on_windows(self) -> None:
+        make_tool(self.tmp / "bin")
+        result = proc.run([TOOL, "one"], env={"Path": path_with(self.tmp / "bin")})
+        self.assertTrue(result.ok, result)
+        self.assertEqual(result.stdout, "shim-ran one\n")
+
+    def test_tool_found_through_a_relative_folder_starts_in_another_cwd(self) -> None:
+        make_tool(self.tmp / "bin")
+        (self.tmp / "work").mkdir()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(str(self.tmp))
+        result = proc.run([TOOL, "one"], cwd=self.tmp / "work", env={"PATH": path_with("bin")})
+        self.assertTrue(result.ok, result)
+        self.assertEqual(result.stdout, "shim-ran one\n")
+
+    def test_explicit_path_is_used_as_given(self) -> None:
+        tool = make_tool(self.tmp / "bin")
+        env = {"PATH": path_with(self.tmp / "bin")}
+        result = proc.run([str(tool), "one"], env=env)
+        self.assertTrue(result.ok, result)
+        self.assertEqual(result.stdout, "shim-ran one\n")
+        missing = self.tmp / "elsewhere" / TOOL  # the name is on PATH, this path is not a file
+        result = proc.run([str(missing), "one"], env=env)
+        self.assertIsNone(result.returncode)
+        self.assertIn("command not found", result.error)
+        self.assertIn("elsewhere", result.error)
+
+    def test_relative_explicit_path_is_not_looked_up(self) -> None:
+        tool = make_tool(self.tmp / "bin")
+        (self.tmp / "work").mkdir()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(str(self.tmp))
+        relative = os.path.join("bin", tool.name)
+        result = proc.run([relative, "one"])
+        self.assertTrue(result.ok, result)
+        self.assertEqual(result.stdout, "shim-ran one\n")
+        # The same path from a folder where it does not lead to the tool: it is passed on as it
+        # is, not turned into the absolute path of the file found from this process's folder.
+        result = proc.run([relative, "one"], cwd=self.tmp / "work")
+        self.assertFalse(result.ok, result)
+        self.assertNotIn("shim-ran", result.stdout)
+        self.assertEqual(result.argv, [relative, "one"])
+
+    def test_missing_explicit_path_to_a_shim_is_command_not_found(self) -> None:
+        missing = self.tmp / "elsewhere" / (TOOL + ".cmd")
+        result = proc.run([str(missing), "one"])
+        self.assertIsNone(result.returncode)
+        self.assertIn("command not found", result.error)
+        self.assertIn("elsewhere", result.error)
+
+    def test_search_path_name_is_case_sensitive_off_windows(self) -> None:
+        # Linux has two different variables here; only PATH is the search path.
+        lower = make_tool(self.tmp / "lower")
+        upper = make_tool(self.tmp / "upper")
+        env = {"path": str(lower.parent), "PATH": str(upper.parent)}
+        with mock.patch.object(os, "name", "posix"):
+            found = proc._resolve(TOOL, env)
+        self.assertEqual(os.path.normcase(found), os.path.normcase(os.path.abspath(str(upper))))
+
+    @unittest.skipIf(os.name == "nt", "Windows has one search path variable under any spelling")
+    def test_lower_case_path_variable_is_not_the_search_path(self) -> None:
+        make_python_tool(self.tmp / "lower", "print('ran-from-lower')")
+        make_python_tool(self.tmp / "upper", "print('ran-from-upper')")
+        env = {"path": str(self.tmp / "lower"), "PATH": path_with(self.tmp / "upper"), "LLMM_TEST_PYTHON": PY}
+        with mock.patch.dict(os.environ, env, clear=True):  # "path" comes first in the environment
+            result = proc.run([ARGS_TOOL])
+        self.assertTrue(result.ok, result)
+        self.assertEqual(result.stdout, "ran-from-upper\n")
+
+
+# Characters cmd.exe gives a meaning to. None of them may change on the way through a shim.
+SPECIAL_ARGS = [
+    "plain",
+    "",
+    "two words",
+    "print 100%LLMM_SHIM_VAR% done",
+    "%LLMM_SHIM_VAR%",
+    "%PATH%",
+    "50%",
+    "%",
+    "%%",
+    "%1",
+    "%*",
+    "%~dp0",
+    "!LLMM_SHIM_VAR!",
+    "x^y",
+    "^",
+    "a&b",
+    "a|b",
+    "a<b>c",
+    "&&",
+    "2>&1",
+    'say "hi"',
+    '"',
+    'a"b&c',
+    'a\\"b',
+    '\\\\"',
+    "trail\\",
+    "trail space\\",
+    "C:\\dir with space\\",
+    "\\",
+    "(paren)",
+    "a=b",
+    "a,b;c",
+    "tab\there",
+    "--flag=va lue",
+    "*.py",
+    "~`'{}[]#$@+-/:?_.",
+    "한글 인자",
+    "a b^c&d|e%f",
+]
+
+
+class ShimArgumentsTest(TempDirCase):
+    """A tool installed as a .cmd shim is started by cmd.exe, which reads the command line its own way."""
+
+    def show(self, args: List[str], folder: str = "bin") -> ProcResult:
+        make_python_tool(self.tmp / folder, SHOW_ARGS)
+        with mock.patch.dict(os.environ, {"LLMM_SHIM_VAR": "expanded"}):
+            return proc.run([ARGS_TOOL] + args, env=tool_env(self.tmp / folder), timeout=60)
+
+    def assert_received(self, args: List[str], folder: str = "bin") -> None:
+        result = self.show(args, folder)
+        self.assertEqual(result.error, "")
+        self.assertTrue(result.ok, result)
+        self.assertEqual(json.loads(result.stdout), args)
+        self.assertEqual(result.argv, [ARGS_TOOL] + args)
+
+    def test_special_characters_reach_the_tool_unchanged(self) -> None:
+        self.assert_received(SPECIAL_ARGS)
+
+    def test_each_special_argument_alone_reaches_the_tool_unchanged(self) -> None:
+        # Alone, the argument is also the end of the command line.
+        for arg in SPECIAL_ARGS:
+            with self.subTest(arg=arg):
+                self.assert_received([arg])
+
+    def test_no_arguments(self) -> None:
+        self.assert_received([])
+
+    def test_shim_in_a_folder_with_special_characters(self) -> None:
+        for folder in ("b in", "p%LLMM_SHIM_VAR%q", "100%", "a&b (x)", "a^b", "a!b", "한글"):
+            with self.subTest(folder=folder):
+                self.assert_received(["one", "two words", "%LLMM_SHIM_VAR%"], folder)
+
+    def test_multi_line_argument_to_a_program_reaches_it_unchanged(self) -> None:
+        script = self.tmp / "show.py"
+        script.write_bytes(SHOW_ARGS.encode("utf-8"))
+        args = ["Do step one.\nThen do step two.", "a\r\nb"]
+        result = proc.run([PY, str(script)] + args)
+        self.assertTrue(result.ok, result)
+        self.assertEqual(json.loads(result.stdout), args)
+
+    @unittest.skipUnless(os.name == "nt", "only cmd.exe cuts the command line at a line break")
+    def test_line_break_in_an_argument_to_a_shim_is_an_error_not_a_cut(self) -> None:
+        for text in ("Do step one.\nThen do step two.", "a\r\nb", "a\rb", "\n"):
+            with self.subTest(text=text):
+                result = self.show(["run", "--agent", "llmm-worker", text])
+                self.assertIsNone(result.returncode)
+                self.assertFalse(result.ok)
+                self.assertFalse(result.timed_out)
+                self.assertIn(ARGS_TOOL, result.error)
+                self.assertIn("argument 4", result.error)
+                self.assertIn("line break", result.error)
+                self.assertEqual(result.stdout, "")  # the tool was not started with a part of it
+                self.assertEqual(result.argv, [ARGS_TOOL, "run", "--agent", "llmm-worker", text])
+
+    @unittest.skipIf(os.name == "nt", "cmd.exe cannot pass a line break on")
+    def test_multi_line_argument_to_a_script_tool_reaches_it_unchanged(self) -> None:
+        self.assert_received(["Do step one.\nThen do step two.", "a\r\nb"])
+
+    def test_exit_code_of_a_shim_is_kept(self) -> None:
+        make_python_tool(self.tmp / "bin", "import sys\nprint('partial')\nsys.exit(7)\n")
+        result = proc.run([ARGS_TOOL, "two words"], env=tool_env(self.tmp / "bin"))
+        self.assertEqual(result.returncode, 7)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.stdout, "partial\n")
+
+    def test_shim_reads_input_text(self) -> None:
+        make_python_tool(self.tmp / "bin", "import sys\nsys.stdout.write(sys.stdin.read().upper())\n")
+        result = proc.run([ARGS_TOOL], env=tool_env(self.tmp / "bin"), input_text="fed in")
+        self.assertTrue(result.ok, result)
+        self.assertEqual(result.stdout, "FED IN")
 
 
 class StdinTest(TempDirCase):
@@ -253,6 +518,17 @@ class TimeoutTest(TempDirCase):
         self.assertIsNone(result.returncode)
         pid = self.read_pid(pid_file)
         self.assertTrue(wait_gone(pid), "detached process %d survived the timeout" % pid)
+
+    def test_timeout_kills_a_tool_started_through_a_shim(self) -> None:
+        make_python_tool(self.tmp / "bin", PID_SLEEPER)
+        pid_file = self.tmp / "tool.pid"
+        started = time.monotonic()
+        result = proc.run([ARGS_TOOL, str(pid_file)], env=tool_env(self.tmp / "bin"), timeout=5)
+        self.assertLess(time.monotonic() - started, 25)
+        self.assertTrue(result.timed_out)
+        self.assertIsNone(result.returncode)
+        pid = self.read_pid(pid_file)
+        self.assertTrue(wait_gone(pid), "tool %d survived the timeout" % pid)
 
     def test_background_process_holding_the_output_does_not_block(self) -> None:
         # The command itself exits at once; a process it left behind keeps stdout open.
