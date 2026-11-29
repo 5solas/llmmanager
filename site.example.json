@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "models": {
+    "strong": {
+      "provider_id": "corp",
+      "base_url": "http://CHANGE-ME:8000/v1",
+      "api_key_env": "CORP_LLM_API_KEY",
+      "model_id": "nemotron-3.5-super-vl",
+      "display_name": "Nemotron 3.5 Super VL",
+      "family": "nemotron",
+      "context": 131072,
+      "output": 16384,
+      "image_input": true,
+      "thinking": "toggle",
+      "sampling": { "temperature": 1.0, "top_p": 0.95 }
+    },
+    "fast": {
+      "provider_id": "corp",
+      "base_url": "http://CHANGE-ME:8000/v1",
+      "api_key_env": "CORP_LLM_API_KEY",
+      "model_id": "gemma-4-26b",
+      "display_name": "Gemma 4 26B",
+      "family": "gemma",
+      "context": 131072,
+      "output": 8192,
+      "image_input": true,
+      "thinking": "off",
+      "sampling": { "temperature": 1.0, "top_p": 0.95, "top_k": 64 }
+    }
+  },
+  "roles": {
+    "plan": "strong",
+    "execute": "strong",
+    "review": "opposite",
+    "explore": "fast",
+    "title": "fast",
+    "compaction": "auto",
+    "vision": "strong",
+    "delegate": "strong"
+  },
+  "limits": {
+    "max_attempts": 3,
+    "attempt_order": ["strong", "strong", "fast"],
+    "execute_timeout_s": 1800,
+    "review_timeout_s": 600,
+    "check_timeout_s": 900,
+    "plan_timeout_s": 900,
+    "agent_steps": 60,
+    "concurrency": 2,
+    "hermes_max_turns": 150,
+    "hermes_delegation_max_iterations": 60
+  },
+  "engines": {
+    "opencode": {
+      "command": ["opencode", "run", "--agent", "{agent}", "--model", "{model}", "--format", "json", "--auto", "{prompt}"],
+      "prompt_mode": "file-reference",
+      "output": "json-lines"
+    }
+  },
+  "paths": {
+    "opencode_dir": "~/.config/opencode",
+    "opencode_config": "~/.config/opencode/opencode.jsonc",
+    "hermes_dir": "~/.hermes",
+    "omo_dir": "~/.omo",
+    "skills_dir": "~/.agents/skills",
+    "state_dir": "~/.llmmanager"
+  },
+  "omo": { "refs": {} },
+  "queue_dir": "queue",
+  "runs_dir": "runs"
+}
