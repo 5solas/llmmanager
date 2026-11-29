@@ -13,6 +13,7 @@
 ## 빠른 시작
 
 ```bash
+pip install -e .
 cp site.example.json site.json
 # site.json에 사내 서버 주소, 모델 ID, 컨텍스트 한도, API 키 환경변수 이름을 적습니다.
 python -m llmmanager probe
@@ -25,9 +26,11 @@ python -m llmmanager run
 python -m llmmanager report
 ```
 
-Windows PowerShell에서는 첫 줄 대신 `Copy-Item site.example.json site.json`을 사용합니다.
+Windows PowerShell에서는 `cp` 대신 `Copy-Item site.example.json site.json`을 사용합니다.
 
-모든 명령은 이 저장소를 받은 최상위 폴더에서 실행합니다. `python -m llmmanager`는 이 폴더에서만 찾아지고(다른 폴더에서는 `PYTHONPATH` 설정 필요), `queue/`와 `runs/`는 명령을 실행한 폴더 아래에 만들어집니다. 작업할 프로젝트 저장소는 작업 파일의 `workdir:`에 절대 경로로 적습니다. `workdir:`가 없는 작업은 `run`을 실행한 폴더, 곧 이 저장소 안에서 작업합니다. 프로젝트 폴더에서 명령을 실행해야 할 때의 준비는 [docs/usage-ko.md](docs/usage-ko.md) 1.7절에 있습니다.
+체크아웃 폴더에서 `pip install -e .`로 설치하면 어느 폴더에서나 `python -m llmmanager ...`와 `llmmanager ...` 명령을 바로 실행할 수 있습니다. `setuptools`가 없는 오프라인 환경에서는 `PYTHONPATH` 환경변수를 체크아웃 폴더로 영구 설정합니다([docs/usage-ko.md](docs/usage-ko.md) 1.1절).
+
+`--site`를 생략하면 현재 폴더의 `site.json`, `LLMMANAGER_SITE` 환경변수에 적은 파일, `llmmanager` 패키지 옆(체크아웃 폴더)의 `site.json` 순으로 찾으므로 프로젝트 폴더에서도 `--site` 없이 실행할 수 있습니다. `queue/`와 `runs/`는 명령을 실행한 폴더 아래에 만들어지며, 대기열 작업 파일에는 작업할 프로젝트 폴더를 `workdir:`에 절대 경로로 적는 것을 권장합니다.
 
 ## 명령 목록
 
@@ -42,7 +45,7 @@ Windows PowerShell에서는 첫 줄 대신 `Copy-Item site.example.json site.jso
 | `python -m llmmanager verify TASK.md [--site F] [--workdir DIR]` | 에이전트 실행 없이 작업 파일의 산출물(`Deliverables`)과 검사 명령(`Checks`)만 확인합니다. |
 | `python -m llmmanager status [--site F] [--run ID]` | 최근 또는 지정한 실행의 상태와 통과·실패 건수를 출력합니다. |
 | `python -m llmmanager report [--site F] [--run ID]` | 최근 또는 지정한 실행의 한국어 결과 보고서(`report.md`)를 출력합니다. |
-| `python -m llmmanager feedback [--site F] [--run ID] [--out FILE] [--include-logs] [--no-probe]` | 호스트와 키를 가린 개선용 피드백 묶음을 만듭니다. `--no-probe`를 주지 않으면 두 모델 서버에 점검 요청을 보내 결과를 넣습니다. 실패 사유의 문장과 실패한 작업의 로그 끝부분은 `--include-logs`를 줄 때만 넣습니다. `--out`이 없으면 현재 폴더에 `feedback-<실행_ID>.txt`로 저장합니다. |
+| `python -m llmmanager feedback [--site F] [--run ID] [--out FILE] [--include-logs] [--no-probe]` | 호스트와 키를 가린 개선용 피드백 묶음을 만듭니다(`--include-logs`로 실패 로그 포함, `--no-probe`로 서버 점검 생략). |
 | `python -m llmmanager compete TASK.md [--site F] [--workdir DIR] [--candidates N] [--pick model\|human]` | 후보 N개를 병렬로 만들어 검사 통과 후보끼리 비교한 뒤 하나를 고릅니다. |
 | `python -m llmmanager refine TASK.md [--site F] [--workdir DIR] [--rounds N]` | 초안 작성, 반대 모델 결함 지적, 수정을 최대 N회 반복합니다. |
 | `python -m llmmanager vote TASK.md [--site F] [--workdir DIR] [--samples N]` | 짧은 답이 필요한 질문을 독립 세션 N번에 물어 과반 일치 여부를 판정합니다. |

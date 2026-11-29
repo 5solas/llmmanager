@@ -352,8 +352,9 @@ class E2ERunTests(unittest.TestCase):
             ["run", "--site", str(site_path), "--skip-preflight"],
             scenario=[{"write": {"base.txt": "OVERWRITTEN"}, "say": "DONE"}],
         )
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
         self.assertIn("skipped: 1", out)
+        self.assertIn("no task passed", out.lower())
         assert scenario_path is not None
         self.assertEqual(_read_calls(scenario_path), [])
         self.assertEqual((repo / "base.txt").read_text(encoding="utf-8"), "user uncommitted edit\n")
@@ -583,6 +584,54 @@ class E2ERunTests(unittest.TestCase):
         self.assertIn("passed: 1", out)
         self.assertTrue((queue_dir / "done" / "001-a.md").is_file())
         self.assertEqual(_git(repo, "status", "--porcelain", "--untracked-files=all"), "")
+
+    @unittest.skipUnless(GIT_AVAILABLE, "git is not installed")
+    def test_repo_left_on_different_run_branch_skips_its_tasks_and_runs_other_repos(self) -> None:
+        repo_a = self.root / "repo_left_on_old_run"
+        _init_repo(repo_a)
+        _git(repo_a, "checkout", "-b", "llmmanager/20261130-000001")
+
+        repo_b = self.root / "repo_clean_other"
+        orig_b, _ = _init_repo(repo_b)
+
+        site_path = self._setup_site()
+        queue_dir = self.harness_dir / "queue"
+        self._write_ready_task(
+            queue_dir,
+            "001-stuck.md",
+            "---\nid: 001-stuck\nworkdir: %s\n---\n# Stuck repo\n\n## Goal\nWrite x.\n\n"
+            "## Checks\n%s -c \"print('ok')\"\n" % (repo_a, sys.executable),
+        )
+        self._write_ready_task(
+            queue_dir,
+            "002-good.md",
+            "---\nid: 002-good\nworkdir: %s\n---\n# Clean repo\n\n## Goal\nWrite y.txt.\n\n"
+            "## Deliverables\n- y.txt\n\n## Checks\n%s -c \"assert open('y.txt').read().strip() == 'ok'\"\n"
+            % (repo_b, sys.executable),
+        )
+
+        # One skipped (left on old run branch) and one passed -> exit 0.
+        code, out, err, _ = self._run_cli(
+            ["run", "--site", str(site_path), "--skip-preflight"],
+            scenario=[{"write": {"y.txt": "ok\n"}, "say": "DONE"}],
+        )
+        self.assertEqual(code, 0, err + "\n" + out)
+        self.assertIn("passed: 1", out)
+        self.assertIn("skipped: 1", out)
+        self.assertIn("llmmanager/20261130-000001", out)
+        self.assertTrue((queue_dir / "ready" / "001-stuck.md").is_file())
+        self.assertTrue((queue_dir / "done" / "002-good.md").is_file())
+        self.assertEqual(_git(repo_a, "symbolic-ref", "--short", "HEAD").strip(), "llmmanager/20261130-000001")
+        self.assertEqual(_git(repo_b, "symbolic-ref", "--short", "HEAD").strip(), orig_b)
+
+        # Now only 001-stuck remains -> 0 passed, 1 skipped -> exit 1 with message.
+        code, out, err, _ = self._run_cli(
+            ["run", "--site", str(site_path), "--skip-preflight"],
+            scenario=[{"say": "DONE"}],
+        )
+        self.assertEqual(code, 1, err + "\n" + out)
+        self.assertIn("skipped: 1", out)
+        self.assertIn("no task passed", out.lower())
 
 
 if __name__ == "__main__":

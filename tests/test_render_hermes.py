@@ -635,6 +635,30 @@ class DocTests(unittest.TestCase):
         self.assertIn("~/.hermes/skills/llmmanager/llmmanager-run/SKILL.md", content)
         self.assertNotIn("{{", content)
 
+    def test_cron_workdir_is_the_folder_that_holds_the_queue(self):
+        # `python -m llmmanager run` finds the queue and runs folders from the folder it starts in.
+        content = self.artifacts["hermes/cron-examples.md"].content
+        command = next(line for line in content.splitlines() if line.startswith("hermes cron create"))
+        workdir = re.search(r"--workdir (\S+)", command).group(1)
+        self.assertNotIn("project", workdir)
+        self.assertIn("\ncd %s\n" % workdir, content)
+        self.assertIn("--workdir <대기열 폴더", content)
+        for text in ("`queue_dir`", "`runs_dir`", "명령을 시작한 폴더"):
+            self.assertIn(text, content)
+
+    def test_cron_examples_say_the_tool_must_be_importable_for_hermes(self):
+        content = self.artifacts["hermes/cron-examples.md"].content
+        (line,) = [line for line in content.splitlines() if "PYTHONPATH" in line]
+        self.assertIn("`pip install -e .`", line)
+        self.assertIn("Hermes", line)
+        self.assertIn("INSTALL.md", line)
+
+    def test_cron_examples_say_task_files_name_their_own_work_folders(self):
+        content = self.artifacts["hermes/cron-examples.md"].content
+        (line,) = [line for line in content.splitlines() if "`workdir:`" in line]
+        self.assertIn("작업 파일", line)
+        self.assertIn("절대 경로", line)
+
     def test_cron_examples_follow_the_hermes_dir_path(self):
         site = make_site({"paths": {"hermes_dir": "/srv/hermes"}})
         content = by_relpath(hermes.build(site))["hermes/cron-examples.md"].content

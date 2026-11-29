@@ -372,6 +372,48 @@ class InstallDocTest(unittest.TestCase):
         text = installdoc.build(site, []).content
         self.assertIn("--model %s" % site.opencode_model_ref("fast"), text)
 
+    def before_use_section(self):
+        """The step that makes the tool usable from a project folder, without its heading line."""
+        (heading,) = [line for line in self.text.splitlines() if line.startswith("## 에이전트를 쓰기 전에")]
+        return self.text.split("\n%s\n" % heading, 1)[1].split("\n## ", 1)[0]
+
+    def test_step_before_the_agents_are_used_comes_after_installing_and_before_the_checks(self):
+        section = self.before_use_section()
+        start = self.text.index(section)
+        self.assertLess(self.text.index("\n## 수동 방법\n"), start)
+        self.assertLess(start, self.text.index("\n## 설치 후 확인\n"))
+        self.assertIn("프로젝트 폴더", section)
+        self.assertIn("python -m llmmanager", section)
+
+    def test_step_before_the_agents_are_used_gives_the_install_and_the_pythonpath_way(self):
+        section = self.before_use_section()
+        lines = section.splitlines()
+        pip = lines.index("pip install -e .")
+        (setx,) = [index for index, line in enumerate(lines) if line.startswith('setx PYTHONPATH "')]
+        (export,) = [index for index, line in enumerate(lines) if line.startswith('export PYTHONPATH="')]
+        self.assertLess(pip, setx)
+        self.assertLess(pip, export)
+        headings = [line for line in lines if line.startswith("### ")][:2]
+        self.assertIn("권장", headings[0])
+        self.assertIn("대안", headings[1])
+        self.assertLess(lines.index(headings[0]), pip)
+        self.assertLess(pip, lines.index(headings[1]))
+        self.assertLess(lines.index(headings[1]), min(setx, export))
+        # The recommended way can fail where pip cannot fetch setuptools.
+        (caveat,) = [line for line in lines[pip : lines.index(headings[1])] if "setuptools" in line]
+        self.assertIn("대안", caveat)
+        self.assertIn("~/.bashrc", section)
+
+    def test_step_before_the_agents_are_used_says_where_the_site_file_is_looked_up(self):
+        section = self.before_use_section()
+        numbered = [line for line in section.splitlines() if line[:1].isdigit() and line[1:3] == ". "]
+        self.assertEqual(len(numbered), 4, numbered)
+        for line, text in zip(numbered, ("`--site", "현재 폴더", "`LLMMANAGER_SITE`", "도구 폴더")):
+            self.assertIn(text, line)
+        for line in numbered[1:]:
+            if "LLMMANAGER_SITE" not in line:
+                self.assertIn("`site.json`", line)
+
     def test_restore_command(self):
         self.assertIn("python -m llmmanager restore", self.text)
 

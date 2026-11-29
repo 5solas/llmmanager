@@ -164,6 +164,11 @@ def _compete(
         except BaseException:
             # An interrupt: drop the candidates that have not started and do not wait for the running ones.
             pool.shutdown(wait=False, cancel_futures=True)
+            # Kill the running sessions here, before the worktrees are removed below: Windows cannot
+            # delete a folder a process still works in. Imported here to keep this module free of it.
+            from llmmanager import proc
+
+            proc.kill_all()
             raise
         pool.shutdown()
 

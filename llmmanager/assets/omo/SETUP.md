@@ -43,6 +43,9 @@ omo doctor --models
 
 두 모델이 2번의 이름으로 나오는지 확인합니다.
 
+기존 `omo.jsonc`에서 llmmanager가 관리하는 에이전트나 카테고리(5번 참고) 항목에 `model` 키가 이미 있었다면, `install`은 그 키를 지우지 않고 llmmanager가 쓰는 `models` 체인 옆에 그대로 둡니다.
+둘이 함께 있을 때 어느 쪽이 쓰이는지는 문서에 없습니다. 설치한 뒤 예전 `model` 키를 직접 지우고 `omo doctor --models`로 다시 확인합니다.
+
 ## 4. 대화형 기본 모델
 
 `omo.jsonc`의 `model_profile`은 대화형 화면에서는 적용되지 않습니다.

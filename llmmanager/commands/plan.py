@@ -33,6 +33,7 @@ def _run(args: argparse.Namespace) -> int:
     queue_dir, runs_dir = wiring.resolve_dirs(site, cwd)
     workdir = (cwd / expand_path(args.workdir)).resolve() if args.workdir else cwd.resolve()
 
+    wiring.prepare_repositories([workdir], queue_dir, runs_dir, log=print)
     run_dir = runstate.new_run_dir(runs_dir, adhoc=True)
     engine = Engine(site)
     outcome = planner.plan_request(

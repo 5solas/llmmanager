@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "llmmanager"
+version = "0.1.0"
+description = "Agent configs and a task harness for weak self-hosted models"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.scripts]
+llmmanager = "llmmanager.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["llmmanager*"]
+
+[tool.setuptools.package-data]
+llmmanager = ["assets/**/*"]

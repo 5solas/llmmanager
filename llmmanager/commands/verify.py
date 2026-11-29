@@ -6,12 +6,12 @@ import argparse
 from pathlib import Path
 
 from llmmanager import checks, taskfile
-from llmmanager.cli import EXIT_FAILED, EXIT_OK, add_site_argument, site_from_args
-from llmmanager.site import DEFAULT_LIMITS, DEFAULT_SITE_PATH, expand_path
+from llmmanager.cli import EXIT_FAILED, EXIT_OK, add_site_argument, find_site_path, site_from_args
+from llmmanager.site import DEFAULT_LIMITS, expand_path
 
 
 def _check_timeout(args: argparse.Namespace) -> int:
-    if args.site != DEFAULT_SITE_PATH or Path(args.site).exists():
+    if find_site_path(args) is not None:
         site = site_from_args(args)
         return int(site.limit("check_timeout_s"))
     return int(DEFAULT_LIMITS["check_timeout_s"])

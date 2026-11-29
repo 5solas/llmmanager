@@ -158,6 +158,9 @@ def _run_strategy(strategy_name: str, args: argparse.Namespace) -> int:
     else:
         workdir = cwd.resolve()
 
+    if not workdir.is_dir():
+        raise LlmManagerError("work folder does not exist: %s" % workdir)
+
     # For every strategy, before the run folder is made: nothing this command writes into the work
     # repository (D2) or was handed as input there may count as the user's uncommitted change.
     wiring.prepare_repositories([workdir], queue_dir, runs_dir, log=print, inputs=[task_file, Path(args.site)])

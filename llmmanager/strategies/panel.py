@@ -152,6 +152,13 @@ def run_panel(task: Task, ctx: RunContext, workdir: Path, log_dir: Path) -> Tupl
                 waiting = wait(waiting, timeout=WAIT_STEP_S).not_done
             # A skipped lens gives None only after another lens raised, and that error is raised here.
             outcomes = [future.result() for future in futures]
+        except BaseException:
+            # Leaving the pool waits for the lenses that run: kill their sessions, so that wait is short.
+            stop.set()  # first: a thread the kill frees must not start a queued lens
+            from llmmanager import proc  # imported here to keep this module free of it
+
+            proc.kill_all()
+            raise
         finally:
             stop.set()
 

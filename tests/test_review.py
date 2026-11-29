@@ -286,6 +286,23 @@ class AskVerdictTest(unittest.TestCase):
         engine = FakeEngine(EngineResult(ok=True, text="no marker here", raw_stdout=raw))
         self.assertTrue(ask(engine).passed)
 
+    def test_verdict_followed_by_more_keys_on_its_json_line_is_used(self):
+        # The text part of a JSON stream line is rarely the last key: time stamps and ids follow it.
+        raw = (
+            '{"type":"step_start","part":{"id":"prt_1"}}\n'
+            '{"type":"text","part":{"id":"prt_2","text":"REASONS:\\n- all met\\nVERDICT: PASS",'
+            '"time":{"start":1764460800000,"end":1764460801000}}}\n'
+            '{"type":"step_finish","part":{"reason":"stop"}}\n'
+        )
+        self.assertEqual(json.loads(raw.splitlines()[1])["part"]["text"], "REASONS:\n- all met\nVERDICT: PASS")
+        engine = FakeEngine(EngineResult(ok=True, text="", raw_stdout=raw))
+        verdict = ask(engine)
+        self.assertTrue(verdict.passed)
+        self.assertTrue(verdict.well_formed)
+        self.assertEqual(verdict.reasons, ["all met"])
+        self.assertEqual(verdict.raw, raw)
+        self.assertEqual(len(engine.calls), 1)
+
     def test_format_echoed_from_the_brief_is_not_a_verdict(self):
         prompt = build_review_prompt(make_task())
         echo = json.dumps({"tool": "read", "output": prompt}) + "\n" + json.dumps({"text": MALFORMED_TEXT})

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import os
 import unittest
 from typing import Any, Dict, List, Tuple
 
@@ -504,6 +505,10 @@ class AgentFileTests(unittest.TestCase):
             rules = self.planner_rules(queue_dir)
             self.assertEqual(rules[-1], {"action": "edit", "resource": "*/llmm/queue/draft/*", "effect": "allow"}, queue_dir)
             for home in ("/home/kim", "C:/Users/kim"):
+                if "\\" in queue_dir and os.sep != "\\":
+                    # Only Windows reads a backslash as a separator: elsewhere the harness takes
+                    # it as part of a folder name, so the expanded path says nothing about the rule.
+                    continue
                 draft = expand_path(queue_dir, env={HOME_ENV: home}) / "draft" / "001-add-parser.md"
                 self.assertTrue(fnmatch.fnmatchcase(draft.as_posix(), rules[-1]["resource"]), (queue_dir, home))
             # The form with "~" still matches, in case the path is compared as the agent wrote it.

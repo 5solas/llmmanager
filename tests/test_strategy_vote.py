@@ -10,6 +10,7 @@ import time
 import unittest
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from unittest import mock
 
 from llmmanager.contracts import (
     AGENT_REVIEWER,
@@ -449,6 +450,38 @@ class VoteInterruptTest(VoteTestCase):
             thread.join(timeout=10)
         self.assertEqual(sorted(call["index"] for call in engine.calls), [0, 1])
         self.assertFalse((self.task_dir / "answer.md").exists())
+
+    def test_interrupt_kills_the_running_sessions(self) -> None:
+        both_running = threading.Barrier(2)
+        release = threading.Event()
+        self.addCleanup(release.set)
+        ended: List[bool] = []
+        threads_before = set(threading.enumerate())
+
+        def interrupting() -> str:
+            both_running.wait(timeout=10)
+            time.sleep(0.3)  # let the main thread start waiting for the samples
+            _thread.interrupt_main()
+            ended.append(release.wait(timeout=5))  # stays blocked: the fake kill below ends nothing
+            return reply("yes")
+
+        def blocked() -> str:
+            both_running.wait(timeout=10)
+            ended.append(release.wait(timeout=5))
+            return reply("yes")
+
+        engine = FakeEngine([interrupting, blocked] + [reply("yes")] * 2)
+        task = self.make_task(options={"samples": 4})
+        with mock.patch("llmmanager.proc.kill_all") as kill_all:
+            with self.assertRaises(KeyboardInterrupt):
+                vote.execute(task, self.make_ctx(engine, {"concurrency": 2}), self.workdir, self.task_dir)
+        ended_at_interrupt = list(ended)
+        release.set()
+        for thread in set(threading.enumerate()) - threads_before:
+            thread.join(timeout=10)
+        kill_all.assert_called_once_with()
+        self.assertEqual(ended_at_interrupt, [], "the interrupt must not wait for the running sessions")
+        self.assertEqual(sorted(call["index"] for call in engine.calls), [0, 1])
 
 
 class VoteFilesTest(VoteTestCase):

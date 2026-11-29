@@ -187,10 +187,7 @@ def _start_repository(
     folder.git = git
     if killed:
         # This workspace did not leave the original branch itself, so it is told where to return to.
-        # The method is not in GitWorkspaceProtocol: a workspace without it has to know by itself.
-        set_original = getattr(git, "set_original_ref", None)
-        if set_original is not None:
-            set_original(originals[key])
+        git.set_original_ref(originals[key])
 
 
 def _open_repository(

@@ -174,9 +174,10 @@ class FakeGit:
 
 
 class UntoldFakeGit(FakeGit):
-    """A workspace that cannot be told where to return to (the method is not part of the protocol)."""
+    """A workspace whose ``set_original_ref`` is a no-op so ``finish_run`` relies on its own note."""
 
-    set_original_ref = None  # type: ignore[assignment]
+    def set_original_ref(self, ref: str) -> None:
+        self._call("set_original_ref", ref)
 
 
 class RunnerTestCase(unittest.TestCase):

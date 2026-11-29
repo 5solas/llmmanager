@@ -448,6 +448,100 @@ class CommandTests(unittest.TestCase):
             strategy_command._load_task_or_request(empty)
         self.assertIn("empty", str(caught.exception))
 
+    def test_verify_uses_find_site_path_for_check_timeout(self) -> None:
+        # No site.json in cwd; site is found via LLMMANAGER_SITE with check_timeout_s=1.
+        site_dir = self.root / "config_dir"
+        data = example_site_dict()
+        data["limits"]["check_timeout_s"] = 1
+        env_site = site_dir / "site.json"
+        _write(env_site, json.dumps(data, indent=2) + "\n")
+
+        task_slow = self.root / "slow_verify.md"
+        _write(
+            task_slow,
+            "---\nid: v-slow\n---\n# Slow Check\n\n## Goal\nSleep.\n\n## Checks\n"
+            + ("%s -c \"import time; time.sleep(10)\"\n" % sys.executable),
+        )
+        env = dict(self.env)
+        env["LLMMANAGER_SITE"] = str(env_site)
+        code, out, err = _invoke(["verify", str(task_slow)], self.cwd, env)
+        self.assertEqual(code, 1, err)
+        self.assertIn("timed out after 1s", out)
+
+    def test_strategy_nonexistent_workdir_exits_2_before_creating_run_folder(self) -> None:
+        site_path = self._write_site()
+        req = self.root / "plain_req.txt"
+        _write(req, "Do something.\n")
+        missing_dir = self.root / "does_not_exist_dir"
+        not_a_dir = self.root / "a_file.txt"
+        _write(not_a_dir, "not a directory\n")
+
+        for command in ("compete", "refine", "vote", "panel"):
+            for bad_workdir in (missing_dir, not_a_dir):
+                code, _, err = _invoke(
+                    [command, str(req), "--site", str(site_path), "--workdir", str(bad_workdir)],
+                    self.cwd,
+                    self.env,
+                )
+                self.assertEqual(code, 2, "%s with %s" % (command, bad_workdir))
+                self.assertIn("work folder does not exist", err.lower())
+        self.assertFalse((self.cwd / "runs").exists())
+
+    def test_plan_command_excludes_queue_and_runs_in_git_workdir(self) -> None:
+        import shutil
+        import subprocess
+
+        if not shutil.which("git"):
+            self.skipTest("git is not installed")
+        repo = self.root / "plan_repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True)
+        subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(repo), check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo), check=True)
+        _write(repo / ".gitignore", "site.json\n")
+        _write(repo / "app.py", "print('hi')\n")
+        subprocess.run(["git", "add", "-A"], cwd=str(repo), check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(repo), check=True)
+
+        data = example_site_dict()
+        data["engines"]["opencode"]["command"] = fake_agent.command(sys.executable)
+        site_path = repo / "site.json"
+        _write(site_path, json.dumps(data, indent=2) + "\n")
+
+        draft_path = str(repo / "queue" / "draft" / "001-task.md")
+        scenario_path = self.root / "plan_git_scenario.json"
+        _write(
+            scenario_path,
+            json.dumps(
+                [
+                    {
+                        "expect_agent": "llmm-planner",
+                        "write": {
+                            draft_path: (
+                                "---\nid: 001-task\n---\n# Task\n\n## Goal\nDo work.\n\n"
+                                "## Deliverables\n- out.txt\n\n## Criteria\n- done\n"
+                            )
+                        },
+                        "say": "Planned.",
+                    }
+                ]
+            ),
+        )
+        req = self.root / "plan_req.md"
+        _write(req, "Plan some work.\n")
+        env = dict(self.env)
+        env[fake_agent.SCENARIO_ENV] = str(scenario_path)
+        code, out, err = _invoke(["plan", str(req), "--site", str(site_path), "--workdir", str(repo)], repo, env)
+        self.assertEqual(code, 0, err + "\n" + out)
+        status = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=all"],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        self.assertEqual(status, "")
+
 
 if __name__ == "__main__":
     unittest.main()

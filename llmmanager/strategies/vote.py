@@ -161,8 +161,11 @@ def execute(task: Task, ctx: RunContext, workdir: Path, task_dir: Path) -> TaskR
                 futures.append(future)
                 running.add(future)
             running = wait(running, timeout=_POLL_S, return_when=FIRST_COMPLETED).not_done
-    except BaseException:  # KeyboardInterrupt: do not wait for the running sessions
+    except BaseException:  # KeyboardInterrupt: do not wait for the running sessions, kill them
         pool.shutdown(wait=False, cancel_futures=True)
+        from llmmanager import proc  # imported here to keep this module free of it
+
+        proc.kill_all()
         raise
     pool.shutdown()
     samples = [future.result() for future in futures]

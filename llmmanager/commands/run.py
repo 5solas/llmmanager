@@ -11,7 +11,7 @@ from typing import Iterator, List, Optional
 
 from llmmanager import preflight, report, runner, runstate, strategies, wiring
 from llmmanager.cli import EXIT_FAILED, EXIT_OK, EXIT_USAGE, add_site_argument, site_from_args
-from llmmanager.contracts import STATUS_ERROR, STATUS_FAILED
+from llmmanager.contracts import STATUS_ERROR, STATUS_FAILED, STATUS_PASSED, STATUS_SKIPPED
 from llmmanager.errors import LlmManagerError
 from llmmanager.queue import Queue
 
@@ -139,6 +139,11 @@ def _run(args: argparse.Namespace) -> int:
         print("report: %s" % report_path)
 
     failed = any(result.status in (STATUS_FAILED, STATUS_ERROR) for result in results)
+    passed = any(result.status == STATUS_PASSED for result in results)
+    skipped = any(result.status == STATUS_SKIPPED for result in results)
+    if not failed and not passed and skipped:
+        print("no task passed; all scheduled tasks were skipped")
+        return EXIT_FAILED
     return EXIT_FAILED if failed else EXIT_OK
 
 

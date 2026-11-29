@@ -8,9 +8,44 @@
 
 ## 1. 처음 설치하기
 
-이 문서의 `python -m llmmanager ...` 명령은 모두 `llmmanager` 저장소를 받은 최상위 폴더에서 실행합니다. 다른 폴더에서 실행해야 하는 경우와 그 준비는 1.7절에 있습니다.
+### 1.1 어느 폴더에서나 실행할 수 있게 준비하기
 
-### 1.1 `site.json` 만들기
+`/llmm-verify` 명령, 작업 규약, 품질 전략 스킬은 에이전트가 프로젝트 폴더 안에서 `python -m llmmanager ...`를 실행하게 합니다. 어느 폴더에서나 `llmmanager` 패키지를 임포트할 수 있도록 아래 두 방법 중 하나를 먼저 설정합니다.
+
+**(a) 권장: `pip install -e .`**
+
+`llmmanager` 저장소(체크아웃) 최상위 폴더(`pyproject.toml`이 있는 곳)에서 실행합니다.
+
+```bash
+pip install -e .
+```
+
+설치하면 어느 폴더에서나 `python -m llmmanager ...`를 실행할 수 있고, 짧은 `llmmanager ...` 명령도 함께 사용할 수 있습니다.
+
+참고: `pip install -e .`는 빌드 시 `setuptools`(61 이상)가 필요합니다. 인터넷 접속이 막혀 있고 로컬에도 `setuptools`가 없는 PC에서는 실패할 수 있습니다. 그럴 때는 아래 대안(b)을 사용합니다.
+
+**(b) 대안: `PYTHONPATH` 환경변수 영구 설정**
+
+`pip install -e .`를 쓸 수 없을 때 `PYTHONPATH`에 체크아웃 폴더의 절대 경로를 영구 등록합니다.
+
+Windows (PowerShell):
+
+```powershell
+setx PYTHONPATH "C:\path\to\llmmanager"
+# 현재 열려 있는 터미널에도 바로 적용하려면 아래 줄을 함께 실행합니다.
+$env:PYTHONPATH = "C:\path\to\llmmanager"
+```
+
+Linux (셸 설정 파일):
+
+```bash
+echo 'export PYTHONPATH="/absolute/path/to/llmmanager${PYTHONPATH:+:$PYTHONPATH}"' >> ~/.bashrc
+source ~/.bashrc
+```
+
+zsh를 쓰면 `~/.bashrc` 대신 `~/.zshrc`에 넣고 `source ~/.zshrc`를 실행합니다. 환경변수를 바꾼 뒤에는 에이전트(OpenCode 등)와 Hermes 게이트웨이를 다시 시작해야 새 값이 전달됩니다.
+
+### 1.2 `site.json` 만들기
 
 저장소 루트의 `site.example.json`을 `site.json`으로 복사합니다. `site.json`은 모든 설정 생성과 실행의 유일한 입력입니다.
 
@@ -67,7 +102,7 @@ Copy-Item site.example.json site.json
 - `omo.refs`: OmO Native에 등록된 `provider/model` 이름이 기본값(`<provider_id>/<model_id>`)과 다를 때 덮어쓰는 맵입니다.
 - `queue_dir`, `runs_dir`: 대기열 폴더(기본 `"queue"`)와 실행 기록 폴더(기본 `"runs"`).
 
-### 1.2 사내 모델 서버 점검 (`probe`)
+### 1.3 사내 모델 서버 점검 (`probe`)
 
 API 키가 필요하다면 먼저 환경변수에 설정한 뒤 `probe`를 실행합니다.
 
@@ -88,17 +123,17 @@ python -m llmmanager probe --json
 - `context`가 서버의 `max_model_len`보다 크다는 경고가 나오면 `site.json`의 `context`를 서버 값 이하로 낮춥니다.
 - `tools`가 실패하면 서버에 구조화된 도구 호출 파싱 옵션이 꺼져 있는 것입니다. 서버 담당자에게 vLLM 도구 호출 파서 옵션을 요청해야 합니다.
 
-### 1.3 설정 파일 생성 (`render`)
+### 1.4 설정 파일 생성 (`render`)
 
 ```bash
 python -m llmmanager render
 ```
 
-기본으로 `out/` 폴더에 세 에이전트 설정, 공용 스킬, 프로젝트용 `out/templates/AGENTS.md`, 그리고 안내 문서 `out/INSTALL.md`와 `out/omo/SETUP.md`, `out/hermes/cron-examples.md`를 생성합니다. 다른 폴더로 내보내려면 `--out DIR`을 붙입니다.
+기본으로 `out/` 폴더에 세 에이전트 설정, 공용 스킬, 프로젝트용 `out/templates/AGENTS.md`, 그리고 안내 문서 `out/INSTALL.md`, `out/omo/SETUP.md`, `out/hermes/cron-examples.md`, `out/hermes/NOTES.md`(제한 시간과 도구 묶음처럼 직접 조정할 항목), `out/hermes/SOUL-addendum.md`(Hermes에 덧붙일 작업 규약)를 생성합니다. 다른 폴더로 내보내려면 `--out DIR`을 붙입니다.
 
 `render`는 홈 폴더를 건드리지 않습니다. 생성된 `out/INSTALL.md`를 먼저 읽어 어떤 파일이 어디에 설치되는지와 "사내 확인 필요" 항목을 확인하세요.
 
-### 1.4 설정 설치 (`install`)
+### 1.5 설정 설치 (`install`)
 
 먼저 `--dry-run`으로 아무것도 쓰지 않은 채 바뀔 파일과 키를 확인합니다.
 
@@ -118,9 +153,9 @@ python -m llmmanager install
 python -m llmmanager install --only opencode,skills
 ```
 
-사용 가능한 대상은 `opencode`, `hermes`, `omo`, `skills`입니다. 설정 폴더가 존재하지 않는 에이전트(미설치 에이전트)는 자동으로 건너뜁니다. `install`은 건드리는 파일을 먼저 `~/.llmmanager/backups/`에 백업합니다.
+사용 가능한 대상은 `opencode`, `hermes`, `omo`, `skills`입니다. 설정 폴더가 존재하지 않는 에이전트(미설치 에이전트)는 자동으로 건너뜁니다. 모든 대상이 건너뛰어져 설치된 항목이 하나도 없으면 종료 코드 `1`로 끝납니다. `install`은 건드리는 파일을 먼저 `~/.llmmanager/backups/`에 백업합니다.
 
-### 1.5 OmO Native 모델 등록 (`omo setup`)
+### 1.6 OmO Native 모델 등록 (`omo setup`)
 
 `llmmanager`는 `~/.omo/agent/models.json`을 생성하지 않습니다. 이 파일의 키 이름이 공식 문서에 없기 때문입니다.
 
@@ -135,7 +170,7 @@ omo setup
 
 등록된 `provider/model` 이름이 `out/omo/SETUP.md`에 적힌 이름과 다르면 `site.json`의 `omo.refs`에 등록된 이름을 적고 `python -m llmmanager install`을 다시 실행합니다.
 
-### 1.6 설치 후 확인 명령
+### 1.7 설치 후 확인 명령
 
 설치한 에이전트에 해당하는 명령만 실행합니다.
 
@@ -147,40 +182,22 @@ opencode run --agent llmm-worker --model corp/strong "Reply with the single word
 
 마지막 줄의 `corp/strong` 부분은 `site.json`에서 정한 `<provider_id>/strong`으로 맞춥니다(정확한 명령은 `out/INSTALL.md`에 자동으로 채워져 있습니다). `OK`가 돌아오면 OpenCode와 사내 모델 연결이 정상입니다.
 
-### 1.7 명령을 실행하는 폴더
+### 1.8 명령을 실행하는 폴더와 `site.json` 탐색
 
-`llmmanager`는 `pip install` 같은 설치 단계 없이 저장소를 받은 그대로 씁니다. 그래서 명령을 어느 폴더에서 실행하느냐에 따라 다음 세 가지가 달라집니다.
+1.1절을 마쳤다면 어느 폴더에서나 `python -m llmmanager ...`(또는 `pip install -e .` 설치 시 `llmmanager ...`)을 실행할 수 있습니다. 이때 사이트 파일과 대기열·실행 기록 위치는 다음 규칙을 따릅니다.
 
-- **명령 자체**: `python -m llmmanager`는 `llmmanager` 저장소를 받은 최상위 폴더(`README.md`와 `site.example.json`이 있는 곳, 이하 **도구 폴더**)에서만 찾아집니다. 다른 폴더에서는 `PYTHONPATH`를 설정하지 않으면 `No module named llmmanager`로 실패합니다.
-- **사이트 파일**: `--site F`를 주면 그 파일을 씁니다. 주지 않으면 현재 폴더의 `site.json`, 환경변수 `LLMMANAGER_SITE`에 적은 파일, 도구 폴더의 `site.json` 순서로 찾습니다. 어디에도 없으면 `error: site file not found: site.json (...)`으로 멈춥니다.
-- **대기열과 실행 기록**: `queue/`와 `runs/`는 명령을 실행한 현재 폴더 아래에서 찾고 만듭니다. `--out` 없이 만든 `feedback` 파일도 현재 폴더에 생깁니다.
+- **사이트 파일(`site.json`)**: `--site F`를 주면 그 파일을 씁니다. 주지 않으면 다음 순서로 자동 탐색합니다.
+  1. 현재 폴더의 `site.json`
+  2. 환경변수 `LLMMANAGER_SITE`에 지정한 파일
+  3. `llmmanager` 패키지 옆의 `site.json` (`pip install -e .`로 설치했거나 `PYTHONPATH`로 지정한 체크아웃 폴더)
 
-**기본 사용법: 모든 명령을 도구 폴더에서 실행합니다.**
+  따라서 체크아웃 폴더에 `site.json`을 두면 프로젝트 폴더에서 실행할 때도 `--site`를 붙일 필요가 없습니다. `site.json`을 프로젝트 저장소 안으로 복사해 두지는 마세요(추적되지 않은 파일이 되어 `run`이 그 저장소의 작업을 건너뛰게 됩니다).
 
-- 작업할 프로젝트 저장소는 작업 파일 프런트매터의 `workdir:`(절대 경로)나 `plan`·`verify`·전략 명령의 `--workdir`로 지정합니다.
-- `workdir:`도 `--workdir`도 없으면 명령을 실행한 폴더가 작업 폴더가 됩니다. 도구 폴더에서 `run`을 실행하면 그 폴더는 `llmmanager` 저장소 자체이므로, 대기열에 넣는 작업 파일에는 `workdir:`를 꼭 적으세요. 상대 경로로 적은 `workdir:`도 명령을 실행한 폴더를 기준으로 풉니다.
+- **대기열과 실행 기록**: `queue/`와 `runs/`는 명령을 실행한 현재 폴더 아래에서 찾고 만듭니다(`site.json`의 `queue_dir`과 `runs_dir`을 절대 경로로 적으면 어디서 실행하든 한곳에 모입니다). `--out` 없이 만든 `feedback` 파일도 현재 폴더에 생깁니다.
+- **작업 폴더**: 작업 파일 프런트매터의 `workdir:`(절대 경로 권장)나 `plan`·`verify`·전략 명령의 `--workdir`로 지정합니다. 둘 다 없으면 명령을 실행한 현재 폴더가 작업 폴더가 됩니다. 상대 경로 `workdir:`도 현재 폴더 기준으로 풉니다.
+- **git 자동 제외**: `run`과 전략 명령은 작업 저장소의 `.git/info/exclude`에 `queue/`, `runs/`와 명령에 넘긴 작업 파일을 자동으로 추가하므로, 프로젝트 폴더 안에서 실행해도 작업 트리를 더럽히지 않습니다.
 
-**프로젝트 폴더에서 실행해야 할 때**
-
-`/llmm-verify` 명령, 작업 규약, 품질 전략 스킬은 에이전트가 프로젝트 폴더의 세션 안에서 `python -m llmmanager ...`를 실행하게 합니다. 이 명령들이 프로젝트 폴더에서 동작하려면 다음을 준비합니다.
-
-1. 환경변수 `PYTHONPATH`에 도구 폴더의 절대 경로를 넣습니다. 이것이 없으면 프로젝트 폴더의 모든 `python -m llmmanager` 명령이 `No module named llmmanager`로 실패합니다. 에이전트(OpenCode 등)를 시작하기 전에 같은 터미널에서 설정해야 에이전트가 실행하는 명령에도 전달됩니다.
-
-   ```bash
-   # Linux / macOS
-   export PYTHONPATH=/absolute/path/to/llmmanager
-   ```
-
-   ```powershell
-   # Windows PowerShell
-   $env:PYTHONPATH = "C:\path\to\llmmanager"
-   ```
-
-2. `site.json`은 도구 폴더에 둔 그대로 둡니다. 프로젝트 폴더에 `site.json`이 없으면 도구 폴더의 것을 자동으로 찾으므로 `--site`를 붙일 필요가 없습니다. 다른 사이트 파일을 쓰려면 `LLMMANAGER_SITE`에 그 파일의 절대 경로를 넣거나 명령에 `--site F`를 붙입니다. 단, `verify`는 `--site`를 주지 않았고 현재 폴더에 `site.json`도 없으면 사이트 파일을 읽지 않고 기본 검사 제한 시간(900초)으로 동작합니다. `limits.check_timeout_s`를 바꿔 쓰고 있다면 `verify`에는 `--site`를 붙이세요.
-3. `site.json`을 프로젝트 저장소 안에 복사해 두지 마세요. 추적되지 않은 파일이 되어, `run`이 그 저장소의 작업을 전부 `work folder has uncommitted changes`로 건너뛰고 종료 코드는 그래도 `0`입니다.
-4. 프로젝트 폴더에서 실행하면 `queue/`와 `runs/`도 그 폴더 아래에 생깁니다. 즉 그 폴더에서 `run`을 실행하면 도구 폴더의 대기열이 아니라 `<프로젝트 폴더>/queue/ready/`를 실행합니다. `run`과 전략 명령은 이 두 폴더와 명령에 넘긴 작업 파일을 그 저장소의 `.git/info/exclude`에 자동으로 넣으므로 작업 트리를 더럽히지 않습니다. 대기열과 실행 기록을 어디서 실행하든 한곳에 모으려면 `site.json`의 `queue_dir`과 `runs_dir`을 절대 경로로 적고 `python -m llmmanager install`을 다시 실행합니다.
-
-Hermes 예약 실행은 옵션 없이 `python -m llmmanager run`만 실행합니다. `site.json`과 `queue/`가 있는 도구 폴더에서 돌리는 것이 가장 단순합니다(6장).
+Hermes 예약 실행은 옵션 없이 `python -m llmmanager run`만 실행합니다. 평소 `queue/`를 두는 체크아웃 폴더에서 돌리는 것이 가장 단순합니다(6장).
 
 ---
 
@@ -214,13 +231,13 @@ python -m llmmanager install
 python -m llmmanager restore --list
 ```
 
-가장 최근 백업으로 되돌립니다. 설치 전 상태의 파일을 복원하고, 그 설치가 새로 만든 파일은 지웁니다.
+가장 최근 **설치 백업**으로 되돌립니다. 복원하기 전에 현재 파일들을 `pre-restore` 백업으로 먼저 저장한 뒤, 설치 전 상태의 파일을 복원하고 그 설치가 새로 만든 파일은 지웁니다.
 
 ```bash
 python -m llmmanager restore
 ```
 
-특정 백업을 지정해 되돌릴 수도 있습니다.
+특정 백업을 지정해 되돌릴 수도 있습니다(복원 자체를 취소하려면 `restore`가 출력한 `pre-restore` 백업 이름을 `--backup`에 넘깁니다).
 
 ```bash
 python -m llmmanager restore --backup <백업_폴더_이름>
@@ -254,7 +271,7 @@ OpenCode 대화형 세션에서 다음 네 가지 명령을 쓸 수 있습니다
 - `/llmm-verify <작업 파일>`: `python -m llmmanager verify`를 실행해 결과를 프롬프트에 넣고, 실패한 검사 항목을 하나씩 설명하고 수정하게 합니다.
 - `/llmm-review <작업 파일 또는 설명>`: 읽기 전용 `llmm-reviewer` 하위 에이전트를 실행해 완료 기준별 근거(파일·줄 번호)와 `VERDICT: PASS|FAIL` 판정을 받습니다.
 
-`/llmm-verify`는 세션을 연 폴더에서 `python -m llmmanager verify`를 실행합니다. 프로젝트 폴더에서 연 세션이라면 1.7절대로 `PYTHONPATH`를 먼저 설정해야 하며, 설정하지 않으면 `No module named llmmanager` 오류가 프롬프트에 들어갑니다.
+`/llmm-verify`는 세션을 연 폴더에서 `python -m llmmanager verify`를 실행합니다. 프로젝트 폴더에서 연 세션이라면 1.1절대로 `pip install -e .`로 설치하거나 `PYTHONPATH`를 설정해 두어야 하며, 그렇지 않으면 `No module named llmmanager` 오류가 프롬프트에 들어갑니다.
 
 ### 3.3 공용 스킬 8종
 
@@ -274,7 +291,7 @@ OpenCode 대화형 세션에서 다음 네 가지 명령을 쓸 수 있습니다
 - `llmm-vote`: 원인 분석이나 분류처럼 답이 짧은 질문의 확신도를 높이고 싶을 때 씁니다.
 - `llmm-panel-review`: 완료 전에 정확성·경계 조건·단순성 등 여러 관점으로 동시 리뷰를 받을 때 씁니다.
 
-품질 전략 스킬은 프로젝트 폴더에서 `python -m llmmanager <전략> TASK.md`를 실행하라고 안내합니다. 이 명령이 프로젝트 폴더에서 동작하려면 1.7절대로 `PYTHONPATH`를 설정하고 도구 폴더에 `site.json`을 두어야 합니다. git 저장소에서 `refine`과 `compete`의 결과가 어디에 남는지는 5장 첫머리를 보세요.
+품질 전략 스킬은 프로젝트 폴더에서 `python -m llmmanager <전략> TASK.md`를 실행하라고 안내합니다. 1.1절대로 설치(또는 `PYTHONPATH` 설정)하고 체크아웃 폴더에 `site.json`을 두면 프로젝트 폴더에서도 `--site` 없이 바로 동작합니다. git 저장소에서 `refine`과 `compete`의 결과가 어디에 남는지는 5장 첫머리를 보세요.
 
 ---
 
@@ -317,7 +334,7 @@ ruff check src/http
 형식 규칙은 다음과 같습니다.
 
 - 프런트매터(`---` 사이): `id`, `workdir`, `depends`, `strategy`와 전략 옵션(`candidates`, `rounds`, `samples`, `pick`, `lenses`, `review_only`)을 적을 수 있습니다. `id`를 생략하면 파일 이름(확장자 제외)을 씁니다. `depends`는 `a, b` 또는 `[a, b]` 형식을 받습니다.
-- `workdir`: 작업할 폴더입니다. 생략하면 `run`을 실행한 폴더에서 작업하고, 상대 경로는 `run`을 실행한 폴더를 기준으로 풉니다. 절대 경로로 적는 것을 권장합니다(1.7절).
+- `workdir`: 작업할 폴더입니다. 생략하면 `run`을 실행한 폴더에서 작업하고, 상대 경로는 `run`을 실행한 폴더를 기준으로 풉니다. 절대 경로로 적는 것을 권장합니다(1.8절).
 - 본문 제목(`## `): 대소문자를 가리지 않으며 한국어 제목(`목표`, `맥락`, `산출물`, `검사`, `완료 기준`)도 인식합니다.
 - 검증 기준: `Goal`은 필수입니다. `Deliverables`, `Checks`, `Criteria` 중 최소 하나가 있어야 하며, `Checks`가 없으면 `Criteria`가 필수입니다(문서·분석 작업은 `Deliverables` + `Criteria`로 정의합니다).
 - `Checks`: 한 줄에 명령 하나를 적습니다. 파이프(`|`)나 연결(`&&`) 없이 단일 명령으로 적는 것을 권장합니다. 모든 명령이 종료 코드 `0`으로 끝나야 통과합니다.
@@ -382,12 +399,19 @@ python -m llmmanager report
 
 특정 실행의 상태나 보고서를 보려면 `--run <실행_ID>`를 붙입니다. 보고서는 `runs/<실행_ID>/report.md`에도 한국어 Markdown으로 저장됩니다.
 
+**`run` 종료 코드**
+
+- `0`: `queue/ready/`에 실행할 작업이 없거나, 실패·오류 없이 1개 이상의 작업이 통과한 경우.
+- `1`: 실패(`failed`) 또는 오류(`error`) 작업이 하나라도 있거나, 통과한 작업이 하나도 없고 1개 이상의 작업이 건너뛰어진(`skipped`) 경우.
+- `2`: 설정·인자·환경 오류(`site.json` 오류, 사전 점검 실패, 다른 `run`이 이미 실행 중인 경우 등).
+
 ### 4.5 Git 안전 규칙
 
 작업 폴더가 git 저장소일 때 `run`은 저장소 루트(`toplevel`) 단위로 다음 규칙을 지킵니다. 독립 명령 `refine`과 `compete`도 같은 규칙을 따릅니다(5장 첫머리).
 
 - 실행 전에 `queue/`와 `runs/` 경로를 `.git/info/exclude`에 자동으로 추가합니다. 그래서 대기열 파일이나 실행 로그가 작업 트리를 더럽히지 않고 커밋·패치에도 섞이지 않습니다.
 - 시작 시 작업 트리가 깨끗해야 합니다. 커밋되지 않은 변경이나 추적되지 않은 파일이 남아 있으면 그 저장소의 작업은 전부 건너뛰고 아무것도 건드리지 않습니다.
+- 저장소가 이전 강제 종료 실행이 남긴 `llmmanager/...` 브랜치에 머물러 있는 상태에서 새 실행을 시작하면, 그 브랜치 이름을 알리며 거부합니다. 작업 저장소에서 원래 브랜치로 먼저 돌아간(`git checkout <원래 브랜치>`) 뒤 다시 실행하세요(같은 폴더에서 끊긴 대기열 실행을 재개하는 경우는 4.6절대로 자동 복구됩니다).
 - 현재 커밋(또는 `--base REF`)에서 전용 실행 브랜치 `llmmanager/<실행_ID>`를 만들어 그 브랜치에서만 작업합니다.
 - 통과한 작업마다 실행 브랜치에 커밋합니다.
 - 실패로 확정된 작업은 변경 내용을 `runs/<실행_ID>/tasks/<작업_ID>/failed.patch`로 저장한 뒤 마지막 커밋으로 되돌립니다.
@@ -398,21 +422,23 @@ git 저장소가 아닌 일반 폴더에서는 되돌릴 수 없으므로, 한 �
 
 ### 4.6 중단 후 이어서 실행
 
-실행 상태는 `runs/<실행_ID>/state.json`에 기록됩니다. `Ctrl+C`로 실행을 중단하면 진행 중이던 변경을 `interrupted.patch`로 저장하고 되돌린 뒤 원래 브랜치로 복귀합니다(되돌리기 자체가 실패하면 원래 브랜치를 오염시키지 않기 위해 실행 브랜치에 머무릅니다).
+실행 상태는 `runs/<실행_ID>/state.json`에 기록됩니다. `state.json`에는 실행 중인 저장소의 원래 브랜치·커밋(`original_refs`)과, 롤백이나 원래 브랜치 복귀에 실패해 실행 브랜치에 남겨 둔 저장소 목록(`left_on_run_branch`)이 들어갑니다.
 
-같은 `python -m llmmanager run` 명령을 다시 실행하면 중단된 실행을 감지해 `queue/ready/`에 남은 작업부터 이어서 진행합니다.
+- **동시 실행 방지**: 이미 다른 `run`이 같은 `runs/` 폴더에서 작업 중일 때 두 번째 `run`을 시작하면 실행에 합류하지 않고 오류(종료 코드 `2`)로 거부합니다. OS 파일 락(`runs/run.lock`)을 쓰므로 프로세스가 강제 종료되면 락은 자동으로 풀려 다음 재개를 막지 않습니다.
+- **`Ctrl+C` 중단**: `Ctrl+C`로 실행을 중단하면 진행 중이던 변경을 `runs/<실행_ID>/tasks/<작업_ID>/interrupted.patch`로 저장하고 되돌린 뒤 원래 브랜치로 복귀합니다(되돌리기 자체가 실패하면 원래 브랜치를 오염시키지 않기 위해 실행 브랜치에 머무르며 `left_on_run_branch`에 기록합니다).
+- **이어서 실행**: 같은 `python -m llmmanager run` 명령을 다시 실행하면 중단된 실행을 감지해 `queue/ready/`에 남은 작업부터 이어서 진행합니다.
 
 **프로세스가 강제 종료된 경우**
 
-위의 정리는 `llmmanager` 프로세스가 살아서 `Ctrl+C`를 직접 처리할 때만 그 자리에서 실행됩니다. 터미널 창을 닫았거나, `taskkill /F`·`kill -9`·작업 관리자나 스케줄러(Hermes 예약 포함)가 프로세스를 강제로 끝냈거나, PC가 꺼진 경우에는 정리가 실행되지 않습니다. 그러면 작업 저장소가 실행 브랜치 `llmmanager/<실행_ID>`에 체크아웃된 채, 하다 만 변경과 함께 남습니다.
+위의 즉시 정리는 `llmmanager` 프로세스가 살아서 `Ctrl+C`를 직접 처리할 때만 실행됩니다. 터미널 창을 닫았거나, `taskkill /F`·`kill -9`·작업 관리자나 스케줄러(Hermes 예약 포함)가 프로세스를 강제로 끝냈거나, PC가 꺼진 경우에는 작업 저장소가 실행 브랜치 `llmmanager/<실행_ID>`에 체크아웃된 채 하다 만 변경과 함께 남습니다.
 
-대기열 실행(`run`)은 이 상태에서도 **같은 폴더에서 `python -m llmmanager run`을 다시 실행하면 스스로 복구합니다.** 남은 파일을 손으로 정리하거나 브랜치를 바꿀 필요 없이 `run`을 다시 실행하면 됩니다.
+대기열 실행(`run`)은 이 상태에서도 **같은 폴더에서 `python -m llmmanager run`을 다시 실행하면 스스로 복구합니다.**
 
-- 끊긴 작업이 남긴 변경을 `runs/<실행_ID>/interrupted-<번호>.patch`로 저장한 뒤 버리고, `warning: ... was left on llmmanager/<실행_ID> by a run that was cut off ...` 한 줄을 출력합니다.
+- 끊긴 작업이 남긴 변경을 `runs/<실행_ID>/interrupted-<번호>.patch`로 저장한 뒤 버리고 경고를 출력합니다.
 - `queue/ready/`에 남은 작업(끊긴 작업 포함)을 같은 실행 브랜치에서 이어서 실행합니다. 강제 종료 전에 통과한 작업의 커밋은 그 브랜치에 그대로 있습니다.
-- 끝나면 저장소를 실행 전에 있던 브랜치로 되돌립니다.
+- 끝나면 `state.json`의 `original_refs`를 바탕으로 실행 전에 있던 원래 브랜치로 저장소를 되돌립니다(남은 작업이 없는 저장소도 함께 되돌립니다).
 
-독립 명령 `refine`과 `compete`에는 이어서 실행하는 기능이 없어 **강제 종료되면 자동으로 복구되지 않습니다.** 저장소가 `llmmanager/<실행_ID>` 브랜치에 남은 상태에서 명령을 다시 실행하면 `skipped (work folder has uncommitted changes)`로 끝납니다. 남은 파일만 지우고 다시 실행하면 통과는 하지만, 도구가 지금 체크아웃된 실행 브랜치를 원래 브랜치로 여겨 새 실행 브랜치를 그 위에 만들고, 끝난 뒤에도 저장소가 원래 브랜치가 아니라 그 실행 브랜치에 남습니다(경고 없음). 이 경우와, 그 밖에 `git branch --show-current`가 예상과 달리 `llmmanager/...`를 보이는 경우에는 다시 실행하기 **전에** 직접 복구합니다.
+이전 강제 종료 실행이 남긴 `llmmanager/...` 브랜치에 저장소가 머물러 있는 상태에서 독립 명령(`refine`, `compete`)이나 다른 새 실행을 시작하면, 그 브랜치 이름을 알리며 거부합니다. 이 경우에는 다시 실행하기 **전에** 아래 순서로 직접 복구합니다.
 
 1. 작업 저장소에서 `git status`와 `git branch --show-current`로 현재 브랜치와 남은 변경을 확인합니다.
 2. 남은 변경이 필요하면 따로 보관하고(예: `git stash -u`), 필요 없으면 버립니다(예: `git reset --hard` 후 `git clean -fd`. 되돌릴 수 없으므로 `git status`로 먼저 확인합니다).
@@ -427,9 +453,14 @@ git 저장소가 아닌 일반 폴더에서는 되돌릴 수 없으므로, 한 �
 
 전략은 우연한 실수를 줄여 주지만 두 모델 모두가 해결하지 못하는 문제를 풀지는 못합니다. 기계 검사(`Checks`)가 함께 있을 때 효과가 가장 확실합니다.
 
+**독립 명령의 입력 파일과 작업 폴더 규칙**
+
+- **작업 파일과 일반 요청 파일 구분**: `compete`, `refine`, `vote`, `panel`의 `TASK.md` 인자는 유효한 작업 파일일 때만 작업 파일로 실행합니다. 프런트매터(`---`)나 작업 섹션 제목(`## Goal`/`## 목표`, `## Deliverables`/`## 산출물`, `## Checks`/`## 검사`, `## Criteria`/`## 완료 기준`)이 들어 있는데 형식 오류가 있는 파일은 일반 요청으로 돌리지 않고 오류(종료 코드 `2`)로 보고합니다. 그런 표지가 없는 일반 텍스트 파일만 요청 문장으로 감싸서 실행합니다.
+- **존재하지 않는 작업 폴더 거부**: `--workdir`이나 작업 파일의 `workdir:`로 지정한 폴더가 존재하지 않으면 실행하지 않고 오류(종료 코드 `2`)로 끝납니다.
+
 **독립 명령의 결과가 남는 곳**
 
-- **git 저장소에서 `refine`, `compete`**: 독립 명령도 4.5절의 규칙을 그대로 따릅니다. 작업 트리가 깨끗해야 하며, 아니면 `skipped (work folder has uncommitted changes)`로 끝납니다(종료 코드 `1`). 명령에 넘긴 작업 파일(`TASK.md`)은 `queue/`, `runs/`와 함께 `.git/info/exclude`에 자동으로 들어가므로 저장소 안에 두어도 됩니다. 결과는 실행 브랜치 `llmmanager/<실행_ID>`에 커밋되고 작업 폴더는 원래 브랜치로 돌아옵니다. 그래서 `status: passed`가 나와도 작업 폴더에는 결과 파일이 보이지 않습니다. 명령이 출력하는 `branch: llmmanager/<실행_ID>` 줄이 결과가 있는 브랜치입니다. 독립 명령은 `report.md` 파일을 만들지 않지만, 출력의 `run: <실행_ID>` 줄에 있는 ID로 `python -m llmmanager report --run <실행_ID>`를 실행하면 병합할 브랜치를 포함한 보고서를 볼 수 있습니다. `git diff`로 검토한 뒤 직접 병합하세요.
+- **git 저장소에서 `refine`, `compete`**: 독립 명령도 4.5절의 규칙을 그대로 따릅니다. 작업 트리가 깨끗해야 하며, 아니면 `skipped (work folder has uncommitted changes)`로 끝납니다(종료 코드 `1`). 명령에 넘긴 작업 파일(`TASK.md`)은 `queue/`, `runs/`와 함께 `.git/info/exclude`에 자동으로 들어가므로 저장소 안에 두어도 됩니다. 결과는 실행 브랜치 `llmmanager/<실행_ID>`에 커밋되고 작업 폴더는 원래 브랜치로 돌아옵니다. 그래서 `status: passed`가 나와도 작업 폴더에는 결과 파일이 보이지 않습니다. 명령이 출력하는 `branch: llmmanager/<실행_ID>` 줄이 결과가 있는 브랜치입니다. 독립 명령은 `report.md` 파일을 만들지 않지만, 출력의 `run: <실행_ID>` 줄에 있는 ID로 `python -m llmmanager report --run <실행_ID>`(또는 `status --run`, `feedback --run`)를 실행하면 병합할 브랜치를 포함한 보고서를 볼 수 있습니다. `git diff`로 검토한 뒤 직접 병합하세요.
 - **`vote`, `panel`**: 독립 `panel`은 검토만 하고, 독립 `vote`도 일반 질문이면 답만 모읍니다. 이때는 브랜치를 만들거나 커밋하지 않으며, 커밋되지 않은 변경이 있어도 실행됩니다. 다만 `vote`에 `Deliverables`가 있는 작업 파일을 주면 채택된 답을 그 파일로 쓰므로 `refine`과 같은 규칙(깨끗한 작업 트리, 실행 브랜치에 커밋)을 따릅니다.
 - **git 저장소가 아닌 폴더**: `refine`은 그 폴더의 파일을 직접 고칩니다. `compete`의 후보는 작업 폴더의 사본이 아니라 빈 폴더(`cand-<글자>/work`)에서 시작하며, 채택된 후보의 파일이 작업 폴더로 복사되어 같은 이름의 기존 파일을 덮어씁니다. 되돌릴 수 없으니 중요한 폴더는 먼저 백업하거나 git 저장소로 만드세요.
 
@@ -533,7 +564,7 @@ Hermes에 설치된 `llmmanager-run` 스킬은 `python -m llmmanager run`과 `py
 ### 6.1 사전 조건
 
 1. `python -m llmmanager install`로 `llmmanager-run` 스킬을 설치합니다.
-2. 평소 `run`을 실행하는 폴더(1.7절의 도구 폴더)에서 `python -m llmmanager run`이 손으로 한 번 정상 실행되는지 확인합니다.
+2. 평소 `run`을 실행하는 폴더(체크아웃 폴더 등 `queue/`가 있는 폴더)에서 `python -m llmmanager run`이 손으로 한 번 정상 실행되는지 확인합니다.
 3. **Hermes 게이트웨이가 실행 중이어야 합니다.** 게이트웨이가 60초마다 스케줄을 확인하므로 꺼져 있으면 예약 작업이 실행되지 않습니다.
 
 ### 6.2 예약 등록 및 관리
@@ -544,7 +575,7 @@ Hermes에 설치된 `llmmanager-run` 스킬은 `python -m llmmanager run`과 `py
 hermes cron create "0 22 * * 1-5" "Run the llmmanager queue and relay the report." --skill llmmanager-run --workdir /absolute/path/to/llmmanager --name "llmmanager nightly" --timezone Asia/Seoul
 ```
 
-여기서 `--workdir`는 작업할 프로젝트 저장소가 아니라 **평소 `python -m llmmanager run`을 실행하는 폴더**(1.7절의 도구 폴더, `site.json`과 `queue/`가 있는 곳)입니다. `llmmanager-run` 스킬은 옵션 없이 그 폴더에서 `python -m llmmanager run`만 실행합니다. 프로젝트 저장소를 적으면 Hermes 환경에 `PYTHONPATH`가 없는 한 `No module named llmmanager`로 실패하고, 있더라도 도구 폴더의 대기열이 아니라 그 저장소 아래의 `queue/`를 실행합니다. 작업할 프로젝트 저장소는 각 작업 파일의 `workdir:`에 적습니다.
+여기서 `--workdir`는 작업할 프로젝트 저장소가 아니라 **평소 `python -m llmmanager run`을 실행하는 폴더**(`queue/`가 있는 곳)입니다. `llmmanager-run` 스킬은 옵션 없이 그 폴더에서 `python -m llmmanager run`만 실행합니다. 프로젝트 저장소를 적으면 도구 폴더의 대기열이 아니라 그 저장소 아래의 `queue/`를 실행합니다(1.1절의 설치나 `PYTHONPATH` 설정이 되어 있지 않다면 `No module named llmmanager`로 실패합니다). 작업할 프로젝트 저장소는 각 작업 파일의 `workdir:`에 적습니다.
 
 예약 실행이 제한 시간이나 재부팅으로 강제 종료되어도 다음 예약 실행이 4.6절대로 스스로 복구하고 남은 작업을 이어서 실행합니다.
 
@@ -658,15 +689,24 @@ python -m llmmanager install
 
 **`python -m llmmanager`가 `No module named llmmanager` 또는 `site file not found: site.json`으로 실패할 때**
 
-`No module named llmmanager`는 도구 폴더가 아닌 곳에서 `PYTHONPATH` 없이 실행했다는 뜻입니다. 도구 폴더로 이동해 실행하거나 1.7절대로 `PYTHONPATH`를 설정합니다. `site file not found`는 현재 폴더, `LLMMANAGER_SITE`, 도구 폴더 어디에도 사이트 파일이 없다는 뜻입니다(메시지에 찾아본 경로가 나옵니다). 도구 폴더에 `site.json`을 만들거나 `--site F`로 지정합니다. `site.json`을 프로젝트 저장소 안으로 복사하지는 마세요.
+`No module named llmmanager`는 체크아웃 폴더 바깥에서 패키지 설치나 `PYTHONPATH` 설정 없이 실행했다는 뜻입니다. 1.1절대로 체크아웃 폴더에서 `pip install -e .`를 실행하거나 `PYTHONPATH`를 영구 설정합니다. `site file not found`는 현재 폴더, `LLMMANAGER_SITE`, 패키지 옆(체크아웃 폴더) 어디에도 사이트 파일이 없다는 뜻입니다(메시지에 찾아본 경로가 나옵니다). 체크아웃 폴더에 `site.json`을 만들거나 `LLMMANAGER_SITE`·`--site F`로 지정합니다. `site.json`을 프로젝트 저장소 안으로 복사하지는 마세요.
 
-**`run`이 저장소의 모든 작업을 `work folder has uncommitted changes`로 건너뛸 때**
+**`run`이 저장소의 모든 작업을 건너뛰고 종료 코드 `1`로 끝날 때 (`work folder has uncommitted changes` 또는 `llmmanager/...` 브랜치 거부)**
 
-작업 폴더에 커밋되지 않은 변경이나 추적되지 않은 파일이 있습니다(독립 명령 `refine`, `compete`도 같은 이유로 건너뜁니다). 이때 `run`의 종료 코드는 `0`이므로 보고서의 건너뜀 건수를 확인해야 알 수 있습니다. 작업 저장소에서 `git status`와 `git branch --show-current`를 실행해 원인을 가립니다.
+통과한 작업 없이 1개 이상이 건너뛰어지면 `run`은 종료 코드 `1`로 끝납니다. 작업 저장소에서 `git status`와 `git branch --show-current`를 실행해 원인을 가립니다.
 
-- 현재 브랜치가 `llmmanager/<실행_ID>`이면 이전에 실행한 독립 `refine`·`compete`가 강제 종료되었거나, 다른 폴더에서 시작한 실행이 끊긴 것입니다. 남은 파일만 지우고 다시 실행하면 저장소가 실행 브랜치에 그대로 남으므로, 4.6절의 복구 절차대로 원래 브랜치로 돌아간 뒤 다시 실행합니다(끊긴 대기열 실행은 처음 실행한 폴더에서 `run`을 다시 실행하면 스스로 복구합니다).
-- 추적되지 않은 `site.json`이 저장소 안에 있으면 커밋하지 말고 지웁니다. 도구 폴더의 `site.json`을 자동으로 찾습니다(1.7절).
+- 현재 브랜치가 이전 강제 종료 실행이 남긴 `llmmanager/...` 브랜치여서 거부되었다면 4.6절의 복구 절차대로 남은 변경을 확인·정리하고 `git checkout <원래 브랜치>`로 돌아간 뒤 다시 실행합니다(끊긴 대기열 실행은 처음 실행한 폴더에서 `run`을 다시 실행하면 스스로 복구합니다).
+- 추적되지 않은 `site.json`이 저장소 안에 있으면 커밋하지 말고 지웁니다. 체크아웃 폴더의 `site.json`을 자동으로 찾습니다(1.8절).
 - 그 밖의 경우에는 변경을 커밋하거나 정리한 뒤 다시 실행합니다.
+
+**`run` 시작 시 `another run is in progress` 오류가 나올 때**
+
+같은 `runs/` 폴더에서 이미 다른 `run` 프로세스가 실행 중입니다(종료 코드 `2`). 먼저 시작한 실행이 끝날 때까지 기다린 뒤 다시 실행하세요.
+
+**전략 명령(`compete`, `refine`, `vote`, `panel`)이 종료 코드 `2`로 바로 실패할 때**
+
+- 지정한 작업 폴더(`--workdir` 또는 `workdir:`)가 존재하지 않으면 거부됩니다. 경로 오타를 확인하세요.
+- 입력 파일에 프런트매터(`---`)나 `## Goal`/`## Checks` 같은 작업 섹션이 있는데 형식 오류가 있으면 일반 요청으로 감싸지 않고 오류를 출력합니다. 메시지에 나열된 형식 문제를 고친 뒤 다시 실행하세요.
 
 **`install`이 `opencode.jsonc`나 `omo.jsonc`를 건너뛸 때**
 

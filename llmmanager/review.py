@@ -8,7 +8,7 @@ from pathlib import Path
 from llmmanager import assets
 from llmmanager.brief import REVIEW_FORMAT, task_block
 from llmmanager.contracts import AGENT_REVIEWER, EngineProtocol, EngineResult, Task, Verdict
-from llmmanager.verdict import normalize, parse_verdict
+from llmmanager.verdict import parse_verdict
 
 PROMPT_ASSET = "prompts/review.md"
 DELIVERABLES_PASSED = "The harness checked every deliverable file. Each one exists and is not empty."
@@ -17,11 +17,6 @@ NO_COMMANDS = "This task has no check commands."
 NO_VERDICT = "review output had no VERDICT line"
 FORMAT_REMINDER = "Your previous reply did not end with the required format. Review again.\n" + REVIEW_FORMAT
 _PLACEHOLDER_RE = re.compile(r"\{\{(\w+)\}\}")
-# A placeholder bullet of the format example behind a line prefix without letters, as a read tool
-# or a quote shows the brief: "00033| - <one reason per line>", "> - <...>", "12. - <...>".
-_PREFIXED_EXAMPLE_RE = re.compile(
-    r"^(?:(?![^\W\d_])[^\n])*?([-*•][ \t]+<[^<>\n]*>[*_`\"' \t\r.]*)$", re.MULTILINE
-)
 
 
 def _checks_passed(task: Task) -> str:
@@ -42,18 +37,6 @@ def build_review_prompt(task: Task, *, check_summary: str = "") -> str:
     return _PLACEHOLDER_RE.sub(
         lambda found: values.get(found.group(1), found.group(0)), assets.read_text(PROMPT_ASSET)
     )
-
-
-def _parse(output: str) -> Verdict:
-    """``parse_verdict`` on ``output``, with the brief's example lines freed of their line prefix.
-
-    ``parse_verdict`` skips the echoed format example only when its placeholder line is a plain
-    bullet. The reviewer normally reads the brief through a tool, so the echo carries line numbers
-    or quote marks; without them the example is recognised and is never taken as the verdict.
-    """
-    verdict = parse_verdict(_PREFIXED_EXAMPLE_RE.sub(r"\1", normalize(output or "")))
-    verdict.raw = output or ""
-    return verdict
 
 
 def _engine_failure(result: EngineResult, timeout_s: int) -> str:
@@ -82,7 +65,8 @@ def ask_verdict(
         if not result.ok:
             return Verdict(passed=False, reasons=[_engine_failure(result, timeout_s)], raw=raw, well_formed=False)
         for output in (result.text, result.raw_stdout):
-            verdict = _parse(output)
+            # parse_verdict reads JSON lines and skips an echoed format example by itself.
+            verdict = parse_verdict(output)
             if verdict.well_formed:
                 return verdict
     return Verdict(passed=False, reasons=[NO_VERDICT], raw=raw, well_formed=False)

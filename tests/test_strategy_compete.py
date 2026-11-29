@@ -12,6 +12,7 @@ import time
 import unittest
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set
+from unittest import mock
 
 from llmmanager.contracts import (
     AGENT_REVIEWER,
@@ -1053,6 +1054,46 @@ class GitModeTests(CompeteTestCase):
         self.assertEqual(started_at_interrupt, ["A", "B"])
         self.assertEqual([letter_of(call["workdir"]) for call in self.engine.workers()], ["A", "B"])
         self.assertEqual(len(self.removed()), 4)
+
+    def test_interrupt_kills_the_running_sessions_before_the_worktrees_are_removed(self) -> None:
+        # A session that is still running holds its worktree: Windows cannot delete the folder then.
+        if threading.current_thread() is not threading.main_thread():
+            self.skipTest("an interrupt is only seen by the main thread")
+        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+        if previous is not None:
+            self.addCleanup(signal.signal, signal.SIGINT, previous)
+        both_inside = threading.Barrier(2)
+        release = threading.Event()
+        threads: List[threading.Thread] = []
+        finished: List[str] = []
+        removed_at_kill: List[int] = []
+
+        def worker(workspace: Path) -> None:
+            threads.append(threading.current_thread())
+            letter = letter_of(workspace)
+            both_inside.wait(timeout=10)
+            if letter == "A":
+                time.sleep(0.1)  # let the main thread reach its wait for the candidates
+                signal.raise_signal(signal.SIGINT)
+            release.wait(timeout=5)  # both sessions stay blocked: the fake kill below ends nothing
+            finished.append(letter)
+            raise RuntimeError("stopped")
+
+        self.engine.on_worker = worker
+        try:
+            with mock.patch("llmmanager.proc.kill_all") as kill_all:
+                kill_all.side_effect = lambda: removed_at_kill.append(len(self.removed()))
+                with self.assertRaises(KeyboardInterrupt):
+                    self.run_task()
+            finished_at_interrupt = list(finished)
+        finally:
+            release.set()
+            for thread in threads:
+                thread.join(timeout=10)
+
+        self.assertEqual(removed_at_kill, [0])  # killed once, with every worktree still there
+        self.assertEqual(len(self.removed()), 2)
+        self.assertEqual(finished_at_interrupt, [])  # it came back without waiting for the sessions
 
     def test_criteria_review_runs_on_the_opposite_model_after_applying(self) -> None:
         result = self.run_task(criteria=["Retries are configurable"])

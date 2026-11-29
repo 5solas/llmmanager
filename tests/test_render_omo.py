@@ -307,6 +307,13 @@ class SetupDocTest(unittest.TestCase):
             lines,
         )
 
+    def test_says_to_remove_an_old_model_key_that_install_keeps_next_to_the_chain(self):
+        paragraphs = [part for part in setup_doc().content.split("\n\n") if "`model` 키" in part]
+        self.assertEqual(len(paragraphs), 1, paragraphs)
+        note = paragraphs[0]
+        for text in ("에이전트", "카테고리", "`install`", "`models` 체인", "문서에 없습니다", "지우고", "`omo doctor --models`"):
+            self.assertIn(text, note, text)
+
     def test_states_the_generic_prompt_caveat_for_unsupported_models(self):
         lines = [line for line in setup_doc().content.split("\n") if "일반 프롬프트" in line]
         self.assertTrue(

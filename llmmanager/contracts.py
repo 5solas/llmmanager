@@ -270,6 +270,15 @@ class GitWorkspaceProtocol(Protocol):
         """Create and check out ``llmmanager/<run_id>``; remember the original branch. Returns the branch name."""
         ...
 
+    def set_original_ref(self, ref: str) -> None:
+        """Name the branch or commit ``finish_run`` returns to.
+
+        Used when a run is resumed after its process was killed and the
+        repository is already on the run branch. Raises GitError when ``ref``
+        does not exist.
+        """
+        ...
+
     def commit_all(self, message: str) -> str:
         """Stage everything and commit. Returns the commit hash, or "" when there was nothing to commit."""
         ...

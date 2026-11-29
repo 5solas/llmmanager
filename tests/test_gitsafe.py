@@ -933,6 +933,57 @@ class GitSafeTests(unittest.TestCase):
         self.assertFalse(wt_two.exists())
         self.assertEqual(_run_git(self.repo_path, ["branch", "--list", "feature-user"]).stdout.strip(), "feature-user")
 
+    def test_start_run_branch_refuses_when_on_different_run_branch(self) -> None:
+        workspace = GitWorkspace(self.repo_path)
+        old_branch = workspace.start_run_branch("old-run")
+        # Simulate a killed process: repository stayed on llmmanager/old-run.
+        fresh_workspace = GitWorkspace(self.repo_path)
+        with self.assertRaises(GitError) as context:
+            fresh_workspace.start_run_branch("new-run")
+        message = str(context.exception)
+        self.assertIn(old_branch, message)
+        self.assertIn("switch", message.lower())
+        self.assertEqual(fresh_workspace.current_branch(), old_branch)
+
+        # Resuming the same run branch stays allowed and returns to original branch on finish.
+        resumed = fresh_workspace.start_run_branch("old-run")
+        self.assertEqual(resumed, old_branch)
+        fresh_workspace.finish_run()
+        self.assertEqual(fresh_workspace.current_branch(), self.original_branch)
+
+    def test_remove_worktree_deletes_branch_and_prunes_even_when_remove_fails(self) -> None:
+        workspace = GitWorkspace(self.repo_path)
+        wt_path = self.root / "wt-locked"
+        branch = RUN_BRANCH_PREFIX + "r1-t1-locked"
+        workspace.add_worktree(wt_path, branch)
+
+        # Simulate git worktree remove --force failing while the directory still exists.
+        original_run = workspace._run
+
+        def fail_worktree_remove(args, **kwargs):
+            if list(args[:2]) == ["worktree", "remove"]:
+                raise GitError("git worktree remove --force failed (exit 255): file in use")
+            return original_run(args, **kwargs)
+
+        with mock.patch.object(workspace, "_run", side_effect=fail_worktree_remove):
+            with self.assertRaises(GitError) as context:
+                workspace.remove_worktree(wt_path, delete_branch=True)
+        self.assertIn("worktree remove", str(context.exception))
+        # Candidate branch was deleted despite the removal error.
+        self.assertEqual(_run_git(self.repo_path, ["branch", "--list", branch]).stdout.strip(), "")
+
+        # Also verify with a real locked file handle on Windows when possible.
+        if os.name == "nt":
+            wt_real = self.root / "wt-real-lock"
+            branch_real = RUN_BRANCH_PREFIX + "r1-t1-reallock"
+            workspace.add_worktree(wt_real, branch_real)
+            lock_file = wt_real / "held.txt"
+            _write_text(lock_file, "held\n")
+            with open(str(lock_file), "r+"):
+                with self.assertRaises(GitError):
+                    workspace.remove_worktree(wt_real, delete_branch=True)
+            self.assertEqual(_run_git(self.repo_path, ["branch", "--list", branch_real]).stdout.strip(), "")
+
     def test_apply_patch_missing_file_raises_git_error(self) -> None:
         workspace = GitWorkspace(self.repo_path)
         with self.assertRaises(GitError):

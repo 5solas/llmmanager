@@ -323,6 +323,11 @@ class GitWorkspace:
             else:
                 previous_is_branch, previous_ref = True, branch
         else:
+            if current is not None and current.startswith(RUN_BRANCH_PREFIX):
+                raise GitError(
+                    "repository is already on another run branch %r; switch back to your branch before starting a new run"
+                    % current
+                )
             previous_is_branch = current is not None
             previous_ref = current if current is not None else self.head_commit()
             if self._branch_exists(branch):
@@ -498,9 +503,22 @@ class GitWorkspace:
         target = Path(path).resolve()
         tracked_branch = self._worktree_branches.pop(target, None)
         branch = tracked_branch if tracked_branch is not None else self._find_worktree_branch(target)
-        self._run(["worktree", "remove", "--force", str(target)])
+        remove_error: Optional[GitError] = None
+        try:
+            self._run(["worktree", "remove", "--force", str(target)])
+        except GitError as exc:
+            remove_error = exc
+            self._run(["worktree", "prune"], check=False)
         if delete_branch and branch and branch.startswith(RUN_BRANCH_PREFIX):
-            self._run(["branch", "-D", branch])
+            if remove_error is not None:
+                deleted = self._run(["branch", "-D", branch], check=False)
+                if deleted.returncode != 0 and (target / ".git").exists():
+                    _git(["checkout", "--detach", "HEAD"], target)
+                    self._run(["branch", "-D", branch], check=False)
+            else:
+                self._run(["branch", "-D", branch])
+        if remove_error is not None:
+            raise remove_error
 
     def apply_patch(self, patch: Path) -> None:
         """Apply a patch produced by ``save_patch`` at ``toplevel()``; raise ``GitError`` on conflict."""

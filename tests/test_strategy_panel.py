@@ -12,6 +12,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from llmmanager.contracts import (
     AGENT_REVIEWER,
@@ -418,6 +419,46 @@ class RunPanelTests(PanelTestCase):
                 signal.signal(signal.SIGINT, before)
             self.assertEqual(sorted(call["lens"] for call in engine.calls), expected)
             self.assertFalse((log_dir / "panel.md").exists())
+
+    def test_interrupt_while_waiting_kills_the_running_lenses(self):
+        # Leaving the pool waits for the lenses that run. They must be killed, not waited for.
+        if threading.current_thread() is not threading.main_thread():
+            self.skipTest("Python handles a signal only in the main thread")
+        both_started = threading.Barrier(2)
+        release = threading.Event()
+        self.addCleanup(release.set)
+        ended_by_kill = []
+
+        def on_interrupt(signum, frame):
+            raise KeyboardInterrupt()
+
+        def blocked(call):
+            both_started.wait(5)
+            if call["lens"] == "a":
+                # In the middle of a wait step of the main thread. An interrupt that lands while it
+                # starts a thread or wakes up from a step can come out of CPython as RuntimeError.
+                time.sleep(panel.WAIT_STEP_S / 2)
+                signal.raise_signal(signal.SIGINT)
+            ended_by_kill.append(release.wait(5))  # False: the session ran until it ended by itself
+            return PASS_TEXT
+
+        def killed():
+            release.set()  # what the kill does: the running sessions end
+            time.sleep(0.2)  # the freed threads take the queued lenses now, unless they were told to stop
+
+        engine = FakeEngine(lens=blocked)
+        ctx = self.ctx(engine, limits={"concurrency": 2})
+        task = self.task(options={"lenses": "a, b, c, d"})
+        before = signal.signal(signal.SIGINT, on_interrupt)
+        try:
+            with mock.patch("llmmanager.proc.kill_all", side_effect=killed) as kill_all:
+                with self.assertRaises(KeyboardInterrupt):
+                    panel.run_panel(task, ctx, self.workdir, self.tmp / "logs")
+        finally:
+            signal.signal(signal.SIGINT, before)
+        kill_all.assert_called_once_with()
+        self.assertEqual(ended_by_kill, [True, True])
+        self.assertEqual(sorted(call["lens"] for call in engine.calls), ["a", "b"])
 
     def test_panel_md_written(self):
         engine = FakeEngine(lens=scripted({"edge-cases": [fail_text("empty input crashes")]}))
