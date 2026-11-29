@@ -1,0 +1,254 @@
+"""OpenCode 2 files generated from the site file: config, protocol, agents, commands.
+
+Only keys confirmed in the design appendix (section 7) or the research file
+are emitted.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, Dict, List, Optional
+
+from llmmanager import assets
+from llmmanager.brief import REVIEW_FORMAT
+from llmmanager.contracts import (
+    AGENT_OPENCODE,
+    AGENT_PLANNER,
+    AGENT_REVIEWER,
+    AGENT_WORKER,
+    KIND_JSON_MERGE,
+    KIND_OWNED,
+    Artifact,
+)
+from llmmanager.site import ALIAS_FAST, THINKING_OFF, THINKING_TOGGLE, ModelSpec, Provider, Site
+
+SCHEMA_URL = "https://opencode.ai/config.json"
+PROVIDER_PACKAGE = "@opencode/ai/providers/openai-compatible"
+DENIED_SHELL = ("git push *", "git reset --hard *", "git clean *", "rm -rf /*", "sudo *")
+COMMANDS = ("llmm-spec", "llmm-split", "llmm-verify", "llmm-review")
+
+CONFIG_NOTE = (
+    "모델 variants의 body가 모델 body와 합쳐지는지 문서에 없어 샘플링 값을 각 변형에도 넣었다. "
+    "instructions 경로의 ~ 가 홈 폴더로 풀리는지도 문서에 없다. 풀리지 않으면 절대 경로로 바꾼다."
+)
+VERIFY_NOTE = (
+    "검사가 실패해 `python -m llmmanager verify`가 0이 아닌 코드로 끝날 때도 "
+    "그 출력이 프롬프트에 들어가는지는 문서에 없다."
+)
+
+_PLAIN_SCALAR = re.compile(r"[A-Za-z0-9_./#-]+")
+
+
+def _rule(action: str, resource: str, effect: str) -> Dict[str, str]:
+    return {"action": action, "resource": resource, "effect": effect}
+
+
+def _shell_denies() -> List[Dict[str, str]]:
+    return [_rule("shell", pattern, "deny") for pattern in DENIED_SHELL]
+
+
+def _under(base: str, name: str) -> str:
+    return "%s/%s" % (base.rstrip("/\\"), name)
+
+
+def _queue_dir(site: Site) -> str:
+    return site.queue_dir.replace("\\", "/").rstrip("/")
+
+
+def _role_ref(site: Site, role: str, think: bool = False) -> str:
+    """Model string of a role; ``think`` selects the thinking variant when the model has one."""
+    alias = site.role_model(role)
+    variant = "think" if think and site.model(alias).thinking == THINKING_TOGGLE else ""
+    return site.opencode_model_ref(alias, variant)
+
+
+def _variant(spec: ModelSpec, variant_id: str, **template_kwargs: bool) -> Dict[str, Any]:
+    # Sampling is repeated here: the docs do not say whether a variant body is merged into the model body.
+    return {"id": variant_id, "body": dict(spec.sampling, chat_template_kwargs=template_kwargs)}
+
+
+def _model(spec: ModelSpec) -> Dict[str, Any]:
+    body = dict(spec.sampling)
+    if spec.thinking == THINKING_OFF:
+        body["chat_template_kwargs"] = {"enable_thinking": False}
+    entry: Dict[str, Any] = {
+        "modelID": spec.model_id,
+        "name": spec.display_name,
+        "capabilities": {
+            "tools": True,
+            "input": ["text", "image"] if spec.image_input else ["text"],
+            "output": ["text"],
+        },
+        "limit": {"context": spec.context, "output": spec.output},
+        "body": body,
+    }
+    if spec.thinking == THINKING_TOGGLE:
+        variants = [
+            _variant(spec, "think", enable_thinking=True),
+            _variant(spec, "fast", enable_thinking=False),
+        ]
+        if spec.family == "nemotron":
+            variants.append(_variant(spec, "medium", enable_thinking=True, medium_effort=True))
+        entry["variants"] = variants
+    return entry
+
+
+def _provider(provider: Provider) -> Dict[str, Any]:
+    settings = {"baseURL": provider.base_url}
+    if provider.api_key_env:
+        settings["apiKey"] = "{env:%s}" % provider.api_key_env
+    return {
+        "name": provider.id,
+        "package": PROVIDER_PACKAGE,
+        "settings": settings,
+        "models": {spec.alias: _model(spec) for spec in provider.models},
+    }
+
+
+def _config(site: Site) -> Dict[str, Any]:
+    return {
+        "$schema": SCHEMA_URL,
+        "model": site.opencode_model_ref(site.role_model("execute")),
+        "providers": {provider.id: _provider(provider) for provider in site.providers()},
+        "agents": {
+            "build": {"model": _role_ref(site, "execute", think=True)},
+            "plan": {"model": _role_ref(site, "plan", think=True)},
+            "explore": {"model": _role_ref(site, "explore")},
+            "title": {"model": _role_ref(site, "title")},
+            "compaction": {"model": _role_ref(site, "compaction")},
+        },
+        "instructions": [_under(site.paths["opencode_dir"], "llmm-protocol.md")],
+        "compaction": {"auto": True, "buffer": "20%"},
+        "permissions": [_rule("external_directory", "*", "ask")] + _shell_denies(),
+    }
+
+
+def _config_text(site: Site, config: Dict[str, Any]) -> str:
+    header = [
+        "// llmmanager: generated from the site file. To change it, edit the site file",
+        "// and run `python -m llmmanager install` again.",
+        "// " + site.fingerprint_line(),
+    ]
+    return "\n".join(header) + "\n" + json.dumps(config, indent=2, ensure_ascii=False) + "\n"
+
+
+def _agent_text(
+    site: Site,
+    name: str,
+    *,
+    description: str,
+    mode: str,
+    model: str,
+    rules: List[Dict[str, str]],
+    steps: Optional[int] = None,
+    **values: str
+) -> str:
+    """One agent file: frontmatter in the verified V2 form, then the system prompt asset."""
+    lines = [
+        "---",
+        "# " + site.fingerprint_line(),
+        "description: " + description,
+        "mode: " + mode,
+        "model: " + (model if _PLAIN_SCALAR.fullmatch(model) else json.dumps(model)),
+    ]
+    if steps is not None:
+        lines.append("steps: %d" % steps)
+    lines.append("permissions:")
+    for rule in rules:
+        lines.append("  - action: " + rule["action"])
+        lines.append("    resource: " + json.dumps(rule["resource"]))
+        lines.append("    effect: " + rule["effect"])
+    lines.append("---")
+    body = assets.fill(assets.read_text("opencode/agents/%s.md" % name), **values)
+    return "\n".join(lines) + "\n" + body.strip() + "\n"
+
+
+def build(site: Site) -> List[Artifact]:
+    """All OpenCode artifacts for this site."""
+    opencode_dir = site.paths["opencode_dir"]
+    queue = _queue_dir(site)
+    draft_dir = queue + "/draft"
+    task_format = assets.read_text("opencode/task-format.md").strip()
+    steps = site.limit("agent_steps")
+
+    def owned(relname: str, content: str, note: str = "") -> Artifact:
+        return Artifact(
+            agent=AGENT_OPENCODE,
+            relpath="opencode/" + relname,
+            content=content,
+            kind=KIND_OWNED,
+            dest=_under(opencode_dir, relname),
+            note=note,
+        )
+
+    config = _config(site)
+    artifacts = [
+        Artifact(
+            agent=AGENT_OPENCODE,
+            relpath="opencode/opencode.jsonc",
+            content=_config_text(site, config),
+            kind=KIND_JSON_MERGE,
+            dest=site.paths["opencode_config"],
+            managed=config,
+            note=CONFIG_NOTE,
+        ),
+        owned(
+            "llmm-protocol.md",
+            assets.fill(assets.read_text("opencode/llmm-protocol.md"), fingerprint_line=site.fingerprint_line()),
+        ),
+        owned(
+            "agents/%s.md" % AGENT_WORKER,
+            _agent_text(
+                site,
+                AGENT_WORKER,
+                description="Does one task step by step and runs its checks",
+                mode="primary",
+                model=_role_ref(site, "execute", think=True),
+                steps=steps,
+                rules=_shell_denies(),
+                steps_text=str(steps),
+            ),
+        ),
+        owned(
+            "agents/%s.md" % AGENT_REVIEWER,
+            _agent_text(
+                site,
+                AGENT_REVIEWER,
+                description="Read-only reviewer that judges work against its criteria",
+                mode="all",
+                model=site.opencode_model_ref(ALIAS_FAST),
+                rules=[_rule("edit", "*", "deny")],
+                review_format=REVIEW_FORMAT,
+            ),
+        ),
+        owned(
+            "agents/%s.md" % AGENT_PLANNER,
+            _agent_text(
+                site,
+                AGENT_PLANNER,
+                description="Splits a request into task files in the queue draft folder",
+                mode="primary",
+                model=_role_ref(site, "plan", think=True),
+                rules=[
+                    _rule("shell", "*", "deny"),
+                    _rule("edit", "*", "deny"),
+                    _rule("edit", "*%s/*" % draft_dir.lstrip("./"), "allow"),
+                ],
+                draft_dir=draft_dir,
+                task_format=task_format,
+            ),
+        ),
+    ]
+    for name in COMMANDS:
+        content = assets.fill(
+            assets.read_text("opencode/commands/%s.md" % name),
+            fingerprint_line=site.fingerprint_line(),
+            draft_dir=draft_dir,
+            ready_dir=queue + "/ready",
+            task_format=task_format,
+            review_format=REVIEW_FORMAT,
+        )
+        note = VERIFY_NOTE if name == "llmm-verify" else ""
+        artifacts.append(owned("commands/%s.md" % name, content, note))
+    return artifacts

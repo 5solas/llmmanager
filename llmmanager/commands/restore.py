@@ -1,0 +1,79 @@
+"""`llmmanager restore`: list backups or restore a pre-install backup."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from typing import Mapping, Optional, TextIO
+
+from llmmanager.cli import EXIT_OK, add_site_argument, site_from_args
+from llmmanager.errors import InstallError
+from llmmanager.install.backup import list_backups, restore_backup
+from llmmanager.site import Site
+
+
+def _validate_backup_name(name: str) -> str:
+    cleaned = name.strip()
+    if not cleaned or "/" in cleaned or "\\" in cleaned or ".." in cleaned or cleaned in (".", ".."):
+        raise InstallError("invalid backup name: %r" % (name,))
+    return cleaned
+
+
+def execute_restore(
+    site: Site,
+    *,
+    list_only: bool = False,
+    backup_name: Optional[str] = None,
+    env: Optional[Mapping[str, str]] = None,
+    out: Optional[TextIO] = None,
+) -> int:
+    """List available backups or restore the named (or latest) backup."""
+    stream = sys.stdout if out is None else out
+    backups_dir = site.path("state_dir", env).resolve() / "backups"
+    available = list_backups(backups_dir)
+
+    if list_only:
+        if not available:
+            stream.write("No backups found.\n")
+        else:
+            for name in available:
+                stream.write("%s\n" % name)
+        return EXIT_OK
+
+    if backup_name is not None:
+        chosen = _validate_backup_name(backup_name)
+        if chosen not in available:
+            raise InstallError("backup not found: %s" % chosen)
+    else:
+        if not available:
+            raise InstallError("no backups found in %s" % backups_dir)
+        chosen = available[-1]
+
+    target_dir = backups_dir / chosen
+    restored = restore_backup(target_dir)
+    stream.write("Restored backup: %s (%d file(s))\n" % (chosen, len(restored)))
+    for path in restored:
+        stream.write("  - %s\n" % path)
+    return EXIT_OK
+
+
+def _run(args: argparse.Namespace) -> int:
+    site = site_from_args(args)
+    return execute_restore(site, list_only=bool(args.list), backup_name=args.backup)
+
+
+def register(subparsers) -> None:
+    """Register the ``restore`` subcommand."""
+    parser = subparsers.add_parser("restore", help="restore a pre-install backup")
+    add_site_argument(parser)
+    parser.add_argument(
+        "--list",
+        action="store_true",
+        help="list available backups without restoring",
+    )
+    parser.add_argument(
+        "--backup",
+        default=None,
+        help="backup folder name to restore (defaults to the latest)",
+    )
+    parser.set_defaults(func=_run)
