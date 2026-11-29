@@ -11,6 +11,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from llmmanager import assets
 from llmmanager.contracts import AGENT_PLANNER, EngineProtocol, EngineResult, Task
+from llmmanager.queue import Queue
 from llmmanager.site import THINKING_TOGGLE
 
 PROMPT_ASSET = "prompts/plan.md"
@@ -72,8 +73,9 @@ def plan_request(
         from llmmanager.taskfile import parse_task
 
         parse = parse_task
-    draft = Path(queue_root) / "draft"
-    draft.mkdir(parents=True, exist_ok=True)
+    queue = Queue(Path(queue_root))
+    queue.ensure_dirs()  # a queue folder that cannot be created is a QueueError before the planner runs
+    draft = queue.dir("draft")
     before: Dict[str, Optional[Tuple[int, bytes]]] = {path.name: _stamp(path) for path in _draft_files(draft)}
 
     alias = site.role_model("plan")

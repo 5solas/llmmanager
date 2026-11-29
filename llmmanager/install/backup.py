@@ -159,6 +159,21 @@ def _load_validated_entries(backup_dir: Path) -> List[Dict[str, Any]]:
     return validated
 
 
+def backup_label(backup_dir: Path) -> str:
+    """Return the label recorded in a backup's index, or "" when the index cannot be read."""
+    try:
+        data = json.loads((Path(backup_dir) / INDEX_FILENAME).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return ""
+    label = data.get("label") if isinstance(data, dict) else None
+    return label if isinstance(label, str) else ""
+
+
+def backup_originals(backup_dir: Path) -> List[Path]:
+    """Return the original location of every file a backup would put back or delete."""
+    return [Path(entry["original"]) for entry in _load_validated_entries(Path(backup_dir))]
+
+
 def _apply_restore_entry(backup_dir: Path, entry: Dict[str, Any]) -> Optional[Path]:
     original = Path(entry["original"])
     if entry["existed"]:

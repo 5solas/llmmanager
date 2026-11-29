@@ -1,8 +1,9 @@
 """The feedback bundle: one text the user reads, trims and sends back to improve the tool.
 
 Hosts, keys and the home path are masked. Task titles, reasons and code are
-left out; of a run only statuses and timings are included. The log tails of
-failed tasks can show task content, so they are added only on request.
+left out; of a run only statuses, timings and the kind of each failure are
+included. The failure texts and the log tails of failed tasks can show task
+content (a check command, a reviewer's finding), so they are added only on request.
 """
 
 from __future__ import annotations
@@ -22,15 +23,18 @@ from llmmanager.site import ALIASES, home_dir
 
 _NOTE = """\
 이 파일은 llmmanager 개선에 쓰는 피드백 묶음입니다. 공유하기 전에 반드시 직접 읽어 보십시오.
-들어 있는 것: 도구 버전, 사이트 파일 요약(모델 이름, 한도, 역할, 실행 명령), 점검 출력, 실행 결과(상태, 전략, 모델, 소요 시간, 실패 사유의 첫 줄).
-작업 내용과 코드는 기본적으로 포함하지 않습니다. 작업 제목과 사유는 뺐고, 작업 이름은 task-1, task-2 ... 로 바꿨습니다.
+들어 있는 것: 도구 버전, 사이트 파일 요약(모델 이름, 한도, 역할, 실행 명령), 점검 출력, 실행 결과(상태, 전략, 모델, 소요 시간, 실패 종류).
+작업 내용과 코드는 기본적으로 포함하지 않습니다. 작업 제목은 뺐고, 작업 이름은 task-1, task-2 ... 로 바꿨습니다.
 주소의 호스트 이름, 키, 홈 폴더 경로는 가렸습니다.
 %s
 내보내면 안 되는 내용이 남아 있으면 지우고, 가져갈 부분만 골라서 전달하십시오."""
-_NOTE_WITHOUT_LOGS = "실패한 작업의 로그는 넣지 않았습니다. 로그가 필요하면 --include-logs 옵션을 붙여 다시 만드십시오."
+_NOTE_WITHOUT_LOGS = (
+    "실패는 종류만 적었습니다(예: check failed: command). 실패 사유의 문장과 실패한 작업의 로그는 넣지 않았습니다. "
+    "필요하면 --include-logs 옵션을 붙여 다시 만드십시오."
+)
 _NOTE_WITH_LOGS = (
-    "--include-logs 옵션에 따라 실패한 작업의 검사 로그(checks.txt)와 오류 출력(stderr.log)의 끝부분을 넣었습니다. "
-    "여기에는 파일 이름, 코드, 작업 내용의 일부가 보일 수 있으니 특히 주의해서 읽으십시오."
+    "--include-logs 옵션에 따라 실패 사유의 첫 줄, 그리고 실패한 작업의 검사 로그(checks.txt)와 오류 출력(stderr.log)의 끝부분을 넣었습니다. "
+    "여기에는 검사 명령, 검토 의견, 파일 이름, 코드, 작업 내용의 일부가 보일 수 있으니 특히 주의해서 읽으십시오."
 )
 
 _STATUSES = (STATUS_PASSED, STATUS_FAILED, STATUS_SKIPPED, STATUS_ERROR)
@@ -59,15 +63,41 @@ _AUTH_RE = re.compile(
     re.IGNORECASE | re.VERBOSE,
 )
 _BEARER_RE = re.compile(r"\b(bearer)[ \t]+[A-Za-z0-9._~+/=-]+", re.IGNORECASE)
-# The authority of a URL ends where the next URL starts, so each URL of a list written
-# without spaces ("http://a:1,http://b:2") is matched, and masked, on its own.
-_URL_RE = re.compile(r"(https?://)((?:(?!https?://)[^/\s\"'<>])+)", re.IGNORECASE)
+# The authority (user, password, host, port) of a URL of any scheme: what follows "://".
+# It ends where the next URL starts, so each URL of a list written without spaces
+# ("http://a:1,postgres://u:p@b") is matched, and masked, on its own. A next URL is seen at
+# "http(s)://" anywhere and at any scheme after a list separator; whatever else runs into
+# the next "://" is masked with the authority.
+_URL_RE = re.compile(
+    r"(://)((?:(?!://|https?://|(?<=[,;|])[A-Za-z][A-Za-z0-9+.-]*://)[^/\s\"'<>])+)", re.IGNORECASE
+)
 _ATTEMPT_DIR_RE = re.compile(r"attempt-(\d+)$")
 _RUN_ID_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 _NUMBERED_RUN_ID_RE = re.compile(r"(\d{8}-\d{6})-(\d+)")  # a run id repeated within one second
 _ADHOC = "adhoc"  # holds the runs of the strategy commands; not a run itself
 _WORK_DIRS = ("wt", "work")  # compete keeps each candidate's checkout of the work in these
 _NAME_CHAR = r"[A-Za-z0-9_.-]"  # the characters of a task id, and "_"
+
+# What a failure text starts with, in the wording of every strategy -> the category that
+# goes into a bundle made without the logs. The text itself is not safe to share: it holds
+# the check command or the reviewer's finding.
+_OTHER_FAILURE = "other"
+_FAILURE_CATEGORIES = tuple(
+    (re.compile(pattern, re.IGNORECASE), category)
+    for pattern, category in (
+        (r"(?:the )?agent timed out|timed out$", "agent timed out"),
+        (r"(?:(?:the )?agent exited with code|(?:agent )?exit code) (-?\d+)\b", "agent exited with code %s"),
+        (r"(?:the )?agent could not (?:run|start)\b|agent error:|engine error:", "agent could not run"),
+        (
+            r"check failed: (command|deliverable)\b|(command|deliverable) check failed:|\[FAIL\] (command|deliverable):",
+            "check failed: %s",
+        ),
+        (r"checks? failed\b|check error:|\[(?:PASS|FAIL)\] ", "check failed"),
+        (r"(?:panel )?review failed\b|reviewer findings:|critic:", "review failed"),
+        (r"made no changes$", "made no changes"),
+        (r"no ANSWER line$", "no ANSWER line"),
+    )
+)
 
 
 def _model_hosts(site) -> List[str]:
@@ -106,13 +136,15 @@ def redact(text: str, site) -> str:
         text = text.replace(key, "<key>")
     text = _AUTH_RE.sub(r"\g<head><key>", text)
     text = _BEARER_RE.sub(r"\1 <key>", text)
-    text = _URL_RE.sub(_mask_url, text)
-    for host in _model_hosts(site):
-        text = re.sub(r"(?<![\w<-])%s(?::\d+)?(?![\w-])" % re.escape(host), "<host>", text, flags=re.IGNORECASE)
+    # Before the URLs: in "file://C:/Users/kim/x" the drive would be masked as a host, and the
+    # rest would no longer read as the home folder.
     for home in _home_forms():
         # Not inside a longer folder name: with the home ".../kim", ".../kimberly" stays.
         pattern = re.escape(home) + r"(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])"
         text = re.sub(pattern, "~", text, flags=re.IGNORECASE)
+    text = _URL_RE.sub(_mask_url, text)
+    for host in _model_hosts(site):
+        text = re.sub(r"(?<![\w<-])%s(?::\d+)?(?![\w-])" % re.escape(host), "<host>", text, flags=re.IGNORECASE)
     return text
 
 
@@ -185,15 +217,65 @@ def _mask(text: str, site, names: Dict[str, str], run_id: str) -> str:
     return _hide_ids(redact(text, site), names, run_id)
 
 
-def _safe_row(site, row: dict, names: Dict[str, str], run_id: str) -> dict:
-    """One result line without the task id, title, reason, branch or strategy extras."""
+def _category(text: str) -> str:
+    """The category of the failure that ``text`` starts with; "" when the wording is not a known one."""
+    for pattern, category in _FAILURE_CATEGORIES:
+        found = pattern.match(text)
+        if found:
+            detail = next((group for group in found.groups() if group), "")
+            return category % detail.lower() if "%s" in category else category
+    return ""
+
+
+def _failure_category(failure: str) -> str:
+    """The kind of failure an attempt recorded, in fixed words only: nothing else of the text is copied.
+
+    An agent problem can be followed by what failed after it ("agent exited with
+    code 1; check failed: command"). Text in no known wording gives "other".
+    """
+    lines = [line.strip() for line in failure.splitlines() if line.strip()]
+    if not lines:
+        return ""
+    parts = lines[0].split("; ")
+    first = _category(parts[0])
+    if not first:
+        return _OTHER_FAILURE
+    later = [_category(part) for part in parts[1:]]
+    if first.startswith("agent"):
+        # single: "<agent problem>; check failed: ..." or "<agent problem>; review failed: ..."
+        later = [category for category in later if category.startswith(("check", "review"))][:1]
+    elif first == "check failed":
+        # refine: "checks failed: <target>; critic: <reason>"
+        later = [category for category in later if category.startswith("review")][:1]
+    else:
+        later = []  # the rest of the line is a command or a finding, whatever it reads like
+    # compete records the whole check report: the kind is in the header of its first failed
+    # check. The detail lines are not read; they look like agent trouble ("exit code 1").
+    headers = [_category(line) for line in lines[1:] if line.startswith("[FAIL] ")]
+    kind = next((category for category in headers if category.startswith("check failed: ")), "")
+    if kind and first == "check failed":
+        first = kind
+    elif kind and first.startswith("agent") and not later:
+        later = [kind]
+    return "; ".join([first] + later)
+
+
+def _safe_row(site, row: dict, names: Dict[str, str], run_id: str, include_logs: bool) -> dict:
+    """One result line without the task id, title, reason, branch or strategy extras.
+
+    Of a failure only its category is kept; with ``include_logs`` its first line, masked.
+    """
     attempts = []
     for attempt in row.get("attempts") or []:
         if not isinstance(attempt, dict):
             continue
         item = {key: attempt.get(key) for key in _ATTEMPT_KEYS}
-        failure = _mask(str(attempt.get("failure") or ""), site, names, run_id).strip().splitlines()
-        item["failure"] = failure[0] if failure else ""
+        failure = str(attempt.get("failure") or "")
+        if include_logs:
+            first = _mask(failure, site, names, run_id).strip().splitlines()
+            item["failure"] = first[0] if first else ""
+        else:
+            item["failure"] = _failure_category(failure)
         attempts.append(item)
     return {
         "task": names[str(row.get("task_id", ""))],
@@ -297,7 +379,7 @@ def _run_lines(site, runs_root: Path, run_id: Optional[str], max_log_chars: int,
         "counts: total=%d %s" % (len(latest), " ".join(counts)),
         "results:",
     ]
-    lines += [json.dumps(_safe_row(site, row, names, run_id), ensure_ascii=False) for row in rows]
+    lines += [json.dumps(_safe_row(site, row, names, run_id, include_logs), ensure_ascii=False) for row in rows]
     for task_id, row in latest.items():
         if include_logs and row.get("status") in (STATUS_FAILED, STATUS_ERROR):
             lines += _failed_log_lines(site, run_dir, task_id, names, max_log_chars)
@@ -315,7 +397,11 @@ def build_feedback(
     max_log_chars: int = 2000,
     include_logs: bool = False,
 ) -> str:
-    """The feedback bundle as one redacted text; ``include_logs`` adds the log tails of failed tasks."""
+    """The feedback bundle as one redacted text.
+
+    ``include_logs`` adds what can show task content: the first line of each
+    failure text (otherwise only its category) and the log tails of failed tasks.
+    """
     lines = [
         _NOTE % (_NOTE_WITH_LOGS if include_logs else _NOTE_WITHOUT_LOGS),
         "",

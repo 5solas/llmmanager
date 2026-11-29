@@ -2,20 +2,23 @@
 
 from __future__ import annotations
 
+import _thread
 import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
-from typing import Dict, List, Union
+from typing import Dict, List, Optional, Union
 from unittest import mock
 
 from llmmanager import proc
 from llmmanager.contracts import ProcResult
 
 PY = sys.executable
+REPO = str(Path(__file__).resolve().parent.parent)  # the folder that holds the llmmanager package
 
 # Parent of a 60 s sleeper: starts it, then sleeps itself. argv[1] is the pid file.
 SPAWNER = """\
@@ -33,6 +36,23 @@ sleeper = "import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid()));
 launcher = "import subprocess, sys; subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]])"
 subprocess.Popen([sys.executable, "-c", launcher, sleeper, sys.argv[1]])
 time.sleep(60)
+"""
+
+# A program that leaves while a pool thread still waits for a 40 s command, the way a strategy
+# does after Ctrl+C: no waiting for the pool, exit code 130. argv[1] is the command's pid file.
+LEAVER = """\
+import os, sys, time
+from concurrent.futures import ThreadPoolExecutor
+from llmmanager import proc
+sleeper = "import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(40)"
+pool = ThreadPoolExecutor(max_workers=1)
+pool.submit(proc.run, [sys.executable, "-c", sleeper, sys.argv[1]], timeout=60)
+deadline = time.monotonic() + 20
+while not (os.path.isfile(sys.argv[1]) and os.path.getsize(sys.argv[1])) and time.monotonic() < deadline:
+    time.sleep(0.05)
+pool.shutdown(wait=False)
+print("main-thread-ends", flush=True)
+sys.exit(130)
 """
 
 # Prints every variable whose name is LLMM_MIXED_VAR in any spelling, as the child received it.
@@ -115,6 +135,21 @@ def pid_alive(pid: int) -> bool:
     except PermissionError:
         return True
     return True
+
+
+def wait_for_pid(pid_file: Path, seconds: float = 20.0) -> int:
+    """The pid a test process wrote to ``pid_file``; 0 when none appeared in time."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            text = pid_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            text = ""
+        if text:
+            return int(text)
+        if time.monotonic() >= deadline:
+            return 0
+        time.sleep(0.05)
 
 
 def wait_gone(pid: int, seconds: float = 10.0) -> bool:
@@ -541,6 +576,123 @@ class TimeoutTest(TempDirCase):
         self.assertLess(time.monotonic() - started, 15)
         self.assertTrue(result.ok, result)
         self.assertEqual(result.stdout, "started\n")
+
+
+class StopTest(TempDirCase):
+    """Ctrl+C reaches the main thread only; commands that worker threads wait for must end as well."""
+
+    def start_worker(self, pid_file: Path, outcomes: List[object], then: Optional[List[str]] = None) -> threading.Thread:
+        """A thread that runs SPAWNER and then, when given, the command ``then``; it records what ``run`` did."""
+        commands = [[PY, "-c", SPAWNER, str(pid_file)]] + ([then] if then else [])
+
+        def work() -> None:
+            for cmd in commands:
+                try:
+                    outcomes.append(proc.run(cmd, timeout=30))
+                except KeyboardInterrupt:
+                    outcomes.append("interrupted")
+
+        thread = threading.Thread(target=work)
+        thread.start()
+        self.addCleanup(thread.join)
+        return thread
+
+    def test_kill_all_stops_the_commands_other_threads_wait_for(self) -> None:
+        pid_files = [self.tmp / "one.pid", self.tmp / "two.pid"]
+        outcomes: List[object] = []
+        threads = [self.start_worker(pid_file, outcomes) for pid_file in pid_files]
+        pids = [wait_for_pid(pid_file) for pid_file in pid_files]
+        self.assertTrue(all(pids), "a grandchild never started")
+        started = time.monotonic()
+        proc.kill_all()
+        self.assertLess(time.monotonic() - started, 15)
+        for thread in threads:
+            thread.join(5)  # the commands are gone when kill_all returns; the threads only have to unwind
+            self.assertFalse(thread.is_alive(), "a thread still waits for its command")
+        self.assertEqual(outcomes, ["interrupted", "interrupted"])
+        for pid in pids:
+            self.assertTrue(wait_gone(pid), "grandchild %d survived kill_all" % pid)
+
+    def test_stopped_thread_cannot_start_another_command(self) -> None:
+        pid_file = self.tmp / "first.pid"
+        marker = self.tmp / "second-ran.txt"
+        outcomes: List[object] = []
+        thread = self.start_worker(pid_file, outcomes, then=[PY, "-c", "open(%r, 'w').close()" % str(marker)])
+        self.assertTrue(wait_for_pid(pid_file), "the grandchild never started")
+        proc.kill_all()
+        thread.join(15)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(outcomes, ["interrupted", "interrupted"])
+        self.assertFalse(marker.exists(), "a stopped thread started its next command")
+
+    def test_kill_all_leaves_the_caller_and_later_threads_alone(self) -> None:
+        pid_file = self.tmp / "first.pid"
+        thread = self.start_worker(pid_file, [])
+        self.assertTrue(wait_for_pid(pid_file), "the grandchild never started")
+        proc.kill_all()
+        thread.join(15)
+        # The interrupted thread cleans up with commands of its own (git), and a later run starts new threads.
+        result = proc.run([PY, "-c", "print('caller')"], timeout=30)
+        self.assertTrue(result.ok, result)
+        self.assertEqual(result.stdout, "caller\n")
+        outcomes: List[object] = []
+        later = threading.Thread(target=lambda: outcomes.append(proc.run([PY, "-c", "print('later')"], timeout=30)))
+        later.start()
+        later.join(30)
+        self.assertEqual([getattr(outcome, "stdout", outcome) for outcome in outcomes], ["later\n"])
+
+    def test_kill_all_with_nothing_running_returns_at_once(self) -> None:
+        started = time.monotonic()
+        proc.kill_all()
+        self.assertLess(time.monotonic() - started, 2)
+
+    def test_command_in_a_pool_thread_ends_when_the_main_thread_ends(self) -> None:
+        # What vote and compete leave behind on an interrupt: the pool is shut down without waiting,
+        # the command returns "interrupted", and Python then waits for the pool threads to end.
+        script = self.tmp / "leaver.py"
+        script.write_text(LEAVER, encoding="utf-8")
+        pid_file = self.tmp / "sleeper.pid"
+        search = os.pathsep.join(part for part in (REPO, os.environ.get("PYTHONPATH", "")) if part)
+        result = proc.run([PY, str(script), str(pid_file)], timeout=25, env={"PYTHONPATH": search})
+        self.assertFalse(result.timed_out, "the process waited for the command of its pool thread")
+        self.assertEqual(result.returncode, 130, result)
+        self.assertEqual(result.stdout, "main-thread-ends\n")
+        self.assertLess(result.duration_s, 15)
+        pid = wait_for_pid(pid_file, 1)
+        self.assertTrue(pid, "the sleeper never started")
+        self.assertTrue(wait_gone(pid), "sleeper %d outlived the process that started it" % pid)
+
+    @unittest.skipUnless(threading.current_thread() is threading.main_thread(), "needs the main thread")
+    @unittest.skipIf(
+        os.name == "nt" and sys.version_info < (3, 12),
+        "Popen.wait of this Python waits for the command to end when it is interrupted after its time limit",
+    )
+    def test_interrupt_in_the_waiting_thread_kills_the_command_tree(self) -> None:
+        pid_file = self.tmp / "grandchild.pid"
+        found: List[int] = []
+
+        def interrupt() -> None:
+            found.append(wait_for_pid(pid_file))
+            if found[0]:
+                _thread.interrupt_main()  # what Ctrl+C does: KeyboardInterrupt in the main thread
+
+        sender = threading.Thread(target=interrupt)
+        started = time.monotonic()
+        with self.assertRaises(KeyboardInterrupt):
+            sender.start()
+            proc.run([PY, "-c", SPAWNER, str(pid_file)], timeout=30)
+            sender.join()
+            time.sleep(1)  # an interrupt sent after run returned is taken here, inside the block
+        sender.join()
+        self.assertLess(time.monotonic() - started, 25)
+        self.assertTrue(found[0], "the grandchild never started")
+        self.assertTrue(wait_gone(found[0]), "grandchild %d survived the interrupt" % found[0])
+
+    def test_command_without_a_timeout_runs_to_its_end(self) -> None:
+        result = proc.run([PY, "-c", "import time; time.sleep(1); print('done')"])
+        self.assertTrue(result.ok, result)
+        self.assertEqual(result.stdout, "done\n")
+        self.assertGreaterEqual(result.duration_s, 1)
 
 
 class TailTest(unittest.TestCase):

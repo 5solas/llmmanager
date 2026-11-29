@@ -22,7 +22,7 @@ from llmmanager.contracts import (
     Artifact,
 )
 from llmmanager.errors import SiteError
-from llmmanager.site import ALIAS_FAST, THINKING_OFF, THINKING_TOGGLE, ModelSpec, Provider, Site
+from llmmanager.site import THINKING_OFF, THINKING_TOGGLE, ModelSpec, Provider, Site
 
 SCHEMA_URL = "https://opencode.ai/config.json"
 PROVIDER_PACKAGE = "@opencode/ai/providers/openai-compatible"
@@ -69,11 +69,31 @@ def _queue_dir(site: Site) -> str:
     return site.queue_dir.replace("\\", "/").rstrip("/")
 
 
+def _draft_pattern(draft_dir: str) -> str:
+    """Resource of the planner's edit rule: the draft folder, wherever its path starts.
+
+    The harness expands a leading "~" and names the folder to the planner as an absolute
+    path. The pattern therefore never holds the "~": its leading "*" stands for the home folder.
+    """
+    if draft_dir.startswith("~/"):
+        return "*%s/*" % draft_dir[1:]
+    return "*%s/*" % draft_dir.lstrip("./")
+
+
 def _role_ref(site: Site, role: str, think: bool = False) -> str:
     """Model string of a role; ``think`` selects the thinking variant when the model has one."""
     alias = site.role_model(role)
     variant = "think" if think and site.model(alias).thinking == THINKING_TOGGLE else ""
     return site.opencode_model_ref(alias, variant)
+
+
+def _reviewer_ref(site: Site) -> str:
+    """Model string of the reviewer agent file: the model the harness has review the execute model's work.
+
+    Interactive use (the protocol's reviewer call, ``/llmm-review``) runs the file model; only the
+    harness overrides it per call. Reviewer calls never use a thinking variant.
+    """
+    return site.opencode_model_ref(site.role_model("review", worked_by=site.role_model("execute")))
 
 
 def _variant(spec: ModelSpec, variant_id: str, **template_kwargs: bool) -> Dict[str, Any]:
@@ -233,7 +253,7 @@ def build(site: Site) -> List[Artifact]:
                 AGENT_REVIEWER,
                 description="Read-only reviewer that judges work against its criteria",
                 mode="all",
-                model=site.opencode_model_ref(ALIAS_FAST),
+                model=_reviewer_ref(site),
                 rules=[_rule("edit", "*", "deny")],
                 review_format=REVIEW_FORMAT,
             ),
@@ -249,7 +269,7 @@ def build(site: Site) -> List[Artifact]:
                 rules=[
                     _rule("shell", "*", "deny"),
                     _rule("edit", "*", "deny"),
-                    _rule("edit", "*%s/*" % draft_dir.lstrip("./"), "allow"),
+                    _rule("edit", _draft_pattern(draft_dir), "allow"),
                 ],
                 draft_dir=draft_dir,
                 task_format=task_format,

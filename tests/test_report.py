@@ -335,6 +335,119 @@ class MergeBranchTests(ReportCase):
         self.assertIn(BRANCH, self.section())
 
 
+class RunWarningTests(ReportCase):
+    """What the runner could not finish: a repository left on its run branch, a task file not moved."""
+
+    REPO = "D:\\work\\repo"
+    MOVE_NOTE = "could not move the task file to done: [WinError 32] file in use: 'a.md'"
+
+    def leave_on_run_branch(self, status="finished"):
+        self.run.ensure()
+        self.run.save_state({"status": status, "left_on_run_branch": [{"folder": self.REPO, "branch": BRANCH}]})
+
+    def add_unmoved_task(self):
+        self.run.append_result(
+            TaskResult(
+                task_id="a",
+                status=STATUS_PASSED,
+                reason=self.MOVE_NOTE,
+                branch=BRANCH,
+                extra={"queue_move_error": self.MOVE_NOTE},
+            )
+        )
+
+    def test_report_names_a_repository_left_on_its_run_branch(self):
+        self.run.append_result(TaskResult(task_id="b", status=STATUS_FAILED, reason="checks failed"))
+        self.leave_on_run_branch()
+        text = report.build_report(self.run)
+        section = text.split("## 실행 브랜치에 남은 저장소")[1].split("\n## ")[0]
+        self.assertIn("- 저장소 `%s`: 브랜치 `%s`" % (self.REPO, BRANCH), section.splitlines())
+        self.assertIn("git status", section)
+        # The rest of the report is still there.
+        self.assertIn("## 요약", text)
+        self.assertIn("### b (실패)", text)
+
+    def test_report_of_a_run_without_results_still_names_the_repository(self):
+        # Interrupted in the first task: nothing is recorded, but the repository is on the run branch.
+        self.leave_on_run_branch(status="running")
+        text = report.build_report(self.run)
+        self.assertIn("결과가 없습니다", text)
+        self.assertIn("## 실행 브랜치에 남은 저장소", text)
+        self.assertIn("- 저장소 `%s`: 브랜치 `%s`" % (self.REPO, BRANCH), text.splitlines())
+        self.assertTrue(text.endswith("\n"))
+
+    def test_report_lists_a_passed_task_whose_file_was_not_moved(self):
+        self.add_unmoved_task()
+        self.run.append_result(TaskResult(task_id="moved", status=STATUS_PASSED))
+        text = report.build_report(self.run)
+        self.assertIn("| a | 통과 |", text)
+        section = text.split("## 옮기지 못한 작업 파일")[1].split("\n## ")[0]
+        entries = [line for line in section.splitlines() if line.startswith("- ")]
+        self.assertEqual(len(entries), 1)
+        self.assertTrue(entries[0].startswith("- a (통과)"))
+        self.assertIn("`done/`", entries[0])
+        self.assertIn(self.MOVE_NOTE, entries[0])
+        self.assertIn("`ready/`", section)
+        self.assertIn("다시 실행", section)
+
+    def test_report_sends_a_failed_task_whose_file_was_not_moved_to_failed(self):
+        note = "could not move the task file to failed: gone"
+        self.run.append_result(
+            TaskResult(task_id="b", status=STATUS_FAILED, reason=note, extra={"queue_move_error": note})
+        )
+        section = report.build_report(self.run).split("## 옮기지 못한 작업 파일")[1].split("\n## ")[0]
+        entries = [line for line in section.splitlines() if line.startswith("- ")]
+        self.assertEqual(len(entries), 1)
+        self.assertTrue(entries[0].startswith("- b (실패)"))
+        self.assertIn("`failed/`", entries[0])
+
+    def test_a_later_result_without_the_move_error_clears_it(self):
+        self.add_unmoved_task()
+        self.run.append_result(TaskResult(task_id="a", status=STATUS_PASSED))
+        self.assertNotIn("옮기지 못한", report.build_report(self.run))
+        self.assertNotIn("not moved", report.build_status(self.run))
+
+    def test_no_warning_sections_when_nothing_went_wrong(self):
+        self.add_mixed_results()
+        self.run.save_state({"status": "finished"})
+        text = report.build_report(self.run)
+        self.assertNotIn("실행 브랜치에 남은", text)
+        self.assertNotIn("옮기지 못한", text)
+        self.assertNotIn("warning", report.build_status(self.run))
+
+    def test_unusable_values_are_ignored(self):
+        self.run.append_result(TaskResult(task_id="t1", status=STATUS_PASSED, extra={"queue_move_error": ""}))
+        self.add_raw_result({"task_id": "t2", "status": STATUS_PASSED, "extra": {"queue_move_error": None}})
+        for left in (None, [], "repo", [None, "repo", {}, {"folder": None, "branch": None}]):
+            self.run.save_state({"status": "finished", "left_on_run_branch": left})
+            text = report.build_report(self.run)
+            self.assertNotIn("실행 브랜치에 남은", text)
+            self.assertNotIn("옮기지 못한", text)
+            self.assertNotIn("None", text)
+            self.assertNotIn("warning", report.build_status(self.run))
+
+    def test_status_has_one_line_for_each_warning(self):
+        self.add_unmoved_task()
+        self.run.append_result(TaskResult(task_id="b", status=STATUS_FAILED, reason="checks failed"))
+        self.leave_on_run_branch()
+        text = report.build_status(self.run)
+        text.encode("ascii")
+        lines = text.splitlines()
+        self.assertIn("status: finished", lines)
+        self.assertIn("passed: 1  failed: 1  skipped: 0  error: 0", lines)
+        self.assertIn("warning: repository left on its run branch: %s (%s)" % (self.REPO, BRANCH), lines)
+        warnings = [line for line in lines if line.startswith("warning: ")]
+        self.assertEqual(len(warnings), 2)
+        self.assertTrue(warnings[1].startswith("warning: task file not moved"))
+        self.assertTrue(warnings[1].endswith(": a"))
+
+    def test_status_of_a_run_without_results_still_names_the_repository(self):
+        self.leave_on_run_branch(status="running")
+        lines = report.build_status(self.run).splitlines()
+        self.assertIn("status: running", lines)
+        self.assertIn("warning: repository left on its run branch: %s (%s)" % (self.REPO, BRANCH), lines)
+
+
 class BuildStatusTests(ReportCase):
     def test_status_lines(self):
         self.add_mixed_results()

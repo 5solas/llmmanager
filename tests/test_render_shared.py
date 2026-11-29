@@ -285,6 +285,32 @@ class SharedRenderTest(unittest.TestCase):
             self.assertEqual(len(naming), 1, name)
             self.assertRegex(naming[0], r"\blogs? of each\b", name)
 
+    def test_compete_and_refine_say_the_result_is_on_the_run_branch(self) -> None:
+        # In a git repository the result is committed on the run branch; the project folder is left as it was.
+        for name in ("llmm-compete", "llmm-refine"):
+            steps = self.tool_steps(name)
+            branch = [line for line in steps if "a line that starts with `branch:`" in line]
+            self.assertEqual(len(branch), 1, name)
+            self.assertIn("committed on that git branch only", branch[0], name)
+            self.assertIn("The files in the project folder are unchanged.", branch[0], name)
+            self.assertIn("The user merges that branch.", branch[0], name)
+            telling = [line for line in steps if re.match(r"^\d+\. Tell the user\b", line)]
+            self.assertEqual(len(telling), 1, name)
+            self.assertIn("the name of the branch", telling[0], name)
+            self.assertLess(steps.index(branch[0]), steps.index(telling[0]), name)
+
+    def test_compete_pick_human_applies_nothing_only_when_two_or_more_candidates_pass(self) -> None:
+        steps = self.tool_steps("llmm-compete")
+        human = [line for line in steps if "`--pick human`" in line]
+        self.assertEqual(len(human), 2, steps)
+        waiting, single = human
+        self.assertIn("two or more passing candidates nothing is applied", waiting)
+        self.assertIn("`status: failed`", waiting)
+        self.assertIn("`reason: awaiting human pick`", waiting)
+        self.assertIn("not an error", waiting)
+        self.assertIn("only one passing candidate", single)
+        self.assertIn("that candidate is applied", single)
+
     def test_skill_text_never_reads_as_an_agent_judgment(self) -> None:
         # A skill an agent loads can be echoed into its output, like the brief.
         for name in SKILL_NAMES:

@@ -1,4 +1,4 @@
-"""`llmmanager report`: print the Korean Markdown report of a queue run."""
+"""`llmmanager report`: print the Korean Markdown report of a run (``--run`` also finds strategy-command runs)."""
 
 from __future__ import annotations
 
@@ -9,17 +9,11 @@ from typing import Optional
 
 from llmmanager import report, runstate, wiring
 from llmmanager.cli import EXIT_OK, add_site_argument, site_from_args
-from llmmanager.errors import LlmManagerError
 
 
 def _select_run(runs_dir: Path, run_id: Optional[str]) -> Optional[runstate.RunDir]:
     if run_id is not None:
-        if "/" in run_id or "\\" in run_id or run_id in ("", ".", "..", runstate.ADHOC_DIR):
-            raise LlmManagerError("invalid run id: %r" % (run_id,))
-        target = runstate.RunDir(runs_dir, run_id)
-        if not target.path.is_dir():
-            raise LlmManagerError("run not found: %s" % run_id)
-        return target
+        return wiring.find_run(runs_dir, run_id)
     return runstate.latest_run(runs_dir)
 
 

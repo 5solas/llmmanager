@@ -100,6 +100,24 @@ class TestBackup(unittest.TestCase):
             self.assertEqual(will_be_deleted.read_bytes(), b"old owned file\n")
             self.assertFalse(created_later.exists())
 
+    def test_label_and_originals_are_read_from_the_index(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            existing = root / "home" / "cfg.json"
+            existing.parent.mkdir(parents=True)
+            existing.write_bytes(b"{}\n")
+            missing = root / "home" / "new.md"
+
+            bdir = backup.create_backup([existing, missing], root / "backups", label="pre-restore")
+            self.assertEqual(backup.backup_label(bdir), "pre-restore")
+            self.assertEqual(backup.backup_originals(bdir), [existing.resolve(), missing.resolve()])
+
+            # An unreadable index has no label; asking for its files is an error.
+            (bdir / backup.INDEX_FILENAME).write_text("{broken", encoding="utf-8")
+            self.assertEqual(backup.backup_label(bdir), "")
+            with self.assertRaises(InstallError):
+                backup.backup_originals(bdir)
+
     def test_restore_missing_backup_raises(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(InstallError):
@@ -279,6 +297,31 @@ class TestHermesSet(unittest.TestCase):
                 ["hermes", "config", "set", "skills.external_dirs", '["~/.agents/skills"]'],
             ],
         )
+
+    def test_unset_keys_runs_one_call_per_key_and_tells_refused_from_not_run(self) -> None:
+        calls: List[List[str]] = []
+
+        def fake_run(cmd, *, env=None, **kwargs) -> ProcResult:
+            argv = list(cmd)
+            calls.append(argv)
+            if argv[3] == "refused.key":
+                return ProcResult(argv, 1, "", "no such key", 0.01)
+            if argv[3] == "slow.key":
+                return ProcResult(argv, None, "", "", 30.0, timed_out=True)
+            if argv[3] == "nostart.key":
+                return ProcResult(argv, None, "", "", 0.0, error="hermes not found")
+            return ProcResult(argv, 0, "removed", "", 0.01)
+
+        results = hermesset.unset_keys(["a.b", "refused.key", "slow.key", "nostart.key"], fake_run)
+        self.assertEqual(
+            calls,
+            [["hermes", "config", "unset", key] for key in ("a.b", "refused.key", "slow.key", "nostart.key")],
+        )
+        self.assertEqual([r.key for r in results], ["a.b", "refused.key", "slow.key", "nostart.key"])
+        self.assertEqual([r.ok for r in results], [True, False, False, False])
+        self.assertEqual([r.answered for r in results], [True, True, False, False])
+        self.assertIn("no such key", results[1].message)
+        self.assertEqual(results[2].message, "timed out")
 
     def test_missing_hermes_not_available(self) -> None:
         def missing_run(cmd, **kwargs) -> ProcResult:

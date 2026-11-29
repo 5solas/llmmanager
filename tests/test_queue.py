@@ -12,7 +12,7 @@ from unittest import mock
 
 from llmmanager.contracts import Task
 from llmmanager.errors import LlmManagerError, TaskFileError
-from llmmanager.queue import STATES, Queue
+from llmmanager.queue import STATES, Queue, QueueError
 
 
 def fake_loader(path: Path) -> Task:
@@ -74,6 +74,35 @@ class DirsTest(QueueTestCase):
         for state in ("draft", "ready", "done", "failed"):
             self.assertTrue((self.root / state).is_dir(), state)
         self.queue.ensure_dirs()  # a second call is harmless
+
+    def assert_cannot_create(self, queue: Queue, reason: str = "") -> None:
+        with self.assertRaises(QueueError) as caught:
+            queue.ensure_dirs()
+        message = str(caught.exception)
+        self.assertNotIn("\n", message)
+        for part in ("cannot create queue folder", str(queue.root), "queue_dir", reason):
+            self.assertIn(part, message)
+        # Apart from the path the text is English ASCII, whatever language the system reports errors in.
+        rest = message.replace(str(queue.root), "")
+        self.assertTrue(rest.isascii(), rest)
+
+    def test_ensure_dirs_with_a_file_where_the_queue_folder_should_be_is_a_one_line_error(self) -> None:
+        self.root.write_bytes(b"a file where the folder should be")
+        self.assert_cannot_create(self.queue)
+        self.assertTrue(self.root.is_file())
+
+    def test_ensure_dirs_with_a_file_where_a_state_folder_should_be_is_a_one_line_error(self) -> None:
+        self.root.mkdir()
+        (self.root / "done").write_bytes(b"a file where the folder should be")
+        self.assert_cannot_create(self.queue, str(self.root / "done"))
+
+    def test_ensure_dirs_on_a_drive_that_does_not_exist_is_a_one_line_error(self) -> None:
+        missing = FileNotFoundError(errno.ENOENT, "The system cannot find the path specified", "Q:\\")
+        with mock.patch.object(Path, "mkdir", side_effect=missing):
+            self.assert_cannot_create(self.queue, os.strerror(errno.ENOENT))
+
+    def test_queue_error_is_a_user_error(self) -> None:
+        self.assertTrue(issubclass(QueueError, LlmManagerError))
 
     def test_dir_is_the_state_folder(self) -> None:
         self.assertEqual(self.queue.dir("ready"), self.root / "ready")
@@ -213,12 +242,66 @@ class ReadyInOrderTest(QueueTestCase):
         self.put("ready", "b.md")
         self.assertEqual(self.ready_order(), ["b", "a"])
 
-    def test_every_ready_task_is_returned_once(self) -> None:
+    def test_second_file_with_the_same_id_is_rejected_and_stays_in_ready(self) -> None:
         self.put("ready", "a.md", "id: same")
-        self.put("ready", "b.md", "id: same")
+        second = self.put("ready", "b.md", "id: same")
         self.put("ready", "c.md", "depends: same")
         tasks = self.queue.ready_in_order()
-        self.assertEqual([task.path.name for task in tasks], ["a.md", "b.md", "c.md"])
+        self.assertEqual([task.path.name for task in tasks], ["a.md", "c.md"])
+        self.assertEqual([path for path, _ in self.queue.errors], [second])
+        message = self.queue.errors[0][1]
+        self.assertNotIn("\n", message)
+        self.assertTrue(message.isascii(), message)
+        for part in ("duplicate", "'same'", "a.md"):
+            self.assertIn(part, message)
+        self.assertTrue(second.is_file())
+
+    def test_every_later_file_with_the_same_id_is_rejected(self) -> None:
+        self.put("ready", "1.md", "id: same")
+        second = self.put("ready", "2.md", "id: same\ndepends: other")
+        self.put("ready", "3.md", "id: other")
+        third = self.put("ready", "4.md", "id: same")
+        self.assertEqual(self.ready_order(), ["same", "other"])
+        self.assertEqual([path for path, _ in self.queue.errors], [second, third])
+        for _, message in self.queue.errors:
+            self.assertIn("1.md", message)
+
+    def test_file_name_is_also_an_id_another_file_can_repeat(self) -> None:
+        self.put("ready", "a.md")
+        second = self.put("ready", "b.md", "id: a")
+        self.assertEqual([task.path.name for task in self.queue.ready_in_order()], ["a.md"])
+        self.assertEqual([path for path, _ in self.queue.errors], [second])
+
+    def test_duplicate_of_a_rejected_file_is_kept(self) -> None:
+        bad = self.put("ready", "a.md", "id: same\nBAD")
+        self.put("ready", "b.md", "id: same")
+        self.assertEqual([task.path.name for task in self.queue.ready_in_order()], ["b.md"])
+        self.assertEqual([path for path, _ in self.queue.errors], [bad])
+
+    def test_rejected_files_are_recorded_in_file_name_order(self) -> None:
+        self.put("ready", "a.md", "id: same")
+        duplicate = self.put("ready", "b.md", "id: same")
+        bad = self.put("ready", "c.md", "BAD")
+        self.assertEqual(self.ready_order(), ["same"])
+        self.assertEqual([path for path, _ in self.queue.errors], [duplicate, bad])
+
+    def test_duplicate_errors_are_reset_on_each_call(self) -> None:
+        self.put("ready", "a.md", "id: same")
+        duplicate = self.put("ready", "b.md", "id: same")
+        self.queue.ready_in_order()
+        self.assertEqual(len(self.queue.errors), 1)
+        duplicate.unlink()
+        self.assertEqual(self.ready_order(), ["same"])
+        self.assertEqual(self.queue.errors, [])
+
+    def test_same_id_in_another_state_is_not_a_duplicate(self) -> None:
+        self.put("failed", "a.md")
+        self.put("failed", "a-2.md", "id: a")
+        self.put("ready", "a.md")
+        self.assertEqual(self.ready_order(), ["a"])
+        self.assertEqual(self.queue.errors, [])
+        self.assertEqual(len(self.queue.list_tasks("failed")), 2)
+        self.assertEqual(self.queue.errors, [])
 
     def test_invalid_file_is_recorded_and_the_queue_keeps_going(self) -> None:
         self.put("ready", "a.md", "depends: c")

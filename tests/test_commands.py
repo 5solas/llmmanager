@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import io
 import json
 import os
@@ -13,8 +14,11 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Tuple
 from unittest import mock
 
-from llmmanager import cli, runstate
+from llmmanager import cli, runstate, taskfile
+from llmmanager.commands import run as run_command
+from llmmanager.commands import strategy as strategy_command
 from llmmanager.contracts import AttemptRecord, STATUS_FAILED, STATUS_PASSED, TaskResult
+from llmmanager.errors import LlmManagerError, TaskFileError
 from llmmanager.site import HOME_ENV
 from tests.fakes import fake_agent
 from tests.fakes.fake_openai_server import FakeOpenAIServer
@@ -286,6 +290,163 @@ class CommandTests(unittest.TestCase):
         )
         self.assertEqual(code, 2)
         self.assertIn("rounds", err.lower())
+
+    def test_queue_run_lock_is_exclusive_and_never_stale(self) -> None:
+        runs_dir = self.cwd / "runs"
+        lock_file = runs_dir / run_command.LOCK_FILE
+        _write(lock_file, "99999999\n")  # left by a process that is gone: nothing holds it
+
+        with run_command._queue_run_lock(runs_dir):
+            self.assertEqual(lock_file.read_text(encoding="ascii").strip(), str(os.getpid()))
+            with self.assertRaises(LlmManagerError) as caught:
+                with run_command._queue_run_lock(runs_dir):
+                    self.fail("a second holder got the lock")
+            message = str(caught.exception)
+            self.assertIn("another run is in progress", message)
+            self.assertIn("(process %d)" % os.getpid(), message)
+            self.assertNotIn("\n", message)
+            # The refused attempt did not disturb the holder's lock file.
+            self.assertEqual(lock_file.read_text(encoding="ascii").strip(), str(os.getpid()))
+
+        # Released: the file stays (it is a file, so it is not a run) and can be locked again.
+        self.assertEqual(lock_file.read_text(encoding="ascii"), "")
+        self.assertEqual(runstate.list_runs(runs_dir), [])
+        with run_command._queue_run_lock(runs_dir):
+            pass
+
+        # A file system that cannot lock files: the run goes on, with a warning.
+        stdout_buf = io.StringIO()
+        no_locks = OSError(errno.ENOLCK, "No locks available")
+        with mock.patch.object(run_command, "_try_lock", side_effect=no_locks):
+            with contextlib.redirect_stdout(stdout_buf):
+                with run_command._queue_run_lock(runs_dir):
+                    pass
+        self.assertIn("warning: cannot lock", stdout_buf.getvalue())
+
+    def test_status_report_and_feedback_find_a_strategy_command_run(self) -> None:
+        site_path = self._write_site()
+        runs_dir = self.cwd / "runs"
+        adhoc = runstate.new_run_dir(runs_dir, adhoc=True)
+        adhoc.save_state({"status": "finished", "run_id": adhoc.run_id, "tasks": ["q1"], "counts": {"failed": 1}})
+        adhoc.append_result(
+            TaskResult(
+                task_id="q1",
+                status=STATUS_FAILED,
+                strategy="vote",
+                reason="no agreement",
+                attempts=[AttemptRecord(number=1, model_alias="strong", engine_ok=True)],
+            )
+        )
+
+        code, out, err = _invoke(["status", "--site", str(site_path), "--run", adhoc.run_id], self.cwd, self.env)
+        self.assertEqual(code, 0, err)
+        self.assertIn(adhoc.run_id, out)
+        self.assertIn("failed: 1", out)
+
+        code, out, err = _invoke(["report", "--site", str(site_path), "--run", adhoc.run_id], self.cwd, self.env)
+        self.assertEqual(code, 0, err)
+        self.assertIn("q1", out)
+        self.assertIn("no agreement", out)
+
+        code, out, err = _invoke(
+            ["feedback", "--site", str(site_path), "--no-probe", "--run", adhoc.run_id], self.cwd, self.env
+        )
+        self.assertEqual(code, 0, err)
+        bundle = (self.cwd / ("feedback-%s.txt" % adhoc.run_id)).read_text(encoding="utf-8")
+        self.assertIn("== run %s ==" % adhoc.run_id, bundle)
+        self.assertIn("failed=1", bundle)
+
+        # Without --run the commands still mean the latest queue run (decision D5), and the
+        # adhoc folder itself is not a run.
+        code, out, _ = _invoke(["status", "--site", str(site_path)], self.cwd, self.env)
+        self.assertEqual(code, 0)
+        self.assertIn("no runs", out.lower())
+        for command in ("status", "report", "feedback"):
+            code, _, err = _invoke([command, "--site", str(site_path), "--run", "adhoc"], self.cwd, self.env)
+            self.assertEqual(code, 2, command)
+            self.assertIn("invalid run id", err, command)
+
+    def test_strategy_command_rejects_a_task_file_with_mistakes(self) -> None:
+        site_path = self._write_site()
+        work = self.root / "work"
+        work.mkdir()
+        failing_check = '%s -c "import sys; sys.exit(1)"' % sys.executable
+        scenario_path = self.root / "scenario.json"
+        _write(scenario_path, json.dumps([{"write": {"out.txt": "x\n"}, "say": "REASONS:\n- ok\nVERDICT: PASS"}]))
+        env = dict(self.env)
+        env[fake_agent.SCENARIO_ENV] = str(scenario_path)
+
+        # One mistyped frontmatter key. As a plain request the file would lose its failing check,
+        # its deliverable and its work folder, and the command would report "passed".
+        typo = self.root / "t1.md"
+        _write(
+            typo,
+            "---\nid: t1\nwork_dir: %s\n---\n# Build it\n\n## Goal\nWrite out.txt.\n\n"
+            "## Deliverables\n- out.txt\n\n## Checks\n%s\n\n## Criteria\n- Works\n" % (work, failing_check),
+        )
+        # No frontmatter, as the skills write task files; the Checks heading is misspelled.
+        no_gate = self.root / "t2.md"
+        _write(no_gate, "# Build it\n\n## Goal\nWrite out.txt.\n\n## Check\n%s\n" % failing_check)
+
+        commands = (("refine", ["--rounds", "1"]), ("compete", ["--candidates", "1"]), ("vote", []), ("panel", []))
+        for command, extra in commands:
+            code, out, err = _invoke([command, str(typo), "--site", str(site_path)] + extra, self.cwd, env)
+            self.assertEqual(code, 2, "%s: %s%s" % (command, out, err))
+            self.assertIn(str(typo), err)
+            self.assertIn("unknown frontmatter key 'work_dir'", err)
+            self.assertNotIn("passed", out)
+
+        code, out, err = _invoke(["refine", str(no_gate), "--site", str(site_path), "--rounds", "1"], self.cwd, env)
+        self.assertEqual(code, 2, out + err)
+        self.assertIn(str(no_gate), err)
+        self.assertIn("Deliverables, Checks, Criteria", err)
+
+        # Nothing ran and nothing was written.
+        self.assertFalse(Path(str(scenario_path) + ".calls.jsonl").exists())
+        self.assertFalse((self.cwd / "runs").exists())
+        self.assertEqual(list(self.cwd.glob("out.txt")), [])
+
+    def test_task_file_keeps_its_gates_when_its_name_cannot_be_an_id(self) -> None:
+        # The id of a file without an "id:" line comes from the file name. A name with a space
+        # (or Korean) is not an id; that must not turn the task into a plain request.
+        task_file = self.root / "my task.md"
+        _write(
+            task_file,
+            "# Build it\n\n## Goal\nWrite out.txt.\n\n## Deliverables\n- out.txt\n\n"
+            "## Checks\npython -m pytest -q\n\n## Criteria\n- Works\n",
+        )
+        task = strategy_command._load_task_or_request(task_file)
+        self.assertEqual(task.id, "my-task")
+        self.assertEqual(task.path, task_file)
+        self.assertEqual(task.goal, "Write out.txt.")
+        self.assertEqual(task.deliverables, ["out.txt"])
+        self.assertEqual(task.checks, ["python -m pytest -q"])
+        self.assertEqual(task.criteria, ["Works"])
+
+        # A mistake in such a file is reported under the real file name.
+        _write(task_file, "---\nrounds: 0\n---\n## Goal\nWrite out.txt.\n\n## Criteria\n- Works\n")
+        with self.assertRaises(TaskFileError) as caught:
+            strategy_command._load_task_or_request(task_file)
+        self.assertIn(str(task_file), str(caught.exception))
+        self.assertIn("rounds must be a positive integer", str(caught.exception))
+        self.assertNotIn("my-task.md", str(caught.exception))
+
+    def test_plain_request_is_still_wrapped_into_a_task(self) -> None:
+        request = self.root / "요청 1.txt"
+        text = "# Login page\n\nMake the login page faster.\n\n## Context\nSee src/login.py.\n"
+        _write(request, text)
+        task = strategy_command._load_task_or_request(request)
+        self.assertEqual(task.goal, text.strip())
+        self.assertEqual(task.criteria, ["The result fully addresses the request"])
+        self.assertEqual((task.deliverables, task.checks, task.workdir), ([], [], None))
+        self.assertEqual(task.path, request)
+        self.assertEqual(taskfile.validate_task(task), [])
+
+        empty = self.root / "empty.txt"
+        _write(empty, "\n  \n")
+        with self.assertRaises(LlmManagerError) as caught:
+            strategy_command._load_task_or_request(empty)
+        self.assertIn("empty", str(caught.exception))
 
 
 if __name__ == "__main__":

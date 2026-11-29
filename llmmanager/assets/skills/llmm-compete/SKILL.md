@@ -31,9 +31,12 @@ python -m pytest tests/http -q
 5. Wait until the command ends. It can take a long time. Do not start it a second time.
 6. The command prints the path of `comparison.md`. Read that file. It lists the candidates, their check results, pros and cons, and the winner.
 7. The folders `cand-A`, `cand-B` ... next to `comparison.md` hold the logs of each candidate.
-8. Tell the user which candidate won and why. Quote the pros and cons from `comparison.md`.
-9. With `--pick human` nothing is applied. Show the comparison to the user and stop.
-10. If no candidate passed the checks, say so. Do not claim success.
+8. If the output has a line that starts with `branch:`, the winner is committed on that git branch only. The files in the project folder are unchanged. Do not look for the winner's files there. The user merges that branch.
+9. If the output says `status: passed` and has no `branch:` line, the folder is not a git repository. The winner's files were then copied into the project folder.
+10. Tell the user which candidate won and why, and the name of the branch when there is one. Quote the pros and cons from `comparison.md`.
+11. With `--pick human` and two or more passing candidates nothing is applied. The output then says `status: failed` and `reason: awaiting human pick`. This is not an error. Show the comparison to the user and stop.
+12. With `--pick human` and only one passing candidate, that candidate is applied as in steps 8 and 9.
+13. If no candidate passed the checks, say so. Do not claim success.
 
 To use it from the task queue instead, add the lines `strategy: compete` and `candidates: 2` to the frontmatter of the task file.
 

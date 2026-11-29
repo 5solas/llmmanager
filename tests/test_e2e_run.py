@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
@@ -18,7 +19,7 @@ from unittest import mock
 from llmmanager import cli, runstate
 from llmmanager.site import HOME_ENV, load_site
 from tests.fakes import fake_agent
-from tests.support import example_site_dict
+from tests.support import REPO_ROOT, example_site_dict
 
 GIT_AVAILABLE = shutil.which("git") is not None
 
@@ -446,6 +447,8 @@ class E2ERunTests(unittest.TestCase):
         existing = runstate.RunDir(runs_dir, interrupted_id)
         existing.ensure()
         existing.save_state({"status": "running", "run_id": interrupted_id, "tasks": ["001-resumed"]})
+        # The interrupted process is gone; the lock file it left behind must not block the resume.
+        _write(runs_dir / "run.lock", "99999999\n")
 
         self._write_ready_task(
             self.harness_dir / "queue",
@@ -463,6 +466,123 @@ class E2ERunTests(unittest.TestCase):
         self.assertEqual(runstate.list_runs(runs_dir), [interrupted_id])
         self.assertEqual(existing.load_state()["status"], "finished")
         self.assertIn(interrupted_id, out)
+
+    def test_second_run_is_refused_while_another_run_is_in_progress(self) -> None:
+        # A run whose state says "running" is resumed only when no live process holds the run
+        # lock. Otherwise two processes would run the same tasks in the same tree at once.
+        work = self.root / "work_overlap"
+        work.mkdir()
+        site_path = self._setup_site()
+        queue_dir = self.harness_dir / "queue"
+        runs_dir = self.harness_dir / "runs"
+        self._write_ready_task(
+            queue_dir,
+            "001-slow.md",
+            "---\nid: 001-slow\nworkdir: %s\n---\n# Slow\n\n## Goal\nWrite a.txt.\n\n"
+            "## Deliverables\n- a.txt\n\n## Checks\n%s -c \"print('ok')\"\n" % (work, sys.executable),
+        )
+        scenario_path = self.root / "scenario_first_run.json"
+        _write(scenario_path, json.dumps([{"sleep": 3, "write": {"a.txt": "first\n"}, "say": "DONE"}]))
+        env = dict(os.environ)
+        env.update(self.env)
+        env[fake_agent.SCENARIO_ENV] = str(scenario_path)
+        env["PYTHONPATH"] = str(REPO_ROOT)
+        first = subprocess.Popen(
+            [sys.executable, "-m", "llmmanager", "run", "--site", str(site_path), "--skip-preflight"],
+            cwd=str(self.harness_dir),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            deadline = time.monotonic() + 60
+            while not Path(str(scenario_path) + ".calls.jsonl").is_file():  # the first run's agent has started
+                self.assertIsNone(first.poll(), "the first run ended before its agent started")
+                self.assertLess(time.monotonic(), deadline, "the first run did not start its agent")
+                time.sleep(0.05)
+            run_id = runstate.list_runs(runs_dir)[0]
+            self.assertEqual(runstate.RunDir(runs_dir, run_id).load_state().get("status"), "running")
+
+            # No scenario for this one: its agent must never start.
+            code, out, err, _ = self._run_cli(["run", "--site", str(site_path), "--skip-preflight"])
+            self.assertEqual(code, 2, err + "\n" + out)
+            self.assertIn("another run is in progress", err)
+            self.assertEqual(len(err.strip().splitlines()), 1)
+
+            first_out, first_err = first.communicate(timeout=120)
+        finally:
+            if first.poll() is None:
+                first.kill()
+                first.communicate()
+        first_output = (first_err + first_out).decode("utf-8", "replace")
+        self.assertEqual(first.returncode, 0, first_output)
+
+        # The task ran once, in one run, and its file is where a passed task belongs.
+        self.assertEqual(runstate.list_runs(runs_dir), [run_id])
+        rows = runstate.RunDir(runs_dir, run_id).read_results()
+        self.assertEqual([(row["task_id"], row["status"]) for row in rows], [("001-slow", "passed")])
+        self.assertEqual(len(_read_calls(scenario_path)), 1)
+        self.assertTrue((queue_dir / "done" / "001-slow.md").is_file())
+        self.assertEqual([path.name for path in (queue_dir / "failed").iterdir()], [])
+
+        # The first run is over, so the next one is not refused.
+        code, out, err, _ = self._run_cli(["run", "--site", str(site_path), "--skip-preflight"])
+        self.assertEqual(code, 0, err + "\n" + out)
+        self.assertIn("no ready tasks", out.lower())
+
+    @unittest.skipUnless(GIT_AVAILABLE, "git is not installed")
+    def test_queue_tracked_by_the_work_repository_is_refused_before_anything_runs(self) -> None:
+        # Excluding the queue folder has no effect on task files git already tracks: a move would
+        # show as a deletion, a rollback would put the file back in ready/, and the next commit
+        # would take the deletions of other task files with it.
+        repo = self.root / "repo_tracked_queue"
+        _init_repo(repo)
+        site_path = self._setup_site(cwd=repo, limits={"max_attempts": 1, "attempt_order": ["strong"]})
+        _write(repo / ".gitignore", "site.json\n")
+        queue_dir = repo / "queue"
+        self._write_ready_task(
+            queue_dir,
+            "001-a.md",
+            "---\nid: 001-a\n---\n# A\n\n## Goal\nWrite a.txt.\n\n## Deliverables\n- a.txt\n\n"
+            "## Checks\n%s -c \"print('ok')\"\n" % sys.executable,
+        )
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "commit the queue")
+        orig_branch = _git(repo, "symbolic-ref", "--short", "HEAD").strip()
+        orig_commit = _git(repo, "rev-parse", "HEAD").strip()
+
+        code, out, err, scenario_path = self._run_cli(
+            ["run", "--site", str(site_path), "--skip-preflight"],
+            scenario=[{"write": {"a.txt": "x\n"}, "say": "DONE"}],
+            cwd=repo,
+        )
+        self.assertEqual(code, 2, err + "\n" + out)
+        self.assertIn("queue", err)
+        self.assertIn("git rm -r --cached", err)
+        self.assertEqual(len(err.strip().splitlines()), 1)
+
+        # Nothing ran, the task is still ready, and the repository is exactly as it was.
+        assert scenario_path is not None
+        self.assertEqual(_read_calls(scenario_path), [])
+        self.assertTrue((queue_dir / "ready" / "001-a.md").is_file())
+        self.assertEqual(runstate.list_runs(repo / "runs"), [])
+        self.assertEqual(_git(repo, "status", "--porcelain", "--untracked-files=all"), "")
+        self.assertEqual(_git(repo, "symbolic-ref", "--short", "HEAD").strip(), orig_branch)
+        self.assertEqual(_git(repo, "rev-parse", "HEAD").strip(), orig_commit)
+
+        # After the remedy the message gives, the same command runs the task.
+        _git(repo, "rm", "-r", "-q", "--cached", "--", "queue")
+        _git(repo, "commit", "-q", "-m", "stop tracking the queue")
+        code, out, err, _ = self._run_cli(
+            ["run", "--site", str(site_path), "--skip-preflight"],
+            scenario=[{"write": {"a.txt": "x\n"}, "say": "DONE"}],
+            cwd=repo,
+        )
+        self.assertEqual(code, 0, err + "\n" + out)
+        self.assertIn("passed: 1", out)
+        self.assertTrue((queue_dir / "done" / "001-a.md").is_file())
+        self.assertEqual(_git(repo, "status", "--porcelain", "--untracked-files=all"), "")
 
 
 if __name__ == "__main__":

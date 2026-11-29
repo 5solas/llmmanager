@@ -9,5 +9,5 @@
 - **안전 설치 및 복원 (`install`, `restore`)**: 설치 전 자동 백업, 전용 파일 교체 및 삭제, 공유 JSON/JSONC 키 병합, `hermes config set` 적용, `--dry-run`, `--only`, 설치 기록(`manifest.json`) 관리 및 백업 복원.
 - **대기열 실행 하네스 (`plan`, `run`, `verify`, `status`, `report`)**: Markdown 작업 파일 파싱·검증, `draft`/`ready`/`done`/`failed` 대기열 관리, 프로세스 트리 강제 종료 타임아웃, 기계 검사 및 반대 모델 교차 리뷰, 재시도, git 실행 브랜치(`llmmanager/<실행 ID>`)·커밋·패치 롤백·자동 exclude·중단 재개, 한국어 보고서 생성.
 - **품질 향상 전략 (`single`, `refine`, `vote`, `panel`, `compete`)**: 작업 파일 전략 지정 및 독립 CLI 실행, 대응 스킬 제공.
-- **피드백 묶음 (`feedback`)**: 버전·설정 요약·점검 결과·익명화된 실행 기록 수집 및 호스트·API 키·홈 경로 마스킹(실패 로그는 `--include-logs` 지정 시에만 포함).
+- **피드백 묶음 (`feedback`)**: 버전·설정 요약·점검 결과·익명화된 실행 기록 수집 및 호스트·API 키·홈 경로 마스킹(실패 사유 문장과 실패 로그는 `--include-logs` 지정 시에만 포함, `--no-probe`로 모델 서버 점검 생략).
 - **문서**: [README.md](README.md), [docs/usage-ko.md](docs/usage-ko.md).

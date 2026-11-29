@@ -71,6 +71,57 @@ class BuildReviewPromptTest(unittest.TestCase):
         prompt = build_review_prompt(make_task(), check_summary="[PASS] command: pytest tests/http -q")
         self.assertIn("[PASS] command: pytest tests/http -q", prompt)
 
+    def check_results(self, task, **kwargs):
+        """The text of the brief's check results section."""
+        prompt = build_review_prompt(task, **kwargs)
+        section = prompt[prompt.index("## Check results") : prompt.index(REVIEW_FORMAT)]
+        return section.split("\n", 1)[1].strip()
+
+    def test_without_a_summary_says_that_the_checks_passed(self):
+        # The harness calls the reviewer only after every deliverable and check command passed.
+        results = self.check_results(make_task())
+        self.assertNotIn("No check results were given", results)
+        self.assertEqual(
+            results.splitlines(),
+            [
+                "The harness checked every deliverable file. Each one exists and is not empty.",
+                "The harness ran every check command. Each one exited with code 0.",
+                "Do not run the check commands again.",
+            ],
+        )
+
+    def test_without_a_summary_and_with_deliverables_only(self):
+        task = make_task()
+        task.checks = []
+        self.assertEqual(
+            self.check_results(task).splitlines(),
+            [
+                "The harness checked every deliverable file. Each one exists and is not empty.",
+                "This task has no check commands.",
+            ],
+        )
+
+    def test_without_a_summary_and_with_check_commands_only(self):
+        task = make_task()
+        task.deliverables = []
+        self.assertEqual(
+            self.check_results(task).splitlines(),
+            ["The harness ran every check command. Each one exited with code 0.", "Do not run the check commands again."],
+        )
+
+    def test_without_a_summary_and_with_nothing_to_check(self):
+        task = make_task()
+        task.deliverables = []
+        task.checks = []
+        self.assertEqual(self.check_results(task), "This task has no check commands.")
+
+    def test_blank_summary_counts_as_no_summary(self):
+        self.assertEqual(self.check_results(make_task(), check_summary=" \n"), self.check_results(make_task()))
+
+    def test_given_summary_replaces_the_statement(self):
+        summary = "[PASS] deliverable: src/http/retry.py\n[PASS] command: pytest tests/http -q"
+        self.assertEqual(self.check_results(make_task(), check_summary=summary), summary)
+
     def test_no_placeholder_is_left(self):
         for summary in ("", "[PASS] deliverable: src/http/retry.py"):
             prompt = build_review_prompt(make_task(), check_summary=summary)
@@ -423,6 +474,15 @@ class ReviewTaskTest(unittest.TestCase):
         self.assertEqual(call["log_dir"], LOG_DIR)
         self.assertEqual(call["timeout_s"], 77)
         self.assertEqual(call["prompt"], build_review_prompt(task, check_summary="[PASS] command: pytest"))
+
+    def test_without_a_summary_the_brief_says_that_the_checks_passed(self):
+        # The wiring calls review_task without a summary, and only after the checks passed.
+        engine = FakeEngine(EngineResult(ok=True, text=PASS_TEXT))
+        review_task(engine, make_site(), make_task(), "fast", WORKDIR, LOG_DIR)
+        prompt = engine.calls[0]["prompt"]
+        self.assertNotIn("No check results were given", prompt)
+        self.assertIn("The harness ran every check command. Each one exited with code 0.", prompt)
+        self.assertIn("Do not run the check commands again.", prompt)
 
     def test_fail_is_returned(self):
         engine = FakeEngine(EngineResult(ok=True, text=FAIL_TEXT))

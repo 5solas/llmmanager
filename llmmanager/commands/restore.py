@@ -8,8 +8,16 @@ from typing import Mapping, Optional, TextIO
 
 from llmmanager.cli import EXIT_OK, add_site_argument, site_from_args
 from llmmanager.errors import InstallError
-from llmmanager.install.backup import list_backups, restore_backup
+from llmmanager.install.backup import (
+    backup_label,
+    backup_originals,
+    create_backup,
+    list_backups,
+    restore_backup,
+)
 from llmmanager.site import Site
+
+PRE_RESTORE_LABEL = "pre-restore"
 
 
 def _validate_backup_name(name: str) -> str:
@@ -27,7 +35,7 @@ def execute_restore(
     env: Optional[Mapping[str, str]] = None,
     out: Optional[TextIO] = None,
 ) -> int:
-    """List available backups or restore the named (or latest) backup."""
+    """List available backups or restore the named (or latest) backup, saving the current files first."""
     stream = sys.stdout if out is None else out
     backups_dir = site.path("state_dir", env).resolve() / "backups"
     available = list_backups(backups_dir)
@@ -47,13 +55,26 @@ def execute_restore(
     else:
         if not available:
             raise InstallError("no backups found in %s" % backups_dir)
-        chosen = available[-1]
+        # "Latest" skips the safety copies restore itself makes, so a second restore does not undo the first.
+        candidates = [name for name in available if backup_label(backups_dir / name) != PRE_RESTORE_LABEL]
+        if not candidates:
+            raise InstallError(
+                "only pre-restore backups found in %s; name the one to restore with --backup" % backups_dir
+            )
+        chosen = candidates[-1]
 
     target_dir = backups_dir / chosen
+    originals = backup_originals(target_dir)
+    safety_dir = create_backup(originals, backups_dir, label=PRE_RESTORE_LABEL) if originals else None
+    if safety_dir is not None:
+        stream.write("Saved the current files first: %s\n" % safety_dir)
+
     restored = restore_backup(target_dir)
     stream.write("Restored backup: %s (%d file(s))\n" % (chosen, len(restored)))
     for path in restored:
-        stream.write("  - %s\n" % path)
+        stream.write("  - %s: %s\n" % ("restored" if path.exists() else "removed", path))
+    if safety_dir is not None:
+        stream.write("Undo this restore with: python -m llmmanager restore --backup %s\n" % safety_dir.name)
     return EXIT_OK
 
 
@@ -74,6 +95,6 @@ def register(subparsers) -> None:
     parser.add_argument(
         "--backup",
         default=None,
-        help="backup folder name to restore (defaults to the latest)",
+        help="backup folder name to restore (defaults to the latest install backup)",
     )
     parser.set_defaults(func=_run)

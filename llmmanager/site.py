@@ -20,6 +20,7 @@ from llmmanager.errors import SiteError
 
 SITE_VERSION = 1
 DEFAULT_SITE_PATH = "site.json"
+SITE_ENV = "LLMMANAGER_SITE"  # site file to use when --site is not given and ./site.json does not exist
 HOME_ENV = "LLMMANAGER_HOME"  # overrides "~" (used by tests and by sandboxed installs)
 
 ALIAS_STRONG = "strong"
@@ -286,7 +287,8 @@ def _parse_model(alias: str, data: Any, problems: List[str]) -> Optional[ModelSp
         problems.append("%s.sampling must be an object" % where)
         ok = False
     provider_id = data.get("provider_id") or "corp"
-    if not isinstance(provider_id, str) or not _ID_RE.match(provider_id):
+    # fullmatch: "$" alone would also accept an id that ends with a line break.
+    if not isinstance(provider_id, str) or not _ID_RE.fullmatch(provider_id):
         problems.append("%s.provider_id may only contain letters, digits, '-' and '_'" % where)
         ok = False
     if not ok:

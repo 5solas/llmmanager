@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Callable, List, Optional, Set, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from llmmanager.contracts import Task
 from llmmanager.errors import LlmManagerError
@@ -17,7 +17,12 @@ STATES = ("draft", "ready", "done", "failed")
 
 
 class QueueError(LlmManagerError):
-    """A task file could not be moved between the state folders."""
+    """The state folders could not be created, or a task file could not be moved between them."""
+
+
+def _reason(exc: OSError) -> str:
+    # os.strerror, not str(exc): the Windows text of an OSError is in the system language.
+    return os.strerror(exc.errno) if exc.errno else type(exc).__name__
 
 
 class Queue:
@@ -29,9 +34,15 @@ class Queue:
         self._loader = loader
 
     def ensure_dirs(self) -> None:
-        """Create the state folders that do not exist yet."""
+        """Create the state folders that do not exist yet. Raises QueueError when it cannot."""
         for state in STATES:
-            self.dir(state).mkdir(parents=True, exist_ok=True)
+            folder = self.dir(state)
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise QueueError(
+                    "cannot create queue folder %s: %s; check queue_dir in the site file" % (folder, _reason(exc))
+                )
 
     def dir(self, state: str) -> Path:
         """The folder holding the task files in ``state``."""
@@ -45,8 +56,11 @@ class Queue:
         return tasks
 
     def ready_in_order(self) -> List[Task]:
-        """Ready tasks, each after the ready tasks it depends on, otherwise in file-name order."""
-        pending = self.list_tasks("ready")
+        """Ready tasks, each after the ready tasks it depends on, otherwise in file-name order.
+
+        Of the files that share an id only the first by file name is returned; the others go to ``self.errors``.
+        """
+        pending = self._first_of_each_id(self.list_tasks("ready"))
         ready_ids = {task.id for task in pending}
         placed: Set[str] = set()
         ordered: List[Task] = []
@@ -87,11 +101,9 @@ class Queue:
                 number += 1
             source.rename(target)
         except OSError as exc:
-            # os.strerror, not str(exc): the Windows text of an OSError is in the system language.
-            reason = os.strerror(exc.errno) if exc.errno else type(exc).__name__
             raise QueueError(
                 "cannot move task file %s to %s: %s; check that the file is still there and not open "
-                "in another program, then move it by hand" % (source, folder, reason)
+                "in another program, then move it by hand" % (source, folder, _reason(exc))
             )
         task.path = target
         return target
@@ -114,6 +126,25 @@ class Queue:
                 task.path = path
             tasks.append(task)
         return tasks, errors
+
+    def _first_of_each_id(self, tasks: List[Task]) -> List[Task]:
+        # Two files under one id would share a run folder and one line in the report.
+        first: Dict[str, Task] = {}
+        kept: List[Task] = []
+        for task in tasks:
+            owner = first.setdefault(task.id, task)
+            if owner is task:
+                kept.append(task)
+            else:
+                self.errors.append(
+                    (
+                        task.path,
+                        "duplicate id %r, already used by %s; give this file its own id"
+                        % (task.id, owner.path.name),
+                    )
+                )
+        self.errors.sort(key=lambda error: error[0].name)
+        return kept
 
     def _load(self, path: Path) -> Task:
         if self._loader is None:

@@ -36,7 +36,7 @@ from llmmanager.contracts import (
     Task,
     TaskResult,
 )
-from llmmanager.errors import GitError
+from llmmanager.errors import GitError, LlmManagerError
 from llmmanager.site import ALIAS_STRONG, ALIASES, THINKING_TOGGLE
 
 BRANCH_PREFIX = "llmmanager/"
@@ -50,7 +50,15 @@ INTERRUPT_POLL_S = 0.2  # how long the wait for the candidates may go without lo
 JUDGE_UNPARSEABLE = "unparseable"  # the judge answered, but named no candidate it could pick
 JUDGE_FAILED = "failed"  # the judge's process failed, so what it wrote decides nothing
 NO_CHANGES = "made no changes"
-_WINNER_RE = re.compile(r"(?:candidate\s+)?([A-Z])[.)]?", re.IGNORECASE)
+RETRY_BRANCH_SUFFIXES = ("", "-2", "-3")  # tried in turn when a candidate's branch name is already taken
+# The start of a WINNER value: markup, an optional "candidate", the letter, and the word after it if
+# one follows directly. Whatever comes after that is the judge's reason and is not looked at.
+_WINNER_RE = re.compile(r"\W*(?:(candidate)\s+)?([A-Z])(?![\w'])(?:\s+([A-Z']+))?", re.IGNORECASE)
+# Words that may follow a bare letter and still leave it the name of a candidate ("B is simpler").
+# Any other word makes the letter part of a sentence: "a tie", "I cannot decide".
+_WINNER_LINK_WORDS = ("is", "was", "wins", "won", "because", "since", "as", "for", "due", "has")
+# The letter written inside the brackets of the format example: "WINNER: <B>".
+_BRACKETED_WINNER_RE = re.compile(r"^\s*[*_`]*WINNER[*_`]*\s*:\s*[*_`]*<\s*([A-Z])\s*>", re.IGNORECASE | re.MULTILINE)
 _PLACEHOLDER_RE = re.compile(r"\{\{(\w+)\}\}")
 
 
@@ -105,6 +113,10 @@ def _compete(
     task: Task, ctx: RunContext, workdir: Path, task_dir: Path, candidates: List[_Candidate], result: TaskResult
 ) -> None:
     count = int(task.options.get("candidates", 2))  # taskfile.validate_task has rejected bad values
+    if not workdir.is_dir():
+        # A folder that is missing is never a repository. Going on would create it and copy the winner
+        # into it without a run branch, even when it was meant to be a folder inside a repository.
+        raise LlmManagerError("work folder does not exist: %s" % workdir)
     git = ctx.git_for(workdir)
     below_root = Path()  # the work folder, relative to the root of its repository
     if git is not None:
@@ -120,7 +132,7 @@ def _compete(
             base = ""
             if git is not None:
                 branch = "%s%s-%s-%s" % (BRANCH_PREFIX, ctx.run_id, task.id, letter)
-                worktree = Path(git.add_worktree(folder / "wt", branch))
+                worktree = _add_worktree(git, folder / "wt", branch)
                 worktrees.append(worktree)
                 cand_git = ctx.git_for(worktree)
                 if cand_git is None:
@@ -206,6 +218,31 @@ def _compete(
             result.reason = winner.failure
             return
     result.status = STATUS_PASSED
+
+
+def _add_worktree(git: GitWorkspaceProtocol, path: Path, branch: str) -> Path:
+    """Create a candidate's worktree, getting past what an earlier pass of the same task left behind.
+
+    A run that was cut off is resumed under the same run id, so the folder and the branch of a
+    candidate can still be there. The leftover worktree is removed with its branch. A branch that
+    has lost its worktree cannot be removed from here; the candidate then gets a new branch name.
+    """
+    try:
+        return Path(git.add_worktree(path, branch))
+    except GitError as exc:
+        problem = exc
+    try:
+        git.remove_worktree(path, delete_branch=True)
+    except Exception:
+        pass  # git does not know a worktree there
+    if path.exists():
+        shutil.rmtree(path, ignore_errors=True)  # what is left of a folder that could not be deleted
+    for suffix in RETRY_BRANCH_SUFFIXES:
+        try:
+            return Path(git.add_worktree(path, branch + suffix))
+        except GitError as exc:
+            problem = exc
+    raise problem
 
 
 def _run_candidate(task: Task, ctx: RunContext, c: _Candidate, task_dir: Path) -> None:
@@ -313,11 +350,29 @@ def _judge(
     if not run.ok:
         note = "판정 모델 실행이 실패했습니다: %s. 아래 답은 판정에 쓰지 않았습니다." % _failure_cause(run)
         return None, (note + "\n\n" + text).strip(), _engine_problem(run)
-    value = verdict.parse_marker(run.text, "WINNER") or verdict.parse_marker(run.raw_stdout, "WINNER") or ""
-    found = _WINNER_RE.fullmatch(value.strip())
-    letter = found.group(1).upper() if found else ""
+    letter = _winner_letter(run.text, run.raw_stdout)
     picked = next((c for c in passing if c.letter == letter), None)
     return picked, text or "판정 모델이 빈 답을 돌려주었습니다.", ""
+
+
+def _winner_letter(text: str, raw_stdout: str) -> str:
+    """The candidate letter the judge's WINNER line names, "" when it names none."""
+    value = verdict.parse_marker(text, "WINNER") or verdict.parse_marker(raw_stdout, "WINNER")
+    if not value:
+        # ``parse_marker`` skips ``<...>`` values as the echoed format example. One letter in the
+        # brackets is not the example (that says ``<letter>``): the judge kept the brackets.
+        for source in (text, raw_stdout):
+            bracketed = _BRACKETED_WINNER_RE.findall(verdict.normalize(source))
+            if bracketed:
+                return bracketed[-1].upper()
+        return ""
+    found = _WINNER_RE.match(value)
+    if not found:
+        return ""
+    said_candidate, letter, next_word = found.groups()
+    if next_word and not said_candidate and next_word.lower() not in _WINNER_LINK_WORDS:
+        return ""
+    return letter.upper()
 
 
 def _failure_cause(run: EngineResult) -> str:

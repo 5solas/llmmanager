@@ -6,11 +6,14 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from unittest import mock
 
+from llmmanager import gitsafe
+from llmmanager.contracts import ProcResult
 from llmmanager.errors import GitError
 from llmmanager.gitsafe import RUN_BRANCH_PREFIX, GitWorkspace, explain_unusable, git_for
 
@@ -114,9 +117,22 @@ class GitSafeTests(unittest.TestCase):
         self.assertEqual(sub_workspace.toplevel(), self.repo_path.resolve())
 
     def test_git_for_returns_none_when_git_missing(self) -> None:
-        with mock.patch("llmmanager.gitsafe.subprocess.run", side_effect=FileNotFoundError("git")):
+        missing = ProcResult(argv=["git"], returncode=None, stdout="", stderr="", duration_s=0.0, error="command not found: git")
+        with mock.patch("llmmanager.gitsafe.proc.run", return_value=missing):
             self.assertIsNone(git_for(self.repo_path))
             self.assertEqual(explain_unusable(self.repo_path), "")
+
+    def test_git_that_does_not_answer_is_a_refusal(self) -> None:
+        silent = ProcResult(argv=["git"], returncode=None, stdout="", stderr="", duration_s=600.0, timed_out=True)
+        with mock.patch("llmmanager.gitsafe.proc.run", return_value=silent) as run:
+            with self.assertRaises(GitError) as context:
+                git_for(self.repo_path)
+            self.assertIn("timed out", str(context.exception))
+            self.assertIn("timed out", explain_unusable(self.repo_path))
+            # Every git call is given a time limit.
+            self.assertTrue(run.call_args_list)
+            for call in run.call_args_list:
+                self.assertEqual(call.kwargs.get("timeout"), gitsafe.GIT_TIMEOUT_S)
 
     def test_unborn_repo_returns_none_and_explains_reason(self) -> None:
         empty_repo = self.root / "empty_repo"
@@ -144,13 +160,14 @@ class GitSafeTests(unittest.TestCase):
         self.assertNotIn("\n", reason)
 
         # Simulate git rejecting a repository for dubious ownership (safe.directory).
-        dubious_result = subprocess.CompletedProcess(
-            args=["git", "rev-parse", "--is-inside-work-tree"],
+        dubious_result = ProcResult(
+            argv=["git", "rev-parse", "--is-inside-work-tree"],
             returncode=128,
             stdout="",
             stderr="fatal: detected dubious ownership in repository at '%s'\nTo add an exception..." % self.repo_path,
+            duration_s=0.0,
         )
-        with mock.patch("llmmanager.gitsafe.subprocess.run", return_value=dubious_result):
+        with mock.patch("llmmanager.gitsafe.proc.run", return_value=dubious_result):
             with self.assertRaises(GitError) as context:
                 git_for(self.repo_path)
             self.assertIn("dubious ownership", str(context.exception).lower())
@@ -228,6 +245,255 @@ class GitSafeTests(unittest.TestCase):
         self.assertTrue((queue_dir / "ready" / "t1.md").is_file())
         self.assertTrue((runs_dir / "r1" / "state.json").is_file())
         self.assertFalse((self.repo_path / "src" / "queue" / "code.py").exists())
+        workspace.finish_run()
+
+    def test_ensure_excluded_refuses_paths_that_git_tracks(self) -> None:
+        # An exclusion has no effect on tracked files: moving a tracked task file would dirty the
+        # branch, enter a commit, and be undone by the roll-back of a later task.
+        queue_dir = self.repo_path / "queue"
+        runs_dir = self.repo_path / "runs"
+        _write_text(queue_dir / "ready" / "301-pass.md", "# task\n")
+        _write_text(queue_dir / "ready" / "302-fail.md", "# task\n")
+        _run_git(self.repo_path, ["add", "-A"])
+        _run_git(self.repo_path, ["commit", "-m", "user commits the queue"])
+        self.original_commit = _run_git(self.repo_path, ["rev-parse", "HEAD"]).stdout.strip()
+
+        workspace = GitWorkspace(self.repo_path)
+        exclude_file = self.repo_path / ".git" / "info" / "exclude"
+        before = exclude_file.read_text(encoding="utf-8") if exclude_file.is_file() else ""
+
+        with self.assertRaises(GitError) as context:
+            workspace.ensure_excluded([queue_dir, runs_dir])
+        message = str(context.exception)
+        self.assertNotIn("\n", message)
+        self.assertIn(str(self.repo_path.resolve()), message)
+        self.assertIn("queue/ready/301-pass.md", message)
+        self.assertIn("git rm -r --cached -- queue`", message)
+
+        # The refusal touches nothing.
+        after = exclude_file.read_text(encoding="utf-8") if exclude_file.is_file() else ""
+        self.assertEqual(after, before)
+        self.assertTrue(workspace.is_clean())
+
+        # The remedy named in the message makes the same call pass, and the task files stay on disk.
+        _run_git(self.repo_path, ["rm", "-r", "--cached", "--", "queue"])
+        _run_git(self.repo_path, ["commit", "-m", "stop tracking the queue"])
+        self.original_commit = _run_git(self.repo_path, ["rev-parse", "HEAD"]).stdout.strip()
+        workspace.ensure_excluded([queue_dir, runs_dir])
+        self.assertTrue(workspace.is_clean())
+        self.assertTrue((queue_dir / "ready" / "301-pass.md").is_file())
+
+    def _agent_commits(self, name: str, text: str) -> None:
+        """What a worker does when it breaks the rule against committing."""
+        _write_text(self.repo_path / name, text)
+        _run_git(self.repo_path, ["add", "-A"])
+        _run_git(self.repo_path, ["commit", "-m", "agent commit of " + name])
+
+    def test_rollback_covers_commits_the_agent_made(self) -> None:
+        workspace = GitWorkspace(self.repo_path)
+        workspace.start_run_branch("agent-commit")
+        start = workspace.head_commit()
+
+        self._agent_commits("bad.txt", "committed by the agent\n")
+        _write_text(self.repo_path / "second.txt", "left uncommitted\n")
+
+        # The patch of the failed task holds the committed work too, and the roll-back removes it.
+        failed_patch = self.root / "failed.patch"
+        self.assertTrue(workspace.save_patch(failed_patch))
+        patch_text = failed_patch.read_text(encoding="utf-8")
+        self.assertIn("bad.txt", patch_text)
+        self.assertIn("second.txt", patch_text)
+        workspace.discard_changes()
+        self.assertEqual(workspace.head_commit(), start)
+        self.assertFalse((self.repo_path / "bad.txt").exists())
+        self.assertFalse((self.repo_path / "second.txt").exists())
+        self.assertTrue(workspace.is_clean())
+
+        # A task that passed moves the point the next roll-back returns to.
+        _write_text(self.repo_path / "good.txt", "accepted\n")
+        accepted = workspace.commit_all("task that passed")
+        self.assertEqual(len(accepted), 40)
+
+        # Strategies ask for a new workspace object at a model switch: it must find the same point.
+        self._agent_commits("bad2.txt", "second agent commit\n")
+        fresh = git_for(self.repo_path)
+        assert fresh is not None
+        attempt_patch = self.root / "attempt-1.patch"
+        self.assertTrue(fresh.save_patch(attempt_patch))
+        attempt_text = attempt_patch.read_text(encoding="utf-8")
+        self.assertIn("bad2.txt", attempt_text)
+        self.assertNotIn("good.txt", attempt_text)
+        fresh.discard_changes()
+        self.assertEqual(fresh.head_commit(), accepted)
+        self.assertTrue((self.repo_path / "good.txt").is_file())
+        self.assertFalse((self.repo_path / "bad2.txt").exists())
+
+        workspace.finish_run()
+        self.assertEqual(workspace.current_branch(), self.original_branch)
+
+    def test_commits_of_a_task_that_passed_are_kept(self) -> None:
+        workspace = GitWorkspace(self.repo_path)
+        workspace.start_run_branch("agent-commit-passed")
+
+        # The agent committed everything itself and the task passed: nothing is left to commit.
+        self._agent_commits("kept.txt", "work of a task that passed\n")
+        agent_commit = workspace.head_commit()
+        self.assertEqual(workspace.commit_all("task that passed"), "")
+
+        # The roll-back of the next task must not remove it.
+        _write_text(self.repo_path / "junk.txt", "failed task\n")
+        workspace.discard_changes()
+        self.assertEqual(workspace.head_commit(), agent_commit)
+        self.assertTrue((self.repo_path / "kept.txt").is_file())
+        self.assertFalse((self.repo_path / "junk.txt").exists())
+        workspace.finish_run()
+
+    def test_patch_base_is_not_carried_over_to_a_worktree_branch(self) -> None:
+        workspace = GitWorkspace(self.repo_path)
+        workspace.start_run_branch("with-worktree")
+        worktree_path = self.root / "wt-norecord"
+        workspace.add_worktree(worktree_path, RUN_BRANCH_PREFIX + "with-worktree-t1-A")
+        wt_git = git_for(worktree_path)
+        assert wt_git is not None
+
+        # A candidate branch was never started as a run branch: without a base, HEAD is the base.
+        _write_text(worktree_path / "committed.txt", "candidate commit\n")
+        wt_git.commit_all("candidate commit")
+        _write_text(worktree_path / "dirty.txt", "uncommitted\n")
+        patch_path = self.root / "wt-norecord.patch"
+        self.assertTrue(wt_git.save_patch(patch_path))
+        patch_text = patch_path.read_text(encoding="utf-8")
+        self.assertIn("dirty.txt", patch_text)
+        self.assertNotIn("committed.txt", patch_text)
+
+        workspace.remove_worktree(worktree_path, delete_branch=True)
+        workspace.finish_run()
+
+    def _write_hook(self, name: str, body: str) -> None:
+        _run_git(self.repo_path, ["config", "core.hooksPath", ".git/hooks"])
+        hook = self.repo_path / ".git" / "hooks" / name
+        _write_text(hook, "#!/bin/sh\n" + body)
+        os.chmod(str(hook), 0o755)
+
+    def test_git_command_that_never_returns_times_out(self) -> None:
+        self._write_hook("pre-commit", "sleep 60\n")
+        workspace = GitWorkspace(self.repo_path)
+        workspace.start_run_branch("hook-hangs")
+        _write_text(self.repo_path / "hello.txt", "edit behind a hook that hangs\n")
+
+        started = time.monotonic()
+        with mock.patch("llmmanager.gitsafe.GIT_TIMEOUT_S", 3):
+            with self.assertRaises(GitError) as context:
+                workspace.commit_all("blocked by a hook")
+        self.assertLess(time.monotonic() - started, 40)
+        message = str(context.exception)
+        self.assertIn("timed out after 3 s", message)
+        self.assertIn("commit", message)
+        self.assertNotIn("\n", message)
+
+        # Nothing was committed, and the run can still be rolled back and ended.
+        self.assertEqual(workspace.head_commit(), self.original_commit)
+        workspace.discard_changes()
+        self.assertTrue(workspace.is_clean())
+        workspace.finish_run()
+        self.assertEqual(workspace.current_branch(), self.original_branch)
+
+    def test_git_is_told_not_to_prompt_on_the_terminal(self) -> None:
+        self._write_hook("pre-commit", 'printf "%s" "$GIT_TERMINAL_PROMPT" > .git/prompt-setting\n')
+        workspace = GitWorkspace(self.repo_path)
+        workspace.start_run_branch("no-prompt")
+        _write_text(self.repo_path / "hello.txt", "edit\n")
+        self.assertEqual(len(workspace.commit_all("commit through the hook")), 40)
+        setting = (self.repo_path / ".git" / "prompt-setting").read_text(encoding="utf-8")
+        self.assertEqual(setting, "0")
+        workspace.finish_run()
+
+    def test_resumed_run_returns_to_the_original_branch_after_a_kill(self) -> None:
+        run_branch = RUN_BRANCH_PREFIX + "killed"
+        # The first process is killed while a task works: finish_run never runs.
+        GitWorkspace(self.repo_path).start_run_branch("killed")
+
+        resumed = GitWorkspace(self.repo_path)
+        self.assertEqual(resumed.current_branch(), run_branch)
+        self.assertEqual(resumed.start_run_branch("killed"), run_branch)
+        self.assertEqual(resumed.current_branch(), run_branch)
+        _write_text(self.repo_path / "hello.txt", "work of the resumed run\n")
+        self.assertEqual(len(resumed.commit_all("task of the resumed run")), 40)
+        resumed.finish_run()
+        self.assertEqual(resumed.current_branch(), self.original_branch)
+        self.assertEqual((self.repo_path / "hello.txt").read_text(encoding="utf-8"), "hello\n")
+
+    def test_resumed_run_returns_to_the_original_commit_after_a_kill(self) -> None:
+        _run_git(self.repo_path, ["checkout", "--detach", self.original_commit])
+        GitWorkspace(self.repo_path).start_run_branch("killed-detached")
+
+        resumed = GitWorkspace(self.repo_path)
+        resumed.start_run_branch("killed-detached")
+        _write_text(self.repo_path / "hello.txt", "work of the resumed run\n")
+        resumed.commit_all("task of the resumed run")
+        resumed.finish_run()
+        self.assertEqual(resumed.current_branch(), "HEAD")
+        self.assertEqual(resumed.head_commit(), self.original_commit)
+
+    def test_set_original_ref_names_where_a_taken_over_run_returns(self) -> None:
+        run_branch = RUN_BRANCH_PREFIX + "taken-over"
+        GitWorkspace(self.repo_path).start_run_branch("taken-over")  # killed: still on the run branch
+
+        # The caller saved the original branch itself and never calls start_run_branch again.
+        taken = GitWorkspace(self.repo_path)
+        taken.finish_run()
+        self.assertEqual(taken.current_branch(), run_branch, "nothing is known yet: finish_run does nothing")
+        with self.assertRaises(GitError) as context:
+            taken.set_original_ref("no-such-branch")
+        self.assertIn("no-such-branch", str(context.exception))
+        taken.finish_run()
+        self.assertEqual(taken.current_branch(), run_branch)
+
+        taken.set_original_ref(self.original_branch)
+        taken.finish_run()
+        self.assertEqual(taken.current_branch(), self.original_branch)
+
+        # A commit is returned to with a detached HEAD.
+        _run_git(self.repo_path, ["checkout", run_branch])
+        again = GitWorkspace(self.repo_path)
+        again.set_original_ref(self.original_commit)
+        again.finish_run()
+        self.assertEqual(again.current_branch(), "HEAD")
+        self.assertEqual(again.head_commit(), self.original_commit)
+
+    def test_run_started_from_its_own_run_branch_stays_there(self) -> None:
+        run_branch = RUN_BRANCH_PREFIX + "by-hand"
+        workspace = GitWorkspace(self.repo_path)
+        workspace.start_run_branch("by-hand")
+        workspace.finish_run()
+        self.assertEqual(workspace.current_branch(), self.original_branch)
+
+        # The earlier run ended normally and the user checked out its branch: that is where they were.
+        _run_git(self.repo_path, ["checkout", run_branch])
+        again = GitWorkspace(self.repo_path)
+        again.start_run_branch("by-hand")
+        again.finish_run()
+        self.assertEqual(again.current_branch(), run_branch)
+
+    def test_save_patch_keeps_the_exact_bytes(self) -> None:
+        _run_git(self.repo_path, ["config", "core.autocrlf", "false"])
+        workspace = GitWorkspace(self.repo_path)
+        workspace.start_run_branch("patch-bytes")
+
+        legacy_text = "첫 줄\r\n둘째 줄\r\n".encode("cp949")  # not UTF-8, CRLF line ends
+        binary = b"\x00\x01\r\n\xff\xfe\r\n\x00"
+        (self.repo_path / "legacy.txt").write_bytes(legacy_text)
+        (self.repo_path / "data.bin").write_bytes(binary)
+
+        patch_path = self.root / "bytes.patch"
+        self.assertTrue(workspace.save_patch(patch_path))
+        workspace.discard_changes()
+        self.assertFalse((self.repo_path / "legacy.txt").exists())
+
+        workspace.apply_patch(patch_path)
+        self.assertEqual((self.repo_path / "legacy.txt").read_bytes(), legacy_text)
+        self.assertEqual((self.repo_path / "data.bin").read_bytes(), binary)
+        workspace.discard_changes()
         workspace.finish_run()
 
     def test_start_resume_and_finish_run_branch(self) -> None:

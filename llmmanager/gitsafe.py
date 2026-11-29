@@ -3,14 +3,24 @@
 from __future__ import annotations
 
 import os
-import subprocess
 import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from llmmanager import proc
+from llmmanager.contracts import ProcResult
 from llmmanager.errors import GitError
 
 RUN_BRANCH_PREFIX = "llmmanager/"
+
+# Limit for one git command. It is generous, because a slow hook is fine; a hook or a prompt
+# that never returns must not hang an unattended run.
+GIT_TIMEOUT_S = 600
+
+# Notes kept in the repository configuration as ``branch.<run branch>.<key>``, so that another
+# workspace object or a later process finds them. git removes them when the branch is deleted.
+_KEY_ACCEPTED = "llmmanager-accepted"  # the last commit llmmanager itself accepted on the run branch
+_KEY_ORIGINAL = "llmmanager-original"  # "branch <name>" or "commit <hash>": where the run started
 
 _BASE_GIT_OPTIONS: Tuple[str, ...] = (
     "-c",
@@ -31,77 +41,65 @@ _BASE_GIT_OPTIONS: Tuple[str, ...] = (
 
 
 def _git_env(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
-    env = dict(os.environ)
-    env["LC_MESSAGES"] = "C"
-    env["LANGUAGE"] = "C"
+    """The settings every git command gets on top of the current environment."""
+    env = {"LC_MESSAGES": "C", "LANGUAGE": "C", "GIT_TERMINAL_PROMPT": "0"}
     if extra:
         env.update(extra)
     return env
+
+
+def _git(args: Sequence[str], cwd: Path, env: Optional[Dict[str, str]] = None) -> ProcResult:
+    """Run one git command with the time limit.
+
+    It goes through ``proc.run``: at the limit the whole process tree is killed (the hook, not
+    only git), and output is read from files, so a process a hook left running cannot block it.
+    """
+    return proc.run(
+        ["git"] + list(_BASE_GIT_OPTIONS) + list(args),
+        cwd=cwd,
+        timeout=GIT_TIMEOUT_S,
+        env=_git_env() if env is None else env,
+    )
+
+
+def _refusal(result: ProcResult, fallback: str) -> str:
+    """One line saying why git did not answer a question about the repository."""
+    if result.timed_out:
+        return "git refused repository: git timed out after %d s" % GIT_TIMEOUT_S
+    detail = (result.stderr or result.stdout).strip()
+    return "git refused repository: %s" % (" ".join(detail.splitlines()[0].split()) if detail else fallback)
 
 
 def _inspect_repo(workdir: Path) -> Tuple[Optional[Path], str, bool]:
     """Inspect ``workdir`` and return ``(toplevel, unusable_reason, is_fatal_refusal)``."""
     if not workdir.is_dir():
         return None, "", False
-    env = _git_env()
-    try:
-        inside = subprocess.run(
-            ["git"] + list(_BASE_GIT_OPTIONS) + ["rev-parse", "--is-inside-work-tree"],
-            cwd=str(workdir),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            stdin=subprocess.DEVNULL,
-            env=env,
-        )
-    except OSError:
+    inside = _git(["rev-parse", "--is-inside-work-tree"], workdir)
+    if inside.error:  # git is not installed or cannot start
         return None, "", False
 
     if inside.returncode != 0:
-        detail = (inside.stderr or inside.stdout).strip()
-        if "not a git repository (or any " in detail.lower():
+        if "not a git repository (or any " in (inside.stderr or inside.stdout).lower():
             return None, "", False
-        first_line = " ".join(detail.splitlines()[0].split()) if detail else "git refused repository"
-        return None, "git refused repository: %s" % first_line, True
+        return None, _refusal(inside, "git refused repository"), True
 
     if inside.stdout.strip().lower() != "true":
         return None, "", False
 
-    try:
-        top = subprocess.run(
-            ["git"] + list(_BASE_GIT_OPTIONS) + ["rev-parse", "--show-toplevel"],
-            cwd=str(workdir),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            stdin=subprocess.DEVNULL,
-            env=env,
-        )
-    except OSError:
+    top = _git(["rev-parse", "--show-toplevel"], workdir)
+    if top.error:
         return None, "", False
 
     if top.returncode != 0 or not top.stdout.strip():
-        detail = (top.stderr or top.stdout).strip()
-        first_line = " ".join(detail.splitlines()[0].split()) if detail else "cannot determine repository root"
-        return None, "git refused repository: %s" % first_line, True
+        return None, _refusal(top, "cannot determine repository root"), True
 
     toplevel = Path(top.stdout.strip()).resolve()
-    try:
-        head = subprocess.run(
-            ["git"] + list(_BASE_GIT_OPTIONS) + ["rev-parse", "--verify", "HEAD"],
-            cwd=str(toplevel),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            stdin=subprocess.DEVNULL,
-            env=env,
-        )
-    except OSError:
+    head = _git(["rev-parse", "--verify", "HEAD"], toplevel)
+    if head.error:
         return None, "", False
 
+    if head.timed_out:
+        return None, _refusal(head, ""), True
     if head.returncode != 0:
         return None, "git repository has no commits yet", False
 
@@ -122,6 +120,7 @@ class GitWorkspace:
         self._toplevel: Optional[Path] = None
         self._original_ref: Optional[str] = None
         self._original_is_branch: bool = False
+        self._started_branch: str = ""
         self._worktree_branches: Dict[Path, str] = {}
 
     def _run(
@@ -130,53 +129,44 @@ class GitWorkspace:
         *,
         check: bool = True,
         env: Optional[Dict[str, str]] = None,
-    ) -> subprocess.CompletedProcess:
-        command = ["git"] + list(_BASE_GIT_OPTIONS) + list(args)
-        run_env = _git_env() if env is None else env
-        try:
-            process = subprocess.run(
-                command,
-                cwd=str(self.toplevel()),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                stdin=subprocess.DEVNULL,
-                env=run_env,
+    ) -> ProcResult:
+        """Run git at ``toplevel()``. A command that cannot start or hits the time limit always raises."""
+        process = _git(args, self.toplevel(), env)
+        command = " ".join(["git"] + list(_BASE_GIT_OPTIONS) + list(args))
+        if process.error:
+            raise GitError("%s failed: %s" % (command, process.error))
+        if process.timed_out:
+            raise GitError(
+                "%s timed out after %d s and was stopped (a hook or a prompt that does not return?)"
+                % (command, GIT_TIMEOUT_S)
             )
-        except OSError as exc:
-            raise GitError("%s failed: %s" % (" ".join(command), exc))
         if check and process.returncode != 0:
             detail = (process.stderr or process.stdout).strip()
-            raise GitError("%s failed (exit %d): %s" % (" ".join(command), process.returncode, detail))
+            raise GitError("%s failed (exit %d): %s" % (command, process.returncode, detail))
         return process
 
-    def _run_bytes(
-        self,
-        args: Sequence[str],
-        *,
-        check: bool = True,
-        env: Optional[Dict[str, str]] = None,
-    ) -> subprocess.CompletedProcess:
-        command = ["git"] + list(_BASE_GIT_OPTIONS) + list(args)
-        run_env = _git_env() if env is None else env
-        try:
-            process = subprocess.run(
-                command,
-                cwd=str(self.toplevel()),
-                capture_output=True,
-                text=False,
-                stdin=subprocess.DEVNULL,
-                env=run_env,
-            )
-        except OSError as exc:
-            raise GitError("%s failed: %s" % (" ".join(command), exc))
-        if check and process.returncode != 0:
-            stderr_text = (process.stderr or b"").decode("utf-8", errors="replace").strip()
-            stdout_text = (process.stdout or b"").decode("utf-8", errors="replace").strip()
-            detail = stderr_text or stdout_text
-            raise GitError("%s failed (exit %d): %s" % (" ".join(command), process.returncode, detail))
-        return process
+    def _note(self, branch: str, key: str) -> str:
+        process = self._run(["config", "--local", "--get", "branch.%s.%s" % (branch, key)], check=False)
+        return process.stdout.strip() if process.returncode == 0 else ""
+
+    def _set_note(self, branch: str, key: str, value: str) -> None:
+        self._run(["config", "--local", "--replace-all", "branch.%s.%s" % (branch, key), value])
+
+    def _drop_note(self, branch: str, key: str) -> None:
+        self._run(["config", "--local", "--unset-all", "branch.%s.%s" % (branch, key)], check=False)
+
+    def _accepted_commit(self, branch: str) -> str:
+        """The commit run branch ``branch`` had at its start or after its last ``commit_all``; '' when not noted.
+
+        Commits above it were made by an agent during a task that is not accepted (yet).
+        """
+        if not branch.startswith(RUN_BRANCH_PREFIX):
+            return ""
+        noted = self._note(branch, _KEY_ACCEPTED)
+        if not noted:
+            return ""
+        found = self._run(["rev-parse", "--verify", "--quiet", noted + "^{commit}"], check=False)
+        return found.stdout.strip() if found.returncode == 0 else ""
 
     def is_repo(self) -> bool:
         """Return True when ``workdir`` is inside a usable git work tree with at least one commit."""
@@ -201,20 +191,31 @@ class GitWorkspace:
         """Return the full hash of the current HEAD commit."""
         return self._run(["rev-parse", "--verify", "HEAD"]).stdout.strip()
 
+    def _refuse_tracked(self, relative_paths: Sequence[str]) -> None:
+        """Raise when git tracks a file at or below one of these paths: an exclusion does nothing for it."""
+        listing = self._run(["ls-files", "-z", "--"] + [":(literal)" + path for path in relative_paths])
+        tracked = [name for name in listing.stdout.split("\0") if name]
+        if not tracked:
+            return
+        holders = [
+            path
+            for path in relative_paths
+            if any(name == path or name.startswith(path + "/") for name in tracked)
+        ]
+        remedy = " ".join('"%s"' % path if " " in path else path for path in holders or relative_paths)
+        raise GitError(
+            "%s: git tracks %d file(s) that llmmanager moves or writes during a run (first: %s). A run would "
+            "dirty the branch and undo queue moves. In that repository run `git rm -r --cached -- %s`, "
+            "commit, and start again" % (self.toplevel(), len(tracked), tracked[0], remedy)
+        )
+
     def ensure_excluded(self, paths: Sequence[Path]) -> None:
-        """Append missing repo-relative paths inside ``toplevel()`` to ``.git/info/exclude``."""
+        """Append missing repo-relative paths inside ``toplevel()`` to ``.git/info/exclude``.
+
+        Raises ``GitError``, before anything is written, when git tracks a file at or below one of them.
+        """
         root = self.toplevel()
-        raw_exclude = self._run(["rev-parse", "--git-path", "info/exclude"]).stdout.strip()
-        exclude_path = Path(raw_exclude)
-        if not exclude_path.is_absolute():
-            exclude_path = (root / exclude_path).resolve()
-
-        existing_text = ""
-        if exclude_path.is_file():
-            existing_text = exclude_path.read_text(encoding="utf-8", errors="replace")
-        existing_entries = set(line.strip() for line in existing_text.splitlines() if line.strip())
-
-        new_entries: List[str] = []
+        inside: List[Tuple[str, bool]] = []  # (path relative to the root, is a folder)
         normalized_root = os.path.normcase(str(root))
         for item in paths:
             resolved = Path(item).resolve()
@@ -227,7 +228,23 @@ class GitWorkspace:
             posix_rel = relative.as_posix().lstrip("/")
             if not posix_rel:
                 continue
-            is_folder = resolved.is_dir() or (not resolved.exists() and not resolved.suffix)
+            inside.append((posix_rel, resolved.is_dir() or (not resolved.exists() and not resolved.suffix)))
+        if not inside:
+            return
+        self._refuse_tracked([posix_rel for posix_rel, _ in inside])
+
+        raw_exclude = self._run(["rev-parse", "--git-path", "info/exclude"]).stdout.strip()
+        exclude_path = Path(raw_exclude)
+        if not exclude_path.is_absolute():
+            exclude_path = (root / exclude_path).resolve()
+
+        existing_text = ""
+        if exclude_path.is_file():
+            existing_text = exclude_path.read_text(encoding="utf-8", errors="replace")
+        existing_entries = set(line.strip() for line in existing_text.splitlines() if line.strip())
+
+        new_entries: List[str] = []
+        for posix_rel, is_folder in inside:
             entry = "/" + posix_rel + ("/" if is_folder else "")
             if entry not in existing_entries:
                 new_entries.append(entry)
@@ -297,45 +314,92 @@ class GitWorkspace:
             raise GitError("run_id must not be empty")
         branch = RUN_BRANCH_PREFIX + run_id
         current = self._symbolic_branch()
-        previous_is_branch = current is not None
-        previous_ref = current if current is not None else self.head_commit()
-        if self._branch_exists(branch):
-            self._run(["checkout", branch])
+        if current == branch:
+            # Already on the run branch. A run that was killed could not return: the note it left
+            # names where it started. Without a note the user checked the branch out and stays on it.
+            kind, _, noted = self._note(branch, _KEY_ORIGINAL).partition(" ")
+            if kind in ("branch", "commit") and noted:
+                previous_is_branch, previous_ref = kind == "branch", noted
+            else:
+                previous_is_branch, previous_ref = True, branch
         else:
-            command = ["checkout", "-b", branch]
-            if base:
-                command.append(base)
-            self._run(command)
+            previous_is_branch = current is not None
+            previous_ref = current if current is not None else self.head_commit()
+            if self._branch_exists(branch):
+                command = ["checkout", branch]
+            else:
+                command = ["checkout", "-b", branch]
+                if base:
+                    command.append(base)
+            # Noted before the checkout, so that no kill can leave the run branch without it.
+            self._set_note(branch, _KEY_ORIGINAL, ("branch " if previous_is_branch else "commit ") + previous_ref)
+            try:
+                self._run(command)
+            except GitError:
+                if self._symbolic_branch() != branch:
+                    self._drop_note(branch, _KEY_ORIGINAL)
+                raise
+        self._set_note(branch, _KEY_ACCEPTED, self.head_commit())
         if self._original_ref is None:
             self._original_ref = previous_ref
             self._original_is_branch = previous_is_branch
+            self._started_branch = branch
         return branch
 
+    def set_original_ref(self, ref: str) -> None:
+        """Name the branch or commit ``finish_run`` returns to; raise ``GitError`` when it does not exist.
+
+        For a caller that takes over a run branch this object did not start (the run was killed)
+        and that saved by itself where the repository was before the run.
+        """
+        is_branch = self._branch_exists(ref)
+        if not is_branch:
+            found = self._run(["rev-parse", "--verify", "--quiet", ref + "^{commit}"], check=False)
+            if found.returncode != 0:
+                raise GitError("no such branch or commit: %s" % ref)
+        current = self._symbolic_branch() or ""
+        self._original_ref = ref
+        self._original_is_branch = is_branch
+        self._started_branch = current if current.startswith(RUN_BRANCH_PREFIX) else ""
+
     def commit_all(self, message: str) -> str:
-        """Stage all changes and commit on a run branch; return the commit hash or empty string."""
-        self._require_run_branch("commit")
+        """Stage all changes and commit on a run branch; return the commit hash or empty string.
+
+        The branch as it is afterwards counts as accepted: ``discard_changes`` returns to it.
+        """
+        branch = self._require_run_branch("commit")
         self._stage_all()
         staged = self._run(["diff", "--cached", "--name-only"])
-        if not staged.stdout.strip():
-            return ""
-        command: List[str] = []
-        if not self._config_value("user.email"):
-            command.extend(["-c", "user.name=llmmanager", "-c", "user.email=llmmanager@localhost"])
-        command.extend(["commit", "-m", message])
-        self._run(command)
-        return self.head_commit()
+        commit = ""
+        if staged.stdout.strip():
+            command: List[str] = []
+            if not self._config_value("user.email"):
+                command.extend(["-c", "user.name=llmmanager", "-c", "user.email=llmmanager@localhost"])
+            command.extend(["commit", "-m", message])
+            self._run(command)
+            commit = self.head_commit()
+        # Only a branch begun with start_run_branch has the note; a worktree branch gets none.
+        if self._note(branch, _KEY_ACCEPTED):
+            self._set_note(branch, _KEY_ACCEPTED, commit or self.head_commit())
+        return commit
 
     def save_patch(self, dest: Path, base: Optional[str] = None) -> bool:
-        """Write changes relative to ``base`` (or HEAD) as a patch without touching the real index."""
-        base_ref = base if base else "HEAD"
+        """Write changes relative to ``base`` as a patch without touching the real index.
+
+        Without ``base`` the patch is relative to the last accepted commit of the run branch (so it
+        also holds commits an agent made since), and to HEAD on any other branch.
+        """
+        base_ref = base if base else (self._accepted_commit(self.current_branch()) or "HEAD")
 
         # Use an isolated temporary index file so the repository index is never modified.
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_index = Path(temp_dir) / "index"
+            temp_patch = Path(temp_dir) / "changes.patch"
             env = _git_env({"GIT_INDEX_FILE": str(temp_index)})
             self._run(["read-tree", "HEAD"], env=env)
             self._stage_all(env=env)
-            diff_process = self._run_bytes(
+            # git writes the file itself: the bytes of a patch must not pass through text decoding.
+            self._run(
                 [
                     "diff",
                     "--cached",
@@ -344,11 +408,12 @@ class GitWorkspace:
                     "--no-ext-diff",
                     "--src-prefix=a/",
                     "--dst-prefix=b/",
+                    "--output=" + str(temp_patch),
                     base_ref,
                 ],
                 env=env,
             )
-            patch_bytes = diff_process.stdout
+            patch_bytes = temp_patch.read_bytes() if temp_patch.is_file() else b""
 
         if not patch_bytes:
             return False
@@ -358,9 +423,12 @@ class GitWorkspace:
         return True
 
     def discard_changes(self) -> None:
-        """Reset tracked edits and remove untracked non-ignored files (including nested repos) on a run branch."""
-        self._require_run_branch("discard changes")
-        self._run(["reset", "--hard", "HEAD"])
+        """Return a run branch to its last accepted commit and remove untracked non-ignored files.
+
+        Commits an agent made since are dropped from the branch, nested repositories are removed.
+        """
+        branch = self._require_run_branch("discard changes")
+        self._run(["reset", "--hard", self._accepted_commit(branch) or "HEAD"])
         self._run(["clean", "-ffd"])
 
     def finish_run(self) -> None:
@@ -372,8 +440,15 @@ class GitWorkspace:
             self._run(["checkout", target])
         else:
             self._run(["checkout", "--detach", target])
+        started_branch = self._started_branch
         self._original_ref = None
         self._original_is_branch = False
+        self._started_branch = ""
+        if started_branch:
+            try:
+                self._drop_note(started_branch, _KEY_ORIGINAL)
+            except GitError:
+                pass  # the run is back where it started; a note left behind only names that place again
 
     def unmerged_run_branches(self) -> List[str]:
         """List local ``llmmanager/*`` branches not merged into HEAD, excluding the current branch."""

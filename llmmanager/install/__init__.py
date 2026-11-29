@@ -66,6 +66,7 @@ class InstallAction:
     content: str = ""
     managed: Any = None
     settings: List[HermesSetting] = field(default_factory=list)
+    unset_keys: List[str] = field(default_factory=list)
     changes: List[str] = field(default_factory=list)
     reason: str = ""
     user_modified: bool = False
@@ -113,7 +114,10 @@ class InstallPlan:
                 for change in action.changes:
                     lines.append("  - %s" % change)
             elif action.kind == ACTION_HERMES_SET:
-                lines.append("[hermes-set] %s (%d keys)" % (target, len(action.settings)))
+                key_count = len(action.settings) + len(action.unset_keys)
+                lines.append("[hermes-set] %s (%d keys)" % (target, key_count))
+                for key in action.unset_keys:
+                    lines.append("  - unset %s (no longer generated)" % key)
                 for setting in action.settings:
                     lines.append("  - %s" % setting.key)
             elif action.kind == ACTION_SKIP:
@@ -139,6 +143,7 @@ class InstallResult:
     unchanged: List[Path] = field(default_factory=list)
     user_modified_replaced: List[Path] = field(default_factory=list)
     hermes_results: List[SetResult] = field(default_factory=list)
+    hermes_unset_results: List[SetResult] = field(default_factory=list)
     checks: Dict[str, str] = field(default_factory=dict)
     backup_dir: Optional[Path] = None
     manifest_path: Optional[Path] = None
@@ -147,7 +152,7 @@ class InstallResult:
     def nothing_installed(self) -> bool:
         """Return True when nothing succeeded or was already installed and items were skipped."""
         any_file_applied = any(action.kind != ACTION_HERMES_SET for action in self.applied)
-        any_hermes_ok = any(item.ok for item in self.hermes_results)
+        any_hermes_ok = any(item.ok for item in self.hermes_results + self.hermes_unset_results)
         return not any_file_applied and not any_hermes_ok and not self.unchanged and bool(self.skipped)
 
     def format_summary(self) -> str:
@@ -169,9 +174,12 @@ class InstallResult:
                     for change in action.changes:
                         lines.append("    - %s" % change)
                 elif action.kind == ACTION_HERMES_SET:
-                    ok_count = sum(1 for item in self.hermes_results if item.ok)
-                    fail_count = sum(1 for item in self.hermes_results if not item.ok)
+                    outcomes = self.hermes_results + self.hermes_unset_results
+                    ok_count = sum(1 for item in outcomes if item.ok)
+                    fail_count = sum(1 for item in outcomes if not item.ok)
                     lines.append("  [hermes-set] %s (%d ok, %d failed)" % (target, ok_count, fail_count))
+                    for item in self.hermes_unset_results:
+                        lines.append("    - %s %s" % ("unset" if item.ok else "could not unset", item.key))
                 else:
                     lines.append("  [%s:%s] %s" % (action.kind, action.status or action.kind, target))
 
@@ -220,6 +228,15 @@ def _agent_tool_dir(site: Site, agent: str, env: Optional[Mapping[str, str]]) ->
     if path_key is None:
         return None
     return site.path(path_key, env)
+
+
+def _other_extension_sibling(dest: Path) -> Optional[Path]:
+    """Return the existing file that differs from ``dest`` only by ``.json`` versus ``.jsonc``."""
+    other_suffix = {".json": ".jsonc", ".jsonc": ".json"}.get(dest.suffix.lower())
+    if other_suffix is None:
+        return None
+    sibling = dest.with_suffix(other_suffix)
+    return sibling if sibling.is_file() else None
 
 
 def _to_ascii(text: str) -> str:
@@ -281,6 +298,14 @@ def plan_install(
     active_agents: Set[str] = set()
     absent_agents: Set[str] = set()
     shipped_owned: Set[str] = set()
+    opencode_config = site.path("opencode_config", env).resolve()
+    generated_hermes_keys: Set[str] = {
+        setting.key
+        for artifact in artifacts
+        if artifact.kind == KIND_HERMES_SET
+        for setting in (artifact.managed or [])
+    }
+    hermes_drop_planned = False
 
     for artifact in artifacts:
         if artifact.kind == KIND_DOC:
@@ -433,6 +458,23 @@ def plan_install(
                     )
                 )
             else:
+                sibling = _other_extension_sibling(dest)
+                if sibling is not None:
+                    # Both names are valid for the agent; a second file would shadow or duplicate the user's.
+                    advice = "rename it to %s" % dest.name
+                    if dest == opencode_config:
+                        advice += " or set paths.opencode_config in the site file to it"
+                    actions.append(
+                        InstallAction(
+                            kind=ACTION_SKIP,
+                            agent=artifact.agent,
+                            dest=dest,
+                            relpath=artifact.relpath,
+                            reason="existing config uses the other file name: %s (%s, then run install again)"
+                            % (sibling, advice),
+                        )
+                    )
+                    continue
                 merged_obj, changes = merge_managed({}, artifact.managed, None)
                 merged_text = jsonc.dumps(merged_obj, header_lines=header_lines)
                 actions.append(
@@ -456,7 +498,12 @@ def plan_install(
                 if setting.key not in current_manifest.hermes_keys
                 or not json_equal(current_manifest.hermes_keys[setting.key], setting.value)
             ]
-            if not pending_settings:
+            # Keys an earlier install set and no artifact generates any more are removed, once.
+            dropped_keys = [] if hermes_drop_planned else sorted(
+                key for key in current_manifest.hermes_keys if key not in generated_hermes_keys
+            )
+            hermes_drop_planned = True
+            if not pending_settings and not dropped_keys:
                 unchanged.append(dest)
                 continue
             actions.append(
@@ -467,7 +514,9 @@ def plan_install(
                     relpath=artifact.relpath,
                     status="set",
                     settings=pending_settings,
-                    changes=["set %s" % setting.key for setting in pending_settings],
+                    unset_keys=dropped_keys,
+                    changes=["unset %s" % key for key in dropped_keys]
+                    + ["set %s" % setting.key for setting in pending_settings],
                 )
             )
         else:
@@ -555,12 +604,21 @@ def apply_install(plan: InstallPlan, *, run: Optional[RunCommand] = None) -> Ins
             if not hermes_available:
                 rel = action.relpath or "hermes/config.yaml"
                 target = str(action.dest) if action.dest is not None else rel
-                result.skipped.append(
-                    (
-                        target,
-                        "hermes command not found; merge settings manually from out/%s" % rel,
+                if action.settings:
+                    result.skipped.append(
+                        (
+                            target,
+                            "hermes command not found; merge settings manually from out/%s" % rel,
+                        )
                     )
-                )
+                if action.unset_keys:
+                    result.skipped.append(
+                        (
+                            target,
+                            "hermes command not found; remove these no-longer-generated keys by hand: %s"
+                            % ", ".join(action.unset_keys),
+                        )
+                    )
                 continue
         runnable.append(action)
 
@@ -621,12 +679,33 @@ def apply_install(plan: InstallPlan, *, run: Optional[RunCommand] = None) -> Ins
 
             elif action.kind == ACTION_HERMES_SET:
                 assert runner is not None
+                rel = action.relpath or "hermes/config.yaml"
+                config_target = str(action.dest) if action.dest is not None else rel
+                # Unset first: a dropped key may be the parent or a child of a key that is set next.
+                unset_outcomes = hermesset.unset_keys(action.unset_keys, runner, env=hermes_env)
+                result.hermes_unset_results.extend(unset_outcomes)
+                for outcome in unset_outcomes:
+                    if outcome.ok or outcome.answered:
+                        # Unset, or refused by hermes (reported once below): the key is no longer tracked.
+                        # A call that could not run or timed out keeps the key, so the next install retries.
+                        updated_manifest.hermes_keys.pop(outcome.key, None)
+                    if not outcome.ok:
+                        result.skipped.append(
+                            (
+                                outcome.key,
+                                "hermes did not unset this no-longer-generated key (%s); remove it from %s by hand%s"
+                                % (
+                                    outcome.message,
+                                    config_target,
+                                    "" if outcome.answered else " or run install again",
+                                ),
+                            )
+                        )
                 settings_by_key = {setting.key: setting for setting in action.settings}
                 outcomes = hermesset.apply_settings(action.settings, runner, env=hermes_env)
                 if action.dest is not None:
                     touched_files.append(action.dest)
                 result.hermes_results.extend(outcomes)
-                rel = action.relpath or "hermes/config.yaml"
                 for outcome in outcomes:
                     if outcome.ok:
                         setting = settings_by_key[outcome.key]

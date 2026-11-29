@@ -225,6 +225,17 @@ class ConfigContentTest(unittest.TestCase):
         self.assertIn("omo doctor --models", note)
         self.assertIn("reasoning", note)
 
+    def test_note_says_to_delete_a_model_key_left_next_to_the_chain(self):
+        # Only `models` is managed, and the merge keeps every key it does not manage: a `model` the
+        # user set earlier on one of these entries stays, and the docs do not say which of the two is used.
+        for overrides in (None, {"models": {"strong": {"thinking": "off"}}}):
+            note = config(overrides).note
+            leftover = [part for part in note.split("니다. ") if "`model` 키" in part]
+            self.assertEqual(len(leftover), 1, note)
+            self.assertIn("에이전트·카테고리 항목", leftover[0])
+            self.assertIn("지웁", leftover[0])
+            self.assertIn("`model`과 `models`가 함께 있을 때", note)
+
     def test_note_does_not_mention_reasoning_when_it_is_not_emitted(self):
         self.assertNotIn("reasoning", config({"models": {"strong": {"thinking": "off"}}}).note)
 

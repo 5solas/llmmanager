@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import unittest
 from typing import Any, Dict, List, Tuple
@@ -10,6 +11,8 @@ from llmmanager.brief import REVIEW_FORMAT
 from llmmanager.contracts import AGENT_OPENCODE, KIND_JSON_MERGE, KIND_OWNED
 from llmmanager.errors import SiteError
 from llmmanager.render.opencode import build
+from llmmanager.site import HOME_ENV, expand_path
+from llmmanager.verdict import parse_marker, parse_verdict
 from tests.support import make_site
 
 DENIED_SHELL = ["git push *", "git reset --hard *", "git clean *", "rm -rf /*", "sudo *"]
@@ -407,6 +410,65 @@ class AgentFileTests(unittest.TestCase):
         meta, _ = parse_frontmatter(by_relpath(make_site(TWO_PROVIDERS))["opencode/agents/llmm-reviewer.md"].content)
         self.assertEqual(meta["model"], "edge/fast")
 
+    def reviewer_model(self, overrides) -> str:
+        meta, _ = parse_frontmatter(by_relpath(make_site(overrides))["opencode/agents/llmm-reviewer.md"].content)
+        return meta["model"]
+
+    def test_reviewer_model_is_the_one_the_harness_picks_to_review_the_execute_model(self):
+        for roles in ({}, {"execute": "fast"}, {"execute": "fast", "plan": "fast"}, {"review": "strong"}, {"review": "fast"}):
+            site = make_site({"roles": roles})
+            expected = site.opencode_model_ref(site.role_model("review", worked_by=site.role_model("execute")))
+            self.assertEqual(self.reviewer_model({"roles": roles}), expected, roles)
+
+    def test_reviewer_is_not_the_model_that_does_the_work(self):
+        # Interactive use runs the file model: nothing overrides it with --model there.
+        self.assertEqual(self.reviewer_model({"roles": {"execute": "fast"}}), "corp/strong")
+        self.assertEqual(self.reviewer_model(None), "corp/fast")
+
+    def test_reviewer_model_follows_an_explicit_review_role(self):
+        self.assertEqual(self.reviewer_model({"roles": {"review": "strong"}}), "corp/strong")
+        self.assertEqual(self.reviewer_model({"roles": {"review": "fast", "execute": "fast"}}), "corp/fast")
+
+    def test_reviewer_model_never_carries_a_variant(self):
+        overrides = {"roles": {"execute": "fast"}, "models": {"fast": {"thinking": "toggle"}}}
+        self.assertEqual(self.reviewer_model(overrides), "corp/strong")
+
+    def test_reviewer_ending_gives_way_to_the_ending_a_brief_asks_for(self):
+        # The same agent runs vote samples (last line ANSWER:) and the compete judge (last line WINNER:).
+        _, body = self.parsed["llmm-reviewer"]
+        fixed = body.index(REVIEW_FORMAT)
+        before = body[:fixed].splitlines()
+        own_ending = [index for index, line in enumerate(before) if "`ANSWER:" in line and "`WINNER:" in line]
+        self.assertEqual(len(own_ending), 1, body)
+        line = before[own_ending[0]]
+        self.assertIn("brief", line)
+        self.assertIn("Do not add REASONS or VERDICT", line)
+        # The fixed format comes last and is introduced as the ending for the remaining cases only.
+        rest = [text for text in before[own_ending[0] + 1 :] if text.strip()]
+        self.assertEqual(len(rest), 1, body)
+        self.assertIn("In every other case", rest[0])
+        self.assertTrue(body.rstrip().endswith(REVIEW_FORMAT))
+
+    def test_reviewer_rules_for_judging_work_are_skipped_for_a_question_or_a_pick(self):
+        _, body = self.parsed["llmm-reviewer"]
+        lines = body.splitlines()
+        heading = [index for index, line in enumerate(lines) if line.startswith("Rules for judging work")]
+        self.assertEqual(len(heading), 1, body)
+        self.assertIn("Skip them", lines[heading[0]])
+        judging = "\n".join(lines[heading[0] :])
+        general = "\n".join(lines[: heading[0]])
+        for phrase in ("criterion", "deliverable", "If no criteria were given"):
+            self.assertIn(phrase, judging, phrase)
+            self.assertNotIn(phrase, general, phrase)
+        for phrase in ("Do not trust claims", "Do not fix anything", "Do not ask"):
+            self.assertIn(phrase, general, phrase)
+
+    def test_reviewer_prompt_never_reads_as_a_judgment_when_echoed(self):
+        _, body = self.parsed["llmm-reviewer"]
+        self.assertFalse(parse_verdict(body).well_formed)
+        self.assertIsNone(parse_marker(body, "ANSWER"))
+        self.assertIsNone(parse_marker(body, "WINNER"))
+
     def test_planner_edit_rules_end_with_the_allow_rule(self):
         meta, body = self.parsed["llmm-planner"]
         self.assertEqual(meta["mode"], "primary")
@@ -430,6 +492,41 @@ class AgentFileTests(unittest.TestCase):
         self.assertEqual(meta["model"], "corp/fast")
         self.assertEqual(meta["permissions"][-1], {"action": "edit", "resource": "*work/q/draft/*", "effect": "allow"})
         self.assertIn("work/q/draft", body)
+
+    def planner_rules(self, queue_dir: str) -> List[Dict[str, Any]]:
+        site = make_site({"queue_dir": queue_dir})
+        meta, _ = parse_frontmatter(by_relpath(site)["opencode/agents/llmm-planner.md"].content)
+        return meta["permissions"]
+
+    def test_planner_allow_rule_matches_a_queue_dir_under_the_home_folder(self):
+        # The harness expands "~" and names the draft folder to the planner as an absolute path.
+        for queue_dir in ("~/llmm/queue", "~\\llmm\\queue\\", "~/llmm/queue/"):
+            rules = self.planner_rules(queue_dir)
+            self.assertEqual(rules[-1], {"action": "edit", "resource": "*/llmm/queue/draft/*", "effect": "allow"}, queue_dir)
+            for home in ("/home/kim", "C:/Users/kim"):
+                draft = expand_path(queue_dir, env={HOME_ENV: home}) / "draft" / "001-add-parser.md"
+                self.assertTrue(fnmatch.fnmatchcase(draft.as_posix(), rules[-1]["resource"]), (queue_dir, home))
+            # The form with "~" still matches, in case the path is compared as the agent wrote it.
+            self.assertTrue(fnmatch.fnmatchcase("~/llmm/queue/draft/001-add-parser.md", rules[-1]["resource"]))
+
+    def test_planner_allow_rule_for_the_home_folder_itself(self):
+        self.assertEqual(self.planner_rules("~")[-1]["resource"], "*/draft/*")
+
+    def test_planner_allow_rule_keeps_its_form_for_other_queue_dirs(self):
+        for queue_dir, resource in (
+            ("queue", "*queue/draft/*"),
+            ("./work/q", "*work/q/draft/*"),
+            ("/srv/q", "*srv/q/draft/*"),
+            ("~q", "*~q/draft/*"),  # a folder named "~q", not the home folder
+        ):
+            self.assertEqual(self.planner_rules(queue_dir)[-1]["resource"], resource, queue_dir)
+
+    def test_planner_prompt_names_the_queue_dir_as_the_site_file_writes_it(self):
+        site = make_site({"queue_dir": "~/llmm/queue"})
+        artifacts = by_relpath(site)
+        self.assertIn("`~/llmm/queue/draft/`", artifacts["opencode/agents/llmm-planner.md"].content)
+        self.assertIn("`~/llmm/queue/draft/`", artifacts["opencode/commands/llmm-split.md"].content)
+        self.assertIn("`~/llmm/queue/ready/`", artifacts["opencode/commands/llmm-split.md"].content)
 
     def test_model_line_is_plain_for_every_allowed_provider_id_character(self):
         site = make_site({"models": {"strong": {"provider_id": "My-corp_2"}, "fast": {"provider_id": "My-corp_2"}}})

@@ -11,7 +11,9 @@ from llmmanager.contracts import AGENT_REVIEWER, EngineProtocol, EngineResult, T
 from llmmanager.verdict import normalize, parse_verdict
 
 PROMPT_ASSET = "prompts/review.md"
-NO_CHECKS = "No check results were given."
+DELIVERABLES_PASSED = "The harness checked every deliverable file. Each one exists and is not empty."
+COMMANDS_PASSED = "The harness ran every check command. Each one exited with code 0.\nDo not run the check commands again."
+NO_COMMANDS = "This task has no check commands."
 NO_VERDICT = "review output had no VERDICT line"
 FORMAT_REMINDER = "Your previous reply did not end with the required format. Review again.\n" + REVIEW_FORMAT
 _PLACEHOLDER_RE = re.compile(r"\{\{(\w+)\}\}")
@@ -22,9 +24,20 @@ _PREFIXED_EXAMPLE_RE = re.compile(
 )
 
 
+def _checks_passed(task: Task) -> str:
+    """What the harness checked before the review; it asks for a review only after all of it passed."""
+    lines = [DELIVERABLES_PASSED] if task.deliverables else []
+    lines.append(COMMANDS_PASSED if task.checks else NO_COMMANDS)
+    return "\n".join(lines)
+
+
 def build_review_prompt(task: Task, *, check_summary: str = "") -> str:
-    """The full instructions for the reviewer of ``task``."""
-    values = {"task": task_block(task), "checks": check_summary.strip() or NO_CHECKS, "format": REVIEW_FORMAT}
+    """The full instructions for the reviewer of ``task``; without ``check_summary`` the checks count as passed."""
+    values = {
+        "task": task_block(task),
+        "checks": check_summary.strip() or _checks_passed(task),
+        "format": REVIEW_FORMAT,
+    }
     # One pass over the template: placeholder-like text inside a value is left as written.
     return _PLACEHOLDER_RE.sub(
         lambda found: values.get(found.group(1), found.group(0)), assets.read_text(PROMPT_ASSET)

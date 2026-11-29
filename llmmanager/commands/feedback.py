@@ -47,12 +47,14 @@ def _default_output_path(runs_dir: Path, run_id: str) -> Path:
 def _run(args: argparse.Namespace) -> int:
     site = site_from_args(args)
     _, runs_dir = wiring.resolve_dirs(site, Path.cwd())
+    # A run of a strategy command lives one folder down (adhoc); the bundle is built from where the run is.
+    runs_root = wiring.find_run(runs_dir, args.run_id).path.parent if args.run_id is not None else runs_dir
     tool_versions = _collect_tool_versions()
     probe_text = "" if args.no_probe else _collect_probe_text(site)
 
     bundle = feedback.build_feedback(
         site,
-        runs_root=runs_dir,
+        runs_root=runs_root,
         run_id=args.run_id,
         tool_versions=tool_versions,
         probe_text=probe_text,

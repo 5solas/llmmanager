@@ -1,7 +1,8 @@
 """The vote strategy: ask one short question in independent sessions and compare the answers.
 
 A majority of identical answers is adopted. Anything else goes to a human,
-with every sample's reasoning written to ``answer.md``.
+with every sample's reasoning written to ``answer.md``. An adopted answer
+passes the task only when the task's deliverables and checks pass as well.
 """
 
 from __future__ import annotations
@@ -11,11 +12,12 @@ import time
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Set
+from typing import Dict, List, Optional, Set
 
 from llmmanager import assets
 from llmmanager.contracts import (
     AGENT_REVIEWER,
+    STATUS_ERROR,
     STATUS_FAILED,
     STATUS_PASSED,
     STRATEGY_VOTE,
@@ -121,8 +123,26 @@ def _answer_md(task: Task, samples: List[_Sample], tally: Dict[str, int], winner
     return "\n".join(lines) + "\n"
 
 
+def _checks_md(summary: str) -> str:
+    """The section of ``answer.md`` that says the adopted answer did not pass the task's checks."""
+    lines = [
+        "",
+        "## 검사",
+        "",
+        "답은 과반으로 정해졌지만 작업 파일의 산출물·검사 항목을 통과하지 못했습니다. 이 작업은 실패로 기록됩니다.",
+        "",
+        "```",
+        summary,
+        "```",
+    ]
+    return "\n".join(lines) + "\n"
+
+
 def execute(task: Task, ctx: RunContext, workdir: Path, task_dir: Path) -> TaskResult:
-    """Run the task with the vote strategy: N independent answers, adopted when more than half agree."""
+    """Run the task with the vote strategy: N independent answers, adopted when more than half agree.
+
+    A task that lists deliverables or checks passes only when those pass as well.
+    """
     started = time.monotonic()
     count = int(task.options.get("samples", 3))  # taskfile.validate_task has rejected bad values
     prompt = build_prompt(task)
@@ -157,7 +177,8 @@ def execute(task: Task, ctx: RunContext, workdir: Path, task_dir: Path) -> TaskR
     winner = ranked[0][0].answer if ranked and len(ranked[0]) * 2 > count else ""
 
     answer_file = task_dir / "answer.md"
-    _write(answer_file, _answer_md(task, samples, tally, winner))
+    answer_text = _answer_md(task, samples, tally, winner)
+    _write(answer_file, answer_text)
     if winner and len(task.deliverables) == 1:
         _write(workdir / task.deliverables[0], winner + "\n")
 
@@ -175,10 +196,30 @@ def execute(task: Task, ctx: RunContext, workdir: Path, task_dir: Path) -> TaskR
             )
             for s in samples
         ],
-        duration_s=time.monotonic() - started,
         extra={"answer": winner, "tally": tally, "answer_file": os.path.abspath(str(answer_file))},
     )
     if not winner:
         result.reason = "no agreement"
         result.extra["needs_human"] = True
+    elif task.checks or task.deliverables:
+        # Agreement adopts the answer; the task's own gates still decide whether it is done.
+        checks_ok: Optional[bool] = None
+        try:
+            report = ctx.checker(task, workdir)
+        except Exception as exc:
+            result.status = STATUS_ERROR
+            result.reason = "check error: %s" % (str(exc) or exc.__class__.__name__)
+        else:
+            checks_ok = report.ok
+            summary = report.summary()
+            _write(task_dir / "checks.txt", summary + "\n")
+            if not report.ok:
+                first = report.failures()[0]
+                result.status = STATUS_FAILED
+                result.reason = "%s check failed: %s" % (first.kind, first.target)
+                _write(answer_file, answer_text + _checks_md(summary))
+        for record, sample in zip(result.attempts, samples):
+            if sample in ranked[0]:  # the samples whose answer was checked
+                record.checks_ok = checks_ok
+    result.duration_s = time.monotonic() - started
     return result

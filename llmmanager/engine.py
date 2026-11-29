@@ -7,7 +7,7 @@ import logging
 import re
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from llmmanager.brief import file_reference_prompt
 from llmmanager.contracts import EngineResult, ProcResult, RunCommand
@@ -50,6 +50,12 @@ def _collect_text_fields(node: Any, collected: List[str]) -> None:
     elif isinstance(node, list):
         for item in node:
             _collect_text_fields(item, collected)
+
+
+def _refused_line_break(result: ProcResult) -> bool:
+    # llmmanager.proc.run starts a .cmd/.bat file through cmd.exe, which cuts the command line
+    # at a line break; it refuses such an argument before starting anything and says so.
+    return bool(result.error) and result.returncode is None and "line break" in result.error
 
 
 def build_command(
@@ -124,6 +130,7 @@ class Engine:
         self.site = site
         self._run = run
         self.engine_name = engine_name
+        self._warned_inline = False
 
     def _resolve_runner(self) -> RunCommand:
         if self._run is not None:
@@ -146,42 +153,66 @@ class Engine:
         prompt_mode: str,
         output_mode: str,
     ) -> EngineResult:
-        prompt_text = file_reference_prompt(brief_path) if prompt_mode == "file-reference" else prompt
-        argv = build_command(
-            self.site,
-            agent=agent,
-            model_alias=model_alias,
-            variant=variant,
-            prompt_text=prompt_text,
-            brief_path=brief_path,
-            engine_name=self.engine_name,
-        )
-
-        if log_dir_path is not None:
-            command_payload = {
-                "argv": argv,
-                "cwd": str(workdir_path),
-                "timeout": timeout_s,
-            }
-            _write_utf8(
-                log_dir_path / "command.json",
-                json.dumps(command_payload, ensure_ascii=False, indent=2) + "\n",
-            )
-
         runner = self._resolve_runner()
-        logger.debug("Running engine %s in %s with timeout=%s", self.engine_name, workdir_path, timeout_s)
-        try:
-            proc_result = runner(argv, cwd=workdir_path, timeout=timeout_s)
-        except OSError as exc:
-            logger.debug("Engine %s could not be started: %s", self.engine_name, exc)
-            proc_result = ProcResult(
-                argv=list(argv),
-                returncode=None,
-                stdout="",
-                stderr="",
-                duration_s=0.0,
-                error=str(exc),
+
+        def start(prompt_text: str, note: str = "") -> Tuple[List[str], ProcResult]:
+            argv = build_command(
+                self.site,
+                agent=agent,
+                model_alias=model_alias,
+                variant=variant,
+                prompt_text=prompt_text,
+                brief_path=brief_path,
+                engine_name=self.engine_name,
             )
+            if log_dir_path is not None:
+                command_payload: Dict[str, Any] = {
+                    "argv": argv,
+                    "cwd": str(workdir_path),
+                    "timeout": timeout_s,
+                }
+                if note:
+                    command_payload["note"] = note
+                _write_utf8(
+                    log_dir_path / "command.json",
+                    json.dumps(command_payload, ensure_ascii=False, indent=2) + "\n",
+                )
+            logger.debug("Running engine %s in %s with timeout=%s", self.engine_name, workdir_path, timeout_s)
+            try:
+                outcome = runner(argv, cwd=workdir_path, timeout=timeout_s)
+            except OSError as exc:
+                logger.debug("Engine %s could not be started: %s", self.engine_name, exc)
+                outcome = ProcResult(
+                    argv=list(argv),
+                    returncode=None,
+                    stdout="",
+                    stderr="",
+                    duration_s=0.0,
+                    error=str(exc),
+                )
+            return argv, outcome
+
+        if prompt_mode == "file-reference":
+            argv, proc_result = start(file_reference_prompt(brief_path))
+        else:
+            argv, proc_result = start(prompt)
+            if ("\n" in prompt or "\r" in prompt) and _refused_line_break(proc_result):
+                # A tool installed as a .cmd/.bat shim (npm on Windows) cannot receive a brief
+                # of several lines as an argument. Nothing was started; the brief file is on disk.
+                note = (
+                    "prompt_mode 'inline' was replaced: the brief was sent as a file reference, "
+                    "because %s" % proc_result.error
+                )
+                if not self._warned_inline:  # once per engine, not once per agent call
+                    self._warned_inline = True
+                    logger.warning(
+                        "engine %s: a .cmd/.bat file cannot receive a brief with line breaks inline; "
+                        "sending the brief as a file reference instead. "
+                        "Set engines.%s.prompt_mode to 'file-reference' to stop this message.",
+                        self.engine_name,
+                        self.engine_name,
+                    )
+                argv, proc_result = start(file_reference_prompt(brief_path), note)
 
         if log_dir_path is not None:
             _write_utf8(log_dir_path / "stdout.log", proc_result.stdout)

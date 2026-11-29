@@ -11,9 +11,10 @@ from pathlib import Path
 from typing import List
 from unittest import mock
 
-from llmmanager import gitsafe, wiring
+from llmmanager import gitsafe, runstate, wiring
 from llmmanager.contracts import CheckReport, Task
 from llmmanager.engine import Engine
+from llmmanager.errors import LlmManagerError
 from llmmanager.site import HOME_ENV
 from tests.support import make_site
 
@@ -144,6 +145,77 @@ class WiringTests(unittest.TestCase):
         self.assertIn("no commits", joined)
         self.assertIn("refused", joined)
         self.assertNotIn("plain_dir", joined)
+
+    @unittest.skipUnless(GIT_AVAILABLE, "git is not installed")
+    def test_prepare_repositories_refuses_a_repository_that_tracks_the_queue(self) -> None:
+        repo = self.root / "repo"
+        _init_repo(repo)
+        queue_dir = repo / "queue"
+        runs_dir = repo / "runs"
+        _write(queue_dir / "ready" / "a.md", "task\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "track the queue")
+
+        # Excluding has no effect on tracked files: moving a.md would dirty the repository
+        # and a rollback would put it back. The command must stop before it runs anything.
+        with self.assertRaises(LlmManagerError) as caught:
+            wiring.prepare_repositories([repo], queue_dir, runs_dir, log=lambda line: None)
+        message = str(caught.exception)
+        self.assertNotIn("\n", message)
+        self.assertIn("queue", message)
+        self.assertIn("git rm -r --cached", message)
+
+    @unittest.skipUnless(GIT_AVAILABLE, "git is not installed")
+    def test_prepare_repositories_excludes_untracked_input_files_in_their_repository(self) -> None:
+        repo = self.root / "repo"
+        other = self.root / "other"
+        _init_repo(repo)
+        _init_repo(other)
+        task_file = repo / "refine-task.md"
+        _write(task_file, "# Task\n")
+        outside = self.root / "site.json"
+        _write(outside, "{}\n")
+        committed = repo / "readme.txt"  # tracked: it is never excluded, so an edit to it still counts
+
+        wiring.prepare_repositories(
+            [repo, other],
+            repo / "queue",
+            repo / "runs",
+            log=lambda line: None,
+            inputs=[task_file, outside, committed],
+        )
+
+        for path in (repo, other):
+            workspace = gitsafe.git_for(path)
+            assert workspace is not None
+            self.assertTrue(workspace.is_clean(), path)
+        exclude_lines = (repo / ".git" / "info" / "exclude").read_text(encoding="utf-8").splitlines()
+        self.assertIn("/refine-task.md", exclude_lines)
+        self.assertFalse(any("site.json" in line or "readme.txt" in line for line in exclude_lines), exclude_lines)
+        _write(committed, "edited\n")
+        workspace = gitsafe.git_for(repo)
+        assert workspace is not None
+        self.assertFalse(workspace.is_clean())
+
+    def test_find_run_looks_in_the_runs_folder_then_in_adhoc(self) -> None:
+        runs_dir = self.root / "runs"
+        queue_run = runstate.RunDir(runs_dir, "20261130-010000")
+        queue_run.ensure()
+        adhoc_run = runstate.RunDir(runs_dir / runstate.ADHOC_DIR, "20261130-020000")
+        adhoc_run.ensure()
+
+        self.assertEqual(wiring.find_run(runs_dir, "20261130-010000").path, queue_run.path)
+        found = wiring.find_run(runs_dir, "20261130-020000")
+        self.assertEqual(found.path, adhoc_run.path)
+        self.assertEqual(found.run_id, "20261130-020000")
+
+        with self.assertRaises(LlmManagerError) as caught:
+            wiring.find_run(runs_dir, "20990101-000000")
+        self.assertIn("not found", str(caught.exception))
+        for bad in ("", ".", "..", "adhoc", "adhoc/20261130-020000", "..\\x", "C:x"):
+            with self.assertRaises(LlmManagerError) as caught:
+                wiring.find_run(runs_dir, bad)
+            self.assertIn("invalid run id", str(caught.exception), bad)
 
 
 if __name__ == "__main__":

@@ -561,6 +561,51 @@ class SkillTests(unittest.TestCase):
         report_at = self.content.index("`python -m llmmanager report`")
         self.assertLess(run_at, report_at)
 
+    def steps(self):
+        """Numbered step lines of the skill, as (number, text)."""
+        found = []
+        for line in self.content.splitlines():
+            number, dot, text = line.partition(". ")
+            if dot and number.isdigit():
+                found.append((int(number), text))
+        return found
+
+    def step(self, phrase):
+        matches = [(number, text) for number, text in self.steps() if phrase in text]
+        self.assertEqual(len(matches), 1, phrase)
+        return matches[0]
+
+    def test_steps_are_numbered_in_order(self):
+        numbers = [number for number, _ in self.steps()]
+        self.assertEqual(numbers, list(range(1, len(numbers) + 1)))
+
+    def test_no_report_when_the_run_command_started_no_run(self):
+        # `run` creates no run for an empty queue or a failed preflight; `report` would then show an older run.
+        run_at, _ = self.step("`python -m llmmanager run`")
+        report_at, _ = self.step("`python -m llmmanager report`")
+        empty_at, empty = self.step("`no ready tasks`")
+        missing_at, missing = self.step("If there is no line that starts with `run:`")
+        self.assertTrue(run_at < empty_at < report_at, self.steps())
+        self.assertTrue(run_at < missing_at < report_at, self.steps())
+        for text in (empty, missing):
+            self.assertIn("stop", text)
+            self.assertIn("Do not run the report command", text)
+        self.assertIn("exact error text", missing)
+
+    def test_the_report_must_be_about_this_run(self):
+        report_at, _ = self.step("`python -m llmmanager report`")
+        id_at, _ = self.step("is the run id of this run")
+        check_at, check = self.step("older run")
+        summary_at, _ = self.step("report summary in Korean")
+        self.assertTrue(id_at < report_at < check_at < summary_at, self.steps())
+        self.assertIn("step %d" % id_at, check)
+        self.assertIn("stop", check)
+
+    def test_summary_gives_all_four_counts_of_the_report(self):
+        _, counts = self.step("counts")
+        for word in ("passed", "failed", "skipped", "error"):
+            self.assertIn(word, counts)
+
     def test_body_rules(self):
         body = self.content.split("---", 2)[2]
         self.assertIn("Korean", body)

@@ -13,9 +13,12 @@ from typing import Any, Dict, List, Optional
 
 from llmmanager.contracts import (
     AGENT_REVIEWER,
+    STATUS_ERROR,
     STATUS_FAILED,
     STATUS_PASSED,
     STRATEGY_VOTE,
+    CheckItem,
+    CheckReport,
     EngineResult,
     RunContext,
     Task,
@@ -92,6 +95,23 @@ class VoteTestCase(unittest.TestCase):
         self.workdir.mkdir()
         self.run_dir = root / "run"
         self.task_dir = self.run_dir / "tasks" / "q1"  # not created: the strategy must create it
+        self.checker_calls: List[Path] = []
+        self.failing_checks: List[str] = []
+        self.checker_raises: Optional[Exception] = None
+
+    def checker(self, task: Task, workdir: Path) -> CheckReport:
+        """Deliverables are looked up in the folder; a command fails when it is in ``failing_checks``."""
+        self.checker_calls.append(Path(workdir))
+        if self.checker_raises is not None:
+            raise self.checker_raises
+        items = []
+        for name in task.deliverables:
+            found = (Path(workdir) / name).is_file()
+            items.append(CheckItem("deliverable", name, found, "" if found else "missing"))
+        for command in task.checks:
+            failing = command in self.failing_checks
+            items.append(CheckItem("command", command, not failing, "exit code 1" if failing else ""))
+        return CheckReport(items)
 
     def make_task(self, **fields: Any) -> Task:
         values: Dict[str, Any] = dict(
@@ -105,9 +125,6 @@ class VoteTestCase(unittest.TestCase):
         return Task(**values)
 
     def make_ctx(self, engine: FakeEngine, limits: Optional[Dict[str, Any]] = None) -> RunContext:
-        def checker(task, workdir):
-            raise AssertionError("vote must not run checks")
-
         def reviewer(task, model_alias, workdir, log_dir):
             raise AssertionError("vote must not call the cross-reviewer")
 
@@ -116,7 +133,7 @@ class VoteTestCase(unittest.TestCase):
             engine=engine,
             run_id="20261130-120000",
             run_dir=self.run_dir,
-            checker=checker,
+            checker=self.checker,
             reviewer=reviewer,
             git_for=lambda path: None,
             log=lambda line: None,
@@ -484,15 +501,85 @@ class VoteFilesTest(VoteTestCase):
         self.run_vote([reply("yes"), reply("no"), reply("maybe")], task)
         self.assertEqual(list(self.workdir.iterdir()), [])
 
-    def test_several_deliverables_are_not_written(self) -> None:
+    def test_several_deliverables_are_not_written_so_the_task_fails(self) -> None:
+        # One answer cannot fill two files, and a listed file that is missing never passes.
         task = self.make_task(deliverables=["a.txt", "b.txt"])
         result, _ = self.run_vote([reply("yes")] * 3, task)
-        self.assertEqual(result.status, STATUS_PASSED)
+        self.assertEqual(result.status, STATUS_FAILED)
+        self.assertEqual(result.reason, "deliverable check failed: a.txt")
+        self.assertEqual(result.extra["answer"], "yes")
         self.assertEqual(list(self.workdir.iterdir()), [])
 
     def test_no_deliverable_leaves_the_work_folder_alone(self) -> None:
         self.run_vote([reply("yes")] * 3)
         self.assertEqual(list(self.workdir.iterdir()), [])
+
+
+class VoteChecksTest(VoteTestCase):
+    """An agreed answer does not waive the task's Checks and Deliverables (design 5.6)."""
+
+    CHECK = "python verify_answer.py"
+
+    def test_failing_check_fails_the_task_although_the_samples_agree(self) -> None:
+        self.failing_checks = [self.CHECK]
+        task = self.make_task(deliverables=["verdict.txt"], checks=[self.CHECK])
+        result, _ = self.run_vote([reply("yes")] * 3, task)
+
+        self.assertEqual(result.status, STATUS_FAILED)
+        self.assertEqual(result.reason, "command check failed: %s" % self.CHECK)
+        # The samples did agree: this is not a question for a human to settle.
+        self.assertEqual(result.extra["answer"], "yes")
+        self.assertNotIn("needs_human", result.extra)
+        self.assertEqual(self.checker_calls, [self.workdir])
+        self.assertEqual([a.checks_ok for a in result.attempts], [False, False, False])
+        checks_text = (self.task_dir / "checks.txt").read_text(encoding="utf-8")
+        self.assertIn("[PASS] deliverable: verdict.txt", checks_text)
+        self.assertIn("[FAIL] command: %s" % self.CHECK, checks_text)
+        text = self.answer_md()
+        self.assertIn("## 검사", text)
+        self.assertIn("[FAIL] command: %s" % self.CHECK, text)
+
+    def test_checks_run_after_the_answer_is_written_and_pass_the_task(self) -> None:
+        task = self.make_task(deliverables=["verdict.txt"], checks=[self.CHECK])
+        result, _ = self.run_vote([reply("yes"), reply("no"), reply("yes")], task)
+
+        # The fake checker looks the deliverable up, so it ran after the answer was written.
+        self.assertEqual(result.status, STATUS_PASSED)
+        self.assertEqual(result.reason, "")
+        self.assertEqual(self.checker_calls, [self.workdir])
+        # Recorded on the samples whose answer was checked.
+        self.assertEqual([a.checks_ok for a in result.attempts], [True, None, True])
+        self.assertIn("[PASS] command: %s" % self.CHECK, (self.task_dir / "checks.txt").read_text(encoding="utf-8"))
+        self.assertNotIn("## 검사", self.answer_md())
+
+    def test_checks_alone_are_run_too(self) -> None:
+        self.failing_checks = [self.CHECK]
+        result, _ = self.run_vote([reply("yes")] * 3, self.make_task(criteria=[], checks=[self.CHECK]))
+        self.assertEqual(result.status, STATUS_FAILED)
+        self.assertEqual(result.reason, "command check failed: %s" % self.CHECK)
+
+    def test_task_with_criteria_only_runs_no_checks(self) -> None:
+        result, _ = self.run_vote([reply("yes")] * 3)
+        self.assertEqual(result.status, STATUS_PASSED)
+        self.assertEqual(self.checker_calls, [])
+        self.assertEqual([a.checks_ok for a in result.attempts], [None, None, None])
+        self.assertFalse((self.task_dir / "checks.txt").exists())
+
+    def test_checks_are_not_run_without_agreement(self) -> None:
+        task = self.make_task(deliverables=["verdict.txt"], checks=[self.CHECK])
+        result, _ = self.run_vote([reply("yes"), reply("no"), reply("maybe")], task)
+        self.assertEqual(result.status, STATUS_FAILED)
+        self.assertEqual(result.reason, "no agreement")
+        self.assertEqual(self.checker_calls, [])
+
+    def test_checker_that_breaks_is_an_error_not_a_pass(self) -> None:
+        self.checker_raises = RuntimeError("checker blew up")
+        task = self.make_task(checks=[self.CHECK])
+        result, _ = self.run_vote([reply("yes")] * 3, task)
+        self.assertEqual(result.status, STATUS_ERROR)
+        self.assertIn("checker blew up", result.reason)
+        self.assertEqual(result.extra["answer"], "yes")
+        self.assertTrue((self.task_dir / "answer.md").is_file())
 
 
 if __name__ == "__main__":

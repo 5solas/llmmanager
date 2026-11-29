@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 from llmmanager.contracts import AGENT_PLANNER, EngineResult, Task
-from llmmanager.errors import TaskFileError
+from llmmanager.errors import LlmManagerError, TaskFileError
 from llmmanager.planner import PlanOutcome, build_plan_prompt, plan_request
 from tests.support import make_site
 
@@ -65,6 +65,17 @@ class PlanRequestFilesTest(PlannerTestCase):
         self.assertFalse(self.draft.exists())
         self.plan(FakeEngine(self.draft))
         self.assertTrue(self.draft.is_dir())
+
+    def test_queue_folder_that_cannot_be_created_is_a_one_line_error_before_the_planner_runs(self):
+        self.queue.write_bytes(b"a file where the folder should be")
+        engine = FakeEngine(self.draft)
+        with self.assertRaises(LlmManagerError) as caught:
+            self.plan(engine)
+        message = str(caught.exception)
+        self.assertNotIn("\n", message)
+        for part in ("cannot create queue folder", str(self.queue), "queue_dir"):
+            self.assertIn(part, message)
+        self.assertEqual(engine.calls, [])
 
     def test_valid_new_files_are_listed_in_file_name_order(self):
         engine = FakeEngine(self.draft, {"002-docs.md": VALID, "001-retry.md": VALID})

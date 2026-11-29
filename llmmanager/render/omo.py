@@ -78,6 +78,11 @@ def _note(managed: Dict[str, Any]) -> str:
     ]
     if "reasoning" in managed["agents"]["plan-reviewer"]:
         parts.append("`reasoning` 값 \"high\"는 문서의 범위(off~max) 안의 값으로 넣었고 스키마의 허용 목록은 확인하지 못했습니다.")
+    # Only `models` is managed, and the merge keeps keys it does not manage.
+    parts.append(
+        "기존 `omo.jsonc`의 에이전트·카테고리 항목에 예전에 넣은 `model` 키가 설치 후에도 남아 있으면 직접 지웁니다. "
+        "`model`과 `models`가 함께 있을 때 어느 쪽이 쓰이는지 문서에 없습니다."
+    )
     return " ".join(parts)
 
 

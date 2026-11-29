@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -139,12 +140,16 @@ class _FakeRunner:
         has_hermes: bool = True,
         has_omo: bool = True,
         refuse_keys: Sequence[str] = (),
+        refuse_unset_keys: Sequence[str] = (),
+        timeout_unset_keys: Sequence[str] = (),
         hermes_check_stdout: str = "hermes config OK",
         omo_check_stdout: str = "omo models OK",
     ) -> None:
         self.has_hermes = has_hermes
         self.has_omo = has_omo
         self.refuse_keys = set(refuse_keys)
+        self.refuse_unset_keys = set(refuse_unset_keys)
+        self.timeout_unset_keys = set(timeout_unset_keys)
         self.hermes_check_stdout = hermes_check_stdout
         self.omo_check_stdout = omo_check_stdout
         self.calls: List[List[str]] = []
@@ -174,6 +179,13 @@ class _FakeRunner:
                 if key in self.refuse_keys:
                     return ProcResult(argv, 1, "", "refused key: %s" % key, 0.01)
                 return ProcResult(argv, 0, "set %s" % key, "", 0.01)
+            if argv[1:3] == ["config", "unset"]:
+                key = argv[3]
+                if key in self.timeout_unset_keys:
+                    return ProcResult(argv, None, "", "", 30.0, timed_out=True)
+                if key in self.refuse_unset_keys:
+                    return ProcResult(argv, 1, "", "cannot unset key: %s" % key, 0.01)
+                return ProcResult(argv, 0, "unset %s" % key, "", 0.01)
             if argv[1:3] == ["config", "check"]:
                 return ProcResult(argv, 0, self.hermes_check_stdout, "", 0.01)
         if exe == "omo":
@@ -689,6 +701,284 @@ class TestInstallApply(unittest.TestCase):
             self.assertEqual(bad_code, 1)
             self.assertIn("NOT installed", bad_out.getvalue())
             self.assertNotIn("already up to date", bad_out.getvalue())
+
+    # ---- restore keeps a copy of what it overwrites or deletes ---------------------------
+
+    def test_restore_command_saves_current_files_first_and_can_be_undone(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            self._create_tool_dirs(home)
+            env = {HOME_ENV: str(home)}
+            site = make_site()
+            oc_cfg = home / ".config" / "opencode" / "opencode.jsonc"
+            omo_cfg = home / ".omo" / "omo.jsonc"
+            pre_install_bytes = b'{"theme": "nord"}\n'
+            oc_cfg.write_bytes(pre_install_bytes)
+            backups_root = home / ".llmmanager" / "backups"
+
+            artifacts = _make_artifacts(site)
+            install_cmd.execute_install(
+                site, renderer=lambda s: artifacts, run=_FakeRunner(), env=env, out=io.StringIO()
+            )
+
+            # The user keeps editing after the install: one file that existed before, one the install created.
+            oc_data = jsonc.loads(oc_cfg.read_text(encoding="utf-8"))
+            oc_data["provider"] = {"added_after_install": {}}
+            oc_edited = jsonc.dumps(oc_data).encode("utf-8")
+            oc_cfg.write_bytes(oc_edited)
+            omo_data = jsonc.loads(omo_cfg.read_text(encoding="utf-8"))
+            omo_data["mcp"] = {"user_added_after_install": True}
+            omo_edited = jsonc.dumps(omo_data).encode("utf-8")
+            omo_cfg.write_bytes(omo_edited)
+
+            install_backups = list_backups(backups_root)
+            self.assertEqual(len(install_backups), 1)
+
+            out = io.StringIO()
+            self.assertEqual(restore_cmd.execute_restore(site, env=env, out=out), 0)
+            self.assertEqual(oc_cfg.read_bytes(), pre_install_bytes)
+            self.assertFalse(omo_cfg.exists())
+
+            # The edits are not lost: a pre-restore backup holds them and the output names it.
+            after = list_backups(backups_root)
+            self.assertEqual(len(after), 2)
+            safety = [name for name in after if name not in install_backups]
+            self.assertEqual(len(safety), 1)
+            self.assertIn("pre-restore", safety[0])
+            self.assertIn(safety[0], out.getvalue())
+            copies = [p.read_bytes() for p in (backups_root / safety[0]).rglob("*") if p.is_file()]
+            self.assertIn(oc_edited, copies)
+            self.assertIn(omo_edited, copies)
+
+            # A deleted file is reported as removed, an overwritten one as restored.
+            lines = out.getvalue().splitlines()
+            self.assertTrue(any("removed" in line and "omo.jsonc" in line for line in lines), out.getvalue())
+            self.assertTrue(any("restored" in line and "opencode.jsonc" in line for line in lines), out.getvalue())
+            self.assertFalse(any("restored" in line and "omo.jsonc" in line for line in lines), out.getvalue())
+
+            # A second plain restore still means "the latest install backup", not "undo the restore".
+            self.assertEqual(restore_cmd.execute_restore(site, env=env, out=io.StringIO()), 0)
+            self.assertEqual(oc_cfg.read_bytes(), pre_install_bytes)
+            self.assertFalse(omo_cfg.exists())
+
+            # Naming the pre-restore backup undoes the restore.
+            self.assertEqual(
+                restore_cmd.execute_restore(site, backup_name=safety[0], env=env, out=io.StringIO()), 0
+            )
+            self.assertEqual(oc_cfg.read_bytes(), oc_edited)
+            self.assertEqual(omo_cfg.read_bytes(), omo_edited)
+
+    def test_restore_default_fails_clearly_when_only_pre_restore_backups_remain(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            self._create_tool_dirs(home)
+            env = {HOME_ENV: str(home)}
+            site = make_site()
+            artifacts = _make_artifacts(site)
+            install_cmd.execute_install(
+                site, only=["skills"], renderer=lambda s: artifacts, run=_FakeRunner(), env=env, out=io.StringIO()
+            )
+            backups_root = home / ".llmmanager" / "backups"
+            install_backup = list_backups(backups_root)[0]
+            restore_cmd.execute_restore(site, env=env, out=io.StringIO())
+
+            shutil.rmtree(str(backups_root / install_backup))
+            with self.assertRaises(InstallError) as caught:
+                restore_cmd.execute_restore(site, env=env, out=io.StringIO())
+            self.assertIn("--backup", str(caught.exception))
+
+    # ---- a config that exists under the other valid file name ----------------------------
+
+    def test_existing_json_config_under_other_extension_is_not_shadowed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            self._create_tool_dirs(home)
+            env = {HOME_ENV: str(home)}
+            site = make_site()
+            omo_json = home / ".omo" / "omo.json"
+            omo_bytes = b'{"disabled_skills": ["x"], "task": {"max_depth": 3}}\n'
+            omo_json.write_bytes(omo_bytes)
+            oc_json = home / ".config" / "opencode" / "opencode.json"
+            oc_bytes = b'{"theme": "nord"}\n'
+            oc_json.write_bytes(oc_bytes)
+
+            artifacts = _make_artifacts(site)
+            plan = plan_install(site, artifacts, env=env)
+            self.assertNotIn("[merge:new]", plan.describe())
+            skips = {a.dest.name: a.reason for a in plan.actions if a.kind == "skip" and a.dest is not None}
+            self.assertIn("omo.jsonc", skips)
+            self.assertIn(str(omo_json.resolve()), skips["omo.jsonc"])
+            self.assertNotIn("paths.", skips["omo.jsonc"])
+            self.assertIn("opencode.jsonc", skips)
+            self.assertIn(str(oc_json.resolve()), skips["opencode.jsonc"])
+            self.assertIn("paths.opencode_config", skips["opencode.jsonc"])
+
+            res = apply_install(plan, run=_FakeRunner())
+            self.assertFalse((home / ".omo" / "omo.jsonc").exists())
+            self.assertFalse((home / ".config" / "opencode" / "opencode.jsonc").exists())
+            self.assertEqual(omo_json.read_bytes(), omo_bytes)
+            self.assertEqual(oc_json.read_bytes(), oc_bytes)
+            self.assertTrue(any("omo.jsonc" in target for target, _ in res.skipped))
+            # The rest of the install still happens.
+            self.assertTrue((home / ".config" / "opencode" / "llmm-protocol.md").is_file())
+
+    def test_json_config_at_other_extension_is_merged_when_the_site_points_at_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            self._create_tool_dirs(home)
+            env = {HOME_ENV: str(home)}
+            site = make_site({"paths": {"opencode_config": "~/.config/opencode/opencode.json"}})
+            oc_json = home / ".config" / "opencode" / "opencode.json"
+            oc_json.write_bytes(b'{"theme": "nord"}\n')
+            # A sibling with the other name must not block the file the site names.
+            (home / ".config" / "opencode" / "opencode.jsonc").write_bytes(b'{"other": 1}\n')
+
+            apply_install(plan_install(site, _make_artifacts(site), only=["opencode"], env=env), run=_FakeRunner())
+            merged = jsonc.loads(oc_json.read_text(encoding="utf-8"))
+            self.assertEqual(merged["theme"], "nord")
+            self.assertEqual(merged["model"], "corp/strong")
+
+    # ---- Hermes keys that are no longer generated ---------------------------------------
+
+    def _hermes_artifacts(self, site: Site, settings: List[HermesSetting]) -> List[Artifact]:
+        artifacts = _make_artifacts(site)
+        for artifact in artifacts:
+            if artifact.kind == KIND_HERMES_SET:
+                artifact.managed = list(settings)
+        return artifacts
+
+    def _manifest_hermes_keys(self, home: Path) -> Dict[str, Any]:
+        data = json.loads((home / ".llmmanager" / "manifest.json").read_text(encoding="utf-8"))
+        return data["hermes_keys"]
+
+    def test_hermes_key_no_longer_generated_is_unset_and_leaves_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            self._create_tool_dirs(home)
+            env = {HOME_ENV: str(home)}
+            site = make_site()
+            runner = _FakeRunner()
+            base = [HermesSetting("model.default", "nemotron"), HermesSetting("compression.enabled", True)]
+            v1 = self._hermes_artifacts(
+                site,
+                base
+                + [
+                    HermesSetting("auxiliary.compression.model", "gemma"),
+                    HermesSetting("auxiliary.compression.base_url", "http://fast:9000/v1"),
+                ],
+            )
+            apply_install(plan_install(site, v1, only=["hermes"], env=env), run=runner)
+            self.assertIn("auxiliary.compression.model", self._manifest_hermes_keys(home))
+
+            v2 = self._hermes_artifacts(site, base)
+            plan2 = plan_install(site, v2, only=["hermes"], env=env)
+            self.assertTrue(plan2.has_changes)
+            described = plan2.describe()
+            self.assertIn("unset auxiliary.compression.model", described)
+            self.assertIn("unset auxiliary.compression.base_url", described)
+
+            calls_before = len(runner.calls)
+            out = io.StringIO()
+            code = install_cmd.execute_install(
+                site, only=["hermes"], renderer=lambda s: v2, run=runner, env=env, out=out
+            )
+            self.assertEqual(code, 0)
+            new_calls = runner.calls[calls_before:]
+            self.assertIn(["hermes", "config", "unset", "auxiliary.compression.model"], new_calls)
+            self.assertIn(["hermes", "config", "unset", "auxiliary.compression.base_url"], new_calls)
+            self.assertFalse(any(argv[1:3] == ["config", "set"] for argv in new_calls))
+            self.assertIn(["hermes", "config", "check"], new_calls)
+            self.assertIn("unset auxiliary.compression.model", out.getvalue())
+            self.assertNotIn("up to date", out.getvalue())
+            self.assertEqual(sorted(self._manifest_hermes_keys(home)), ["compression.enabled", "model.default"])
+
+            # The third install is a no-op again.
+            self.assertFalse(plan_install(site, v2, only=["hermes"], env=env).has_changes)
+
+    def test_hermes_dropped_key_is_unset_before_new_keys_are_set(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            self._create_tool_dirs(home)
+            env = {HOME_ENV: str(home)}
+            site = make_site()
+            runner = _FakeRunner()
+            v1 = self._hermes_artifacts(site, [HermesSetting("model", "nemotron")])
+            apply_install(plan_install(site, v1, only=["hermes"], env=env), run=runner)
+            calls_before = len(runner.calls)
+
+            v2 = self._hermes_artifacts(site, [HermesSetting("model.default", "nemotron")])
+            apply_install(plan_install(site, v2, only=["hermes"], env=env), run=runner)
+            config_calls = [argv[2:4] for argv in runner.calls[calls_before:] if argv[1:2] == ["config"]]
+            self.assertEqual(config_calls[:2], [["unset", "model"], ["set", "model.default"]])
+
+    def test_hermes_refused_unset_is_reported_for_manual_removal(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            self._create_tool_dirs(home)
+            env = {HOME_ENV: str(home)}
+            site = make_site()
+            base = [HermesSetting("model.default", "nemotron")]
+            v1 = self._hermes_artifacts(site, base + [HermesSetting("providers.corpB.base_url", "http://b/v1")])
+            apply_install(plan_install(site, v1, only=["hermes"], env=env), run=_FakeRunner())
+
+            v2 = self._hermes_artifacts(site, base)
+            runner = _FakeRunner(refuse_unset_keys=["providers.corpB.base_url"])
+            res = apply_install(plan_install(site, v2, only=["hermes"], env=env), run=runner)
+            reasons = [reason for target, reason in res.skipped if target == "providers.corpB.base_url"]
+            self.assertEqual(len(reasons), 1)
+            self.assertIn("by hand", reasons[0])
+            self.assertIn("config.yaml", reasons[0])
+            self.assertIn("could not unset providers.corpB.base_url", res.format_summary())
+            # Hermes answered and the user was told: the key is no longer tracked, so it is not retried forever.
+            self.assertEqual(sorted(self._manifest_hermes_keys(home)), ["model.default"])
+            self.assertFalse(plan_install(site, v2, only=["hermes"], env=env).has_changes)
+
+    def test_hermes_unset_that_did_not_run_is_retried_on_the_next_install(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            self._create_tool_dirs(home)
+            env = {HOME_ENV: str(home)}
+            site = make_site()
+            base = [HermesSetting("model.default", "nemotron")]
+            v1 = self._hermes_artifacts(site, base + [HermesSetting("old.key", "x")])
+            apply_install(plan_install(site, v1, only=["hermes"], env=env), run=_FakeRunner())
+            v2 = self._hermes_artifacts(site, base)
+
+            # hermes missing: nothing is unset, the user is told which key to remove, the key stays tracked.
+            res_missing = apply_install(
+                plan_install(site, v2, only=["hermes"], env=env), run=_FakeRunner(has_hermes=False)
+            )
+            self.assertTrue(any("old.key" in reason and "by hand" in reason for _, reason in res_missing.skipped))
+            self.assertIn("old.key", self._manifest_hermes_keys(home))
+
+            # hermes timed out: same.
+            res_timeout = apply_install(
+                plan_install(site, v2, only=["hermes"], env=env), run=_FakeRunner(timeout_unset_keys=["old.key"])
+            )
+            self.assertTrue(any(target == "old.key" for target, _ in res_timeout.skipped))
+            self.assertIn("old.key", self._manifest_hermes_keys(home))
+
+            # hermes works again: the key is unset and forgotten.
+            runner = _FakeRunner()
+            apply_install(plan_install(site, v2, only=["hermes"], env=env), run=runner)
+            self.assertIn(["hermes", "config", "unset", "old.key"], runner.calls)
+            self.assertNotIn("old.key", self._manifest_hermes_keys(home))
+
+    def test_hermes_keys_are_not_unset_when_hermes_is_not_selected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            self._create_tool_dirs(home)
+            env = {HOME_ENV: str(home)}
+            site = make_site()
+            base = [HermesSetting("model.default", "nemotron")]
+            v1 = self._hermes_artifacts(site, base + [HermesSetting("old.key", "x")])
+            apply_install(plan_install(site, v1, env=env), run=_FakeRunner())
+
+            runner = _FakeRunner()
+            v2 = self._hermes_artifacts(site, base)
+            apply_install(plan_install(site, v2, only=["opencode"], env=env), run=runner)
+            self.assertFalse(any(argv[:1] == ["hermes"] for argv in runner.calls))
+            self.assertIn("old.key", self._manifest_hermes_keys(home))
 
 
 if __name__ == "__main__":

@@ -23,6 +23,10 @@ from llmmanager.site import expand_path
 
 _PLAIN_CRITERION = "The result fully addresses the request"
 _INVALID_ID_CHARS = re.compile(r"[^A-Za-z0-9._-]+")
+_SECTION_HEADING = re.compile(r"^##[ \t]+(.*\S)", re.MULTILINE)
+# Headings that mark a text as a task file (as taskfile reads them: lower case, spaces removed).
+# "Context" is left out: a plain request may well have such a heading.
+_TASK_HEADINGS = frozenset(("goal", "목표", "deliverables", "산출물", "checks", "검사", "criteria", "완료기준"))
 
 
 class _SingleTaskQueue:
@@ -46,8 +50,18 @@ class _SingleTaskQueue:
 
 
 def _derive_task_id(path: Path) -> str:
+    """A task id made from the file name: what an id cannot hold becomes ``-``."""
     cleaned = _INVALID_ID_CHARS.sub("-", path.stem).strip(".")
-    return cleaned or "task"
+    return cleaned if cleaned.strip("-") else "task"
+
+
+def _looks_like_task_file(text: str) -> bool:
+    """True for text with frontmatter or a task section heading: its mistakes are reported, never hidden."""
+    first_line = next((line.strip() for line in text.splitlines() if line.strip()), "")
+    if first_line == "---":
+        return True
+    names = ("".join(found.group(1).split()).rstrip(":").casefold() for found in _SECTION_HEADING.finditer(text))
+    return any(name in _TASK_HEADINGS for name in names)
 
 
 def _load_task_or_request(path: Path) -> Task:
@@ -60,19 +74,28 @@ def _load_task_or_request(path: Path) -> Task:
     except UnicodeDecodeError:
         raise LlmManagerError("file is not valid UTF-8 text: %s" % path)
 
+    # A file without an ``id:`` line takes its id from the file name. A name an id cannot hold
+    # (a space, Korean) is cleaned first; it must not turn a task file into a plain request.
+    task_id = _derive_task_id(path)
+    named = path if task_id == path.stem else path.with_name(task_id + ".md")
     try:
-        return taskfile.parse_task(text, path)
-    except TaskFileError:
+        task = taskfile.parse_task(text, named)
+    except TaskFileError as exc:
+        if _looks_like_task_file(text):
+            # Wrapping it as a request would drop its checks, deliverables and work folder without a word.
+            raise TaskFileError(str(exc).replace(str(named), str(path), 1))
         if not text.strip():
             raise LlmManagerError("request file is empty: %s" % path)
         return Task(
-            id=_derive_task_id(path),
+            id=task_id,
             title=path.stem,
             goal=text.strip(),
             criteria=[_PLAIN_CRITERION],
             path=path,
             raw=text,
         )
+    task.path = path
+    return task
 
 
 def _apply_overrides(task: Task, strategy_name: str, args: argparse.Namespace) -> None:
@@ -112,9 +135,18 @@ def _print_result(result: TaskResult) -> None:
         print("branch: %s" % result.branch)
 
 
+def _changes_files(task: Task) -> bool:
+    """True when the strategy may write into the work folder, so the git safety rules of a run apply."""
+    if task.strategy in (STRATEGY_COMPETE, STRATEGY_REFINE):
+        return True
+    # vote writes the adopted answer into the task's deliverable; panel only reviews here (review_only).
+    return task.strategy == STRATEGY_VOTE and bool(task.deliverables)
+
+
 def _run_strategy(strategy_name: str, args: argparse.Namespace) -> int:
     site = site_from_args(args)
-    task = _load_task_or_request(Path(args.task))
+    task_file = Path(args.task)
+    task = _load_task_or_request(task_file)
     _apply_overrides(task, strategy_name, args)
 
     cwd = Path.cwd()
@@ -126,12 +158,14 @@ def _run_strategy(strategy_name: str, args: argparse.Namespace) -> int:
     else:
         workdir = cwd.resolve()
 
+    # For every strategy, before the run folder is made: nothing this command writes into the work
+    # repository (D2) or was handed as input there may count as the user's uncommitted change.
+    wiring.prepare_repositories([workdir], queue_dir, runs_dir, log=print, inputs=[task_file, Path(args.site)])
     run_dir = runstate.new_run_dir(runs_dir, adhoc=True)
     ctx = wiring.build_context(site, run_dir.path, run_dir.run_id, log=print)
 
-    if strategy_name in (STRATEGY_COMPETE, STRATEGY_REFINE):
+    if _changes_files(task):
         task.workdir = workdir
-        wiring.prepare_repositories([workdir], queue_dir, runs_dir, log=print)
         results = runner.run_queue(
             ctx,
             _SingleTaskQueue(task),
@@ -155,6 +189,7 @@ def _run_strategy(strategy_name: str, args: argparse.Namespace) -> int:
         )
 
     _print_result(result)
+    print("run: %s" % run_dir.run_id)
     return EXIT_OK if result.status == STATUS_PASSED else EXIT_FAILED
 
 

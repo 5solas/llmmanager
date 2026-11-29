@@ -3,6 +3,7 @@
 llmmanager 대기열을 Hermes가 밤마다 돌리게 하는 방법이다.
 Hermes는 `llmmanager-run` 스킬에 따라 `python -m llmmanager run`과 `python -m llmmanager report`만 실행하고,
 보고서를 요약해 전달한다. 작업 파일을 고치거나 직접 재시도하지 않는다.
+준비된 작업이 없거나 실행이 시작되지 못한 날에는 보고서를 요약하지 않고 그 사실만 전한다. 이전 실행의 결과를 그날 결과로 전하지 않는다.
 
 ## 준비
 

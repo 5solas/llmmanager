@@ -78,6 +78,19 @@ def _minimal_subprocess_run(
     )
 
 
+# What llmmanager.proc.run reports for an argument a .cmd/.bat file cannot receive.
+_LINE_BREAK_ERROR = "cannot start opencode: argument %d has a line break, which a .cmd/.bat file cannot receive"
+
+SHIM_NAME = "llmm-fake-agent"
+
+
+def _install_fake_agent_shim(folder: Path) -> None:
+    """Install the fake agent in ``folder`` the way npm installs a tool on Windows: a .cmd shim."""
+    folder.mkdir(parents=True, exist_ok=True)
+    shim = '@echo off\r\n"%LLMM_TEST_PYTHON%" "%LLMM_TEST_FAKE_AGENT%" %*\r\n'
+    (folder / (SHIM_NAME + ".cmd")).write_bytes(shim.encode("ascii"))
+
+
 def _get_real_runner():
     try:
         from llmmanager.proc import run as proc_run
@@ -363,6 +376,161 @@ class EngineRunAgentTest(unittest.TestCase):
             self.assertTrue(result.ok)
             self.assertEqual(recorded["cmd"][2], str((log_dir / "brief.md").resolve()))
             self.assertEqual(recorded["cmd"][4], "Inline brief text")
+
+    def _inline_site(self):
+        return make_site({"engines": {"opencode": {"prompt_mode": "inline", "output": "text"}}})
+
+    def test_inline_brief_a_batch_file_cannot_receive_is_sent_as_file_reference(self):
+        calls: List[List[str]] = []
+
+        def shim_run(cmd, *, cwd=None, timeout=None, env=None, shell=False, input_text=None):
+            calls.append(list(cmd))
+            for number, arg in enumerate(list(cmd)[1:], 1):
+                if "\n" in arg or "\r" in arg:
+                    return ProcResult(
+                        argv=list(cmd),
+                        returncode=None,
+                        stdout="",
+                        stderr="",
+                        duration_s=0.0,
+                        error=_LINE_BREAK_ERROR % number,
+                    )
+            return ProcResult(argv=list(cmd), returncode=0, stdout="DONE\n", stderr="", duration_s=0.1)
+
+        engine = Engine(self._inline_site(), run=shim_run)
+        brief = "Step one.\nStep two.\nDONE\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log_dir = root / "logs"
+            with self.assertLogs("llmmanager.engine", level="WARNING") as captured:
+                result = engine.run_agent(
+                    agent=AGENT_WORKER,
+                    model_alias="strong",
+                    prompt=brief,
+                    workdir=root,
+                    timeout_s=30,
+                    log_dir=log_dir,
+                )
+                second = engine.run_agent(
+                    agent=AGENT_WORKER,
+                    model_alias="strong",
+                    prompt=brief,
+                    workdir=root,
+                    timeout_s=30,
+                    log_dir=root / "logs-2",
+                )
+
+            brief_path = (log_dir / "brief.md").resolve()
+            self.assertTrue(result.ok, result)
+            self.assertEqual(result.error, "")
+            self.assertEqual(result.text, "DONE")
+            self.assertEqual(len(calls), 4)
+            self.assertEqual(calls[0][-1], brief)
+            self.assertEqual(calls[1][-1], file_reference_prompt(brief_path))
+            self.assertEqual(result.argv, calls[1])
+            self.assertEqual(brief_path.read_text(encoding="utf-8"), brief)
+
+            command_log = json.loads((log_dir / "command.json").read_text(encoding="utf-8"))
+            self.assertEqual(command_log["argv"], calls[1])
+            self.assertIn("file reference", command_log["note"])
+
+            self.assertTrue(second.ok, second)
+            # Said once per engine, not once per call.
+            self.assertEqual(len(captured.records), 1)
+            message = captured.records[0].getMessage()
+            self.assertIn("file reference", message)
+            self.assertIn("prompt_mode", message)
+            message.encode("ascii")
+
+    def test_inline_fallback_without_log_dir_reads_the_brief_during_the_run(self):
+        seen: List[str] = []
+
+        def shim_run(cmd, *, cwd=None, timeout=None, env=None, shell=False, input_text=None):
+            prompt_arg = list(cmd)[-1]
+            if "\n" in prompt_arg:
+                return ProcResult(
+                    argv=list(cmd),
+                    returncode=None,
+                    stdout="",
+                    stderr="",
+                    duration_s=0.0,
+                    error=_LINE_BREAK_ERROR % (len(cmd) - 1),
+                )
+            path_str = prompt_arg.split("Read the file ", 1)[1].split(" completely", 1)[0]
+            seen.append(Path(path_str).read_text(encoding="utf-8"))
+            return ProcResult(argv=list(cmd), returncode=0, stdout="ok\n", stderr="", duration_s=0.1)
+
+        engine = Engine(self._inline_site(), run=shim_run)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertLogs("llmmanager.engine", level="WARNING"):
+                result = engine.run_agent(
+                    agent=AGENT_REVIEWER,
+                    model_alias="fast",
+                    prompt="Line one.\nLine two.",
+                    workdir=Path(tmp),
+                    timeout_s=30,
+                )
+        self.assertTrue(result.ok, result)
+        self.assertEqual(seen, ["Line one.\nLine two."])
+
+    def test_inline_start_failure_for_another_reason_is_not_run_again(self):
+        calls: List[List[str]] = []
+
+        def missing_run(cmd, *, cwd=None, timeout=None, env=None, shell=False, input_text=None):
+            calls.append(list(cmd))
+            return ProcResult(
+                argv=list(cmd),
+                returncode=None,
+                stdout="",
+                stderr="",
+                duration_s=0.0,
+                error="command not found: opencode",
+            )
+
+        engine = Engine(self._inline_site(), run=missing_run)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result = engine.run_agent(
+                agent=AGENT_WORKER,
+                model_alias="strong",
+                prompt="Step one.\nStep two.\n",
+                workdir=root,
+                timeout_s=30,
+                log_dir=root / "logs",
+            )
+            command_log = json.loads((root / "logs" / "command.json").read_text(encoding="utf-8"))
+        self.assertFalse(result.ok)
+        self.assertEqual(result.error, "command not found: opencode")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][-1], "Step one.\nStep two.\n")
+        self.assertNotIn("note", command_log)
+
+    def test_file_reference_start_failure_is_not_run_again(self):
+        calls: List[List[str]] = []
+
+        def refusing_run(cmd, *, cwd=None, timeout=None, env=None, shell=False, input_text=None):
+            calls.append(list(cmd))
+            return ProcResult(
+                argv=list(cmd),
+                returncode=None,
+                stdout="",
+                stderr="",
+                duration_s=0.0,
+                error=_LINE_BREAK_ERROR % 2,
+            )
+
+        engine = Engine(make_site(), run=refusing_run)
+        with tempfile.TemporaryDirectory() as tmp:
+            result = engine.run_agent(
+                agent=AGENT_WORKER,
+                model_alias="strong",
+                prompt="Step one.\nStep two.\n",
+                workdir=Path(tmp),
+                timeout_s=30,
+            )
+        self.assertFalse(result.ok)
+        self.assertEqual(result.error, _LINE_BREAK_ERROR % 2)
+        self.assertEqual(len(calls), 1)
 
     def test_nonzero_exit_and_unparseable_output_fails_cleanly_with_raw_logs_saved(self):
         def fake_run(cmd, *, cwd=None, timeout=None, env=None, shell=False, input_text=None):
@@ -720,6 +888,73 @@ class FakeAgentRoundTripTest(unittest.TestCase):
             ]
             self.assertEqual(len(calls), 1)
             self.assertEqual(calls[0]["brief"], "검사: <foo> | bar? 한글")
+
+    @unittest.skipUnless(os.name == "nt", "only a .cmd/.bat shim cannot receive a line break")
+    def test_multi_line_brief_reaches_an_agent_installed_as_cmd_shim_in_both_prompt_modes(self):
+        from llmmanager.proc import run as proc_run
+
+        brief = "검사 task: 100% of <a&b> | \"quoted\"\nSecond line.\nDONE\n"
+        for prompt_mode in ("inline", "file-reference"):
+            with self.subTest(prompt_mode=prompt_mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                workdir = root / "work"
+                workdir.mkdir()
+                _install_fake_agent_shim(root / "bin")
+                scenario_path = root / "scenario.json"
+                scenario_path.write_text(
+                    json.dumps([{"copy_brief_to": "copied_brief.md", "say": "shim DONE"}]),
+                    encoding="utf-8",
+                )
+                command = [SHIM_NAME] + fake_agent.command()[2:]
+                site = make_site(
+                    {"engines": {"opencode": {"command": command, "prompt_mode": prompt_mode}}}
+                )
+                engine = Engine(site, run=proc_run)
+                env = {
+                    "PATH": str(root / "bin") + os.pathsep + os.environ.get("PATH", ""),
+                    "LLMM_TEST_PYTHON": sys.executable,
+                    "LLMM_TEST_FAKE_AGENT": str(Path(fake_agent.__file__).resolve()),
+                    "FAKE_AGENT_SCENARIO": str(scenario_path),
+                }
+                log_dir = root / "logs"
+                with mock.patch.dict(os.environ, env):
+                    if prompt_mode == "inline":
+                        with self.assertLogs("llmmanager.engine", level="WARNING"):
+                            result = engine.run_agent(
+                                agent=AGENT_WORKER,
+                                model_alias="strong",
+                                prompt=brief,
+                                workdir=workdir,
+                                timeout_s=60,
+                                log_dir=log_dir,
+                            )
+                    else:
+                        result = engine.run_agent(
+                            agent=AGENT_WORKER,
+                            model_alias="strong",
+                            prompt=brief,
+                            workdir=workdir,
+                            timeout_s=60,
+                            log_dir=log_dir,
+                        )
+
+                self.assertEqual(result.error, "")
+                self.assertTrue(result.ok, result)
+                self.assertEqual(result.text, "shim DONE")
+                self.assertEqual((workdir / "copied_brief.md").read_text(encoding="utf-8"), brief)
+                calls = [
+                    json.loads(line)
+                    for line in Path(str(scenario_path) + ".calls.jsonl")
+                    .read_text(encoding="utf-8")
+                    .splitlines()
+                    if line.strip()
+                ]
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0]["agent"], AGENT_WORKER)
+                self.assertEqual(calls[0]["brief"], brief)
+                self.assertEqual(
+                    calls[0]["prompt"], file_reference_prompt((log_dir / "brief.md").resolve())
+                )
 
     def test_fake_agent_concurrent_invocations_do_not_collide(self):
         runner = _get_real_runner()

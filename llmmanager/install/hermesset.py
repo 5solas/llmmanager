@@ -1,4 +1,4 @@
-"""Apply Hermes settings through ``hermes config set``."""
+"""Apply Hermes settings through ``hermes config set`` and remove dropped ones with ``hermes config unset``."""
 
 from __future__ import annotations
 
@@ -11,11 +11,12 @@ from llmmanager.contracts import HermesSetting, ProcResult, RunCommand
 
 @dataclass
 class SetResult:
-    """Outcome of a single ``hermes config set`` call."""
+    """Outcome of a single ``hermes config set`` or ``hermes config unset`` call."""
 
     key: str
     ok: bool
     message: str = ""
+    answered: bool = True  # False when hermes could not be started or timed out
 
 
 def format_value(value: Any) -> str:
@@ -40,6 +41,17 @@ def is_available(
     return not result.error and not result.timed_out
 
 
+def _outcome(key: str, result: ProcResult) -> SetResult:
+    if result.ok:
+        return SetResult(key=key, ok=True, message=result.stdout.strip())
+    if result.error:
+        return SetResult(key=key, ok=False, message=result.error, answered=False)
+    if result.timed_out:
+        return SetResult(key=key, ok=False, message="timed out", answered=False)
+    reason = result.stderr.strip() or result.stdout.strip() or ("exit code %s" % result.returncode)
+    return SetResult(key=key, ok=False, message=reason)
+
+
 def apply_settings(
     settings: Sequence[HermesSetting],
     run: RunCommand,
@@ -51,17 +63,21 @@ def apply_settings(
     outcomes: List[SetResult] = []
     for setting in settings:
         argv = [hermes_cmd, "config", "set", setting.key, format_value(setting.value)]
-        result = run(argv, timeout=30, env=env)
-        if result.ok:
-            outcomes.append(SetResult(key=setting.key, ok=True, message=result.stdout.strip()))
-        else:
-            if result.error:
-                reason = result.error
-            elif result.timed_out:
-                reason = "timed out"
-            else:
-                reason = result.stderr.strip() or result.stdout.strip() or ("exit code %s" % result.returncode)
-            outcomes.append(SetResult(key=setting.key, ok=False, message=reason))
+        outcomes.append(_outcome(setting.key, run(argv, timeout=30, env=env)))
+    return outcomes
+
+
+def unset_keys(
+    keys: Sequence[str],
+    run: RunCommand,
+    *,
+    hermes_cmd: str = "hermes",
+    env: Optional[Dict[str, str]] = None,
+) -> List[SetResult]:
+    """Run ``hermes config unset <key>`` for each key without stopping on refusal."""
+    outcomes: List[SetResult] = []
+    for key in keys:
+        outcomes.append(_outcome(key, run([hermes_cmd, "config", "unset", key], timeout=30, env=env)))
     return outcomes
 
 

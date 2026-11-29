@@ -8,9 +8,10 @@ import signal
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Set
 
 from llmmanager.contracts import (
     AGENT_REVIEWER,
@@ -129,6 +130,10 @@ class FakeGitState:
         # Per worktree root: the commit it is on, and the files of that commit when it is not the starting one.
         self.heads: Dict[Path, str] = {}
         self.committed: Dict[Path, Dict[str, str]] = {}
+        # What an interrupted earlier pass left: branches that exist, and the worktrees still registered on them.
+        self.branches: Set[str] = set()
+        self.stale_worktrees: Dict[Path, str] = {}
+        self.branch_of: Dict[Path, str] = {}  # the branch of every worktree added in this pass
 
     def named(self, name: str) -> List[tuple]:
         return [c for c in self.calls if c[0] == name]
@@ -163,9 +168,15 @@ class FakeGit:
 
     def add_worktree(self, path: Path, branch: str) -> Path:
         self.state.calls.append(("add_worktree", self.toplevel(), Path(path), branch))
-        if self.state.add_error_for and branch.endswith(self.state.add_error_for):
+        if self.state.add_error_for and self.state.add_error_for in branch:
             raise GitError("cannot add worktree %s" % path)
+        if branch in self.state.branches:
+            raise GitError("fatal: a branch named '%s' already exists" % branch)
+        if Path(path).exists():
+            raise GitError("fatal: '%s' already exists" % path)
         Path(path).mkdir(parents=True)
+        self.state.branches.add(branch)
+        self.state.branch_of[Path(path)] = branch
         self.state.roots.append(Path(path))
         for name, text in self.state.tracked.items():
             target = Path(path) / name
@@ -199,6 +210,17 @@ class FakeGit:
         self.state.calls.append(("remove_worktree", self.toplevel(), Path(path), delete_branch))
         if self.state.remove_error is not None:
             raise self.state.remove_error
+        if Path(path) in self.state.stale_worktrees:
+            # As the real workspace: the folder goes, and with it the branch the worktree was on.
+            shutil.rmtree(str(path))
+            branch = self.state.stale_worktrees.pop(Path(path))
+        elif Path(path) in self.state.branch_of:
+            # The folder is kept, so a test can still look at what the candidate wrote.
+            branch = self.state.branch_of.pop(Path(path))
+        else:
+            raise GitError("fatal: '%s' is not a working tree" % path)
+        if delete_branch:
+            self.state.branches.discard(branch)
 
 
 class CompeteTestCase(unittest.TestCase):
@@ -705,6 +727,72 @@ class GitModeTests(CompeteTestCase):
         self.assertEqual(result.extra["winner"], "B")
         self.assertNotIn("judge", result.extra)
 
+    def rerun_with_judge(self, judge_result: EngineResult):
+        shutil.rmtree(self.task_dir)
+        self.task_dir.mkdir()
+        self.git_state.calls.clear()
+        self.engine.judge_result = judge_result
+        return self.run_task()
+
+    def test_judge_may_add_words_after_the_letter(self) -> None:
+        lines = [
+            "WINNER: B (simpler and correct)",
+            "WINNER: B - simpler",
+            "WINNER: B, because it is simpler",
+            "WINNER: B because it is simpler",
+            "WINNER: B is the simpler one",
+            "WINNER: Candidate B is the best",
+            "WINNER: candidate b, it handles the empty list",
+            "**WINNER: B** (simpler)",
+            "WINNER: **B** - simpler",
+            "WINNER: [B]",
+            "WINNER: (B)",
+            "WINNER: <B>",
+        ]
+        for line in lines:
+            result = self.rerun_with_judge(EngineResult(ok=True, text="A: Pros: short.\nB: Pros: safer.\n" + line))
+
+            self.assertEqual(result.status, STATUS_PASSED, line)
+            self.assertEqual(result.extra["winner"], "B", line)
+            self.assertNotIn("judge", result.extra, line)
+            self.assertEqual(self.git_state.named("apply_patch")[0][2], self.task_dir / "cand-B.patch", line)
+            self.assertIn("채택: 후보 B", self.comparison(), line)
+
+    def test_judge_reason_is_read_from_raw_stdout_too(self) -> None:
+        raw = '{"text":"pros\\nWINNER: B (simpler and correct)"}'
+        result = self.rerun_with_judge(EngineResult(ok=True, text="", raw_stdout=raw))
+
+        self.assertEqual(result.extra["winner"], "B")
+        self.assertNotIn("judge", result.extra)
+
+    def test_winner_line_that_names_no_candidate_is_not_read_as_a_letter(self) -> None:
+        # "A" and "I" are words as well as letters. Both candidates passed, so A is only the flagged fallback.
+        self.site = make_site({"limits": {"concurrency": 4}})
+        lines = [
+            "WINNER: a tie",
+            "WINNER: A tie between the two",
+            "WINNER: A or B, both are fine",
+            "WINNER: I cannot decide",
+            "WINNER: Both",
+            "WINNER: none",
+            "WINNER: the better one",
+            "WINNER: <letter>",
+            "WINNER: <the letter of the best candidate>",
+        ]
+        for line in lines:
+            result = self.rerun_with_judge(EngineResult(ok=True, text="Pros and cons.\n" + line))
+
+            self.assertEqual(result.extra["winner"], "A", line)
+            self.assertEqual(result.extra["judge"], "unparseable", line)
+        # With nine candidates "I" is a letter the judge can pick, and still not what "I cannot decide" says.
+        self.passing = set("ABCDEFGHI")
+        self.engine.judge_result = EngineResult(ok=True, text="WINNER: I cannot decide")
+        shutil.rmtree(self.task_dir)
+        self.task_dir.mkdir()
+        result = self.run_task(options={"candidates": 9})
+        self.assertEqual(result.extra["winner"], "A")
+        self.assertEqual(result.extra["judge"], "unparseable")
+
     def test_pick_human_writes_comparison_and_applies_nothing(self) -> None:
         result = self.run_task(options={"pick": "human"})
 
@@ -808,8 +896,58 @@ class GitModeTests(CompeteTestCase):
 
         self.assertEqual(result.status, STATUS_ERROR)
         self.assertIn("cannot add worktree", result.reason)
-        self.assertEqual(self.removed(), [self.task_dir / "cand-A" / "wt"])
+        # B's folder is cleared once, in case an earlier pass left it; the worktree that was added goes at the end.
+        self.assertEqual(
+            [c[2] for c in self.git_state.named("remove_worktree")],
+            [self.task_dir / "cand-B" / "wt", self.task_dir / "cand-A" / "wt"],
+        )
         self.assertEqual(self.engine.calls, [])
+
+    def test_worktree_and_branch_left_by_a_killed_pass_are_cleared_and_added_again(self) -> None:
+        # A resumed run has the same run id, so the names of the pass that was cut off are taken.
+        wt_a = self.task_dir / "cand-A" / "wt"
+        wt_b = self.task_dir / "cand-B" / "wt"
+        for path, letter in ((wt_a, "A"), (wt_b, "B")):
+            path.mkdir(parents=True)
+            (path / "half-done.txt").write_text("from the killed pass\n", encoding="utf-8")
+            branch = "llmmanager/%s-t1-%s" % (RUN_ID, letter)
+            self.git_state.branches.add(branch)
+            self.git_state.stale_worktrees[path] = branch
+        result = self.run_task()
+
+        self.assertEqual(result.reason, "")
+        self.assertEqual(result.status, STATUS_PASSED)
+        self.assertEqual(result.extra["winner"], "B")
+        # Each candidate: the add fails, the leftover is removed with its branch, the same name is added.
+        self.assertEqual(
+            [c[0] for c in self.git_state.calls if c[0] in ("add_worktree", "remove_worktree")][:6],
+            ["add_worktree", "remove_worktree", "add_worktree"] * 2,
+        )
+        self.assertEqual(
+            [c[3] for c in self.git_state.named("add_worktree")],
+            ["llmmanager/%s-t1-%s" % (RUN_ID, letter) for letter in "AABB"],
+        )
+        self.assertFalse((wt_a / "half-done.txt").exists())
+        self.assertFalse((wt_b / "half-done.txt").exists())
+        self.assertEqual(self.git_state.branches, set())
+
+    def test_branch_left_without_its_worktree_does_not_stop_the_candidate(self) -> None:
+        # An interrupted pass could not delete A's folder: git forgot the worktree, the branch stayed.
+        wt_a = self.task_dir / "cand-A" / "wt"
+        wt_a.mkdir(parents=True)
+        (wt_a / "half-done.txt").write_text("from the interrupted pass\n", encoding="utf-8")
+        stale = "llmmanager/%s-t1-A" % RUN_ID
+        self.git_state.branches.add(stale)
+        result = self.run_task()
+
+        self.assertEqual(result.reason, "")
+        self.assertEqual(result.status, STATUS_PASSED)
+        self.assertEqual(result.extra["winner"], "B")
+        self.assertEqual(len(self.engine.workers()), 2)
+        self.assertFalse((wt_a / "half-done.txt").exists())
+        # A works on a branch with a new name, and that one is deleted with its worktree.
+        self.assertEqual(self.git_state.named("add_worktree")[-2][3], stale + "-2")
+        self.assertEqual(self.git_state.branches, {stale})
 
     def test_worktrees_removed_on_keyboard_interrupt(self) -> None:
         self.git_state.apply_error = KeyboardInterrupt()
@@ -890,6 +1028,10 @@ class GitModeTests(CompeteTestCase):
             letter = letter_of(workspace)
             both_inside.wait(timeout=10)
             if letter == "A":
+                # Let the main thread get out of starting B's thread and into its wait for the
+                # candidates. An interrupt that lands inside ``Thread.start`` can come out of
+                # CPython as RuntimeError("release unlocked lock") instead of KeyboardInterrupt.
+                time.sleep(0.1)
                 signal.raise_signal(signal.SIGINT)  # as Ctrl-C does: nothing is raised in this thread
             release.wait(timeout=3)
             finished.append(letter)
@@ -1052,6 +1194,28 @@ class NoGitModeTests(CompeteTestCase):
         self.assertEqual(result.reason, "no candidate produced a passing change")
         self.assertEqual(list(self.workdir.iterdir()), [])
 
+    def test_work_folder_that_does_not_exist_is_an_error_and_is_not_created(self) -> None:
+        # A missing folder is never a repository, so it would be taken for a folder outside git.
+        self.workdir = self.workdir / "srcc"
+        result = self.run_task()
+
+        self.assertEqual(result.status, STATUS_ERROR)
+        self.assertEqual(result.reason, "work folder does not exist: %s" % self.workdir)
+        self.assertEqual(result.extra["winner"], "")
+        self.assertEqual(result.attempts, [])
+        self.assertEqual(self.engine.calls, [])
+        self.assertFalse(self.workdir.exists())
+        self.assertFalse((self.task_dir / "cand-A").exists())
+
+    def test_work_folder_that_is_a_file_is_an_error(self) -> None:
+        self.workdir = self.workdir / "notes.txt"
+        self.workdir.write_text("a file\n", encoding="utf-8")
+        result = self.run_task()
+
+        self.assertEqual(result.status, STATUS_ERROR)
+        self.assertIn("work folder does not exist", result.reason)
+        self.assertEqual(self.engine.calls, [])
+
 
 @unittest.skipUnless(shutil.which("git"), "git is not installed")
 class RealGitTests(CompeteTestCase):
@@ -1185,6 +1349,61 @@ class RealGitTests(CompeteTestCase):
         self.assertEqual(result.reason, "no candidate produced a passing change")
         self.assertEqual(self.git("status", "--porcelain", "--untracked-files=all").strip(), "")
         self.assert_no_candidate_leftovers()
+
+    def test_missing_work_folder_inside_a_repository_is_an_error_and_touches_nothing(self) -> None:
+        self.workdir = self.repo / "srcc"  # a typing mistake for an existing folder
+        result = self.run_task()
+
+        self.assertEqual(result.status, STATUS_ERROR)
+        self.assertIn("work folder does not exist", result.reason)
+        self.assertEqual(self.engine.calls, [])
+        self.assertFalse(self.workdir.exists())
+        self.assertEqual(self.git("status", "--porcelain", "--untracked-files=all").strip(), "")
+        self.assert_no_candidate_leftovers()
+
+    def test_resumed_task_clears_the_worktrees_and_branches_of_a_killed_pass(self) -> None:
+        # What a killed run leaves: both worktrees, on branches named after the run id it is resumed with.
+        for letter in "AB":
+            stale = self.task_dir / ("cand-%s" % letter) / "wt"
+            stale.parent.mkdir(parents=True)
+            self.git("worktree", "add", "-q", "-b", "llmmanager/%s-t1-%s" % (RUN_ID, letter), str(stale), "HEAD")
+            (stale / "half-done.txt").write_text("from the killed pass\n", encoding="utf-8")
+        result = self.run_task()
+
+        self.assertEqual(result.reason, "")
+        self.assertEqual(result.status, STATUS_PASSED)
+        self.assertEqual(result.extra["winner"], "B")
+        self.assertEqual(len(self.engine.workers()), 2)
+        self.assertEqual((self.repo / "out.txt").read_text(encoding="utf-8"), "made by B\n")
+        # The candidates started from a clean checkout, not on top of the killed pass.
+        self.assertFalse((self.repo / "half-done.txt").exists())
+        self.assertNotIn("half-done.txt", (self.task_dir / "cand-B.patch").read_text(encoding="utf-8"))
+        self.assert_no_candidate_leftovers()
+        self.assertEqual(len(self.git("worktree", "list", "--porcelain").split("worktree ")) - 1, 1)
+
+    def test_resumed_task_runs_when_only_a_branch_and_a_folder_of_the_earlier_pass_are_left(self) -> None:
+        # What an interrupt leaves when a folder could not be deleted: git no longer knows the
+        # worktree, so it cannot be removed, but its branch and what was in the folder are still there.
+        stale_branch = "llmmanager/%s-t1-A" % RUN_ID
+        self.git("branch", stale_branch)
+        leftover = self.task_dir / "cand-A" / "wt"
+        leftover.mkdir(parents=True)
+        (leftover / "half-done.txt").write_text("from the interrupted pass\n", encoding="utf-8")
+        self.engine.judge_text = "WINNER: A"
+        result = self.run_task()
+
+        self.assertEqual(result.reason, "")
+        self.assertEqual(result.status, STATUS_PASSED)
+        self.assertEqual(result.extra["winner"], "A")
+        self.assertEqual((self.repo / "out.txt").read_text(encoding="utf-8"), "made by A\n")
+        self.assertFalse((self.repo / "half-done.txt").exists())
+        self.assertFalse((self.task_dir / "cand-A" / "wt").exists())
+        self.assertFalse((self.task_dir / "cand-B" / "wt").exists())
+        self.assertEqual(len(self.git("worktree", "list", "--porcelain").split("worktree ")) - 1, 1)
+        # The branches of this pass are gone. Only the old one may be left: a workspace has no call
+        # that deletes a branch without a worktree.
+        left = self.git("branch", "--list", "llmmanager/*", "--format=%(refname:short)").split()
+        self.assertLessEqual(set(left), {stale_branch})
 
 
 if __name__ == "__main__":

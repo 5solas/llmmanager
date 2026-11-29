@@ -2,19 +2,28 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import signal
 import string
 import subprocess
 import tempfile
+import threading
 import time
+import weakref
 from pathlib import Path
-from typing import Dict, Optional, Sequence, Union
+from typing import Dict, Iterator, Optional, Sequence, Set, Union
 
 from llmmanager.contracts import ProcResult
 
 _KILL_WAIT_S = 10  # how long to wait for a killed process to go away
+_POLL_S = 0.2  # how often a waiting ``run`` looks for an interrupt or a stop request
+_STOP_WAIT_S = 30  # how long ``kill_all`` waits for the commands it stopped to be gone
+
+_registry = threading.Condition()  # guards the two sets below; notified when a command is gone
+_busy: Set[threading.Thread] = set()  # threads inside ``run`` with a command that may be running
+_stopped: "weakref.WeakSet[threading.Thread]" = weakref.WeakSet()  # threads ``kill_all`` has stopped
 
 # Characters cmd.exe gives no meaning to: an argument made only of these needs no quotes.
 _CMD_PLAIN = frozenset(string.ascii_letters + string.digits + "#$*+-./:?@\\_")
@@ -115,6 +124,62 @@ def _kill_tree(child: subprocess.Popen, job: _Job) -> None:
         pass
 
 
+def _must_stop() -> bool:
+    """True in a thread that may not run commands (any more).
+
+    Either ``kill_all`` stopped it, or the main thread has ended: the program is leaving and
+    nobody will use the result, while Python still waits for this thread before it exits.
+    """
+    me = threading.current_thread()
+    main = threading.main_thread()
+    if me is main:
+        return False
+    # Python joins the threads of a thread pool before it marks the main thread as ended. Until
+    # then only this flag of the threading module shows the exit (seen in CPython 3.9 and 3.12
+    # to 3.15); without the flag such a thread goes on as it did before.
+    leaving = not main.is_alive() or bool(getattr(threading, "_SHUTTING_DOWN", False))
+    return leaving or me in _stopped
+
+
+@contextlib.contextmanager
+def _command_slot() -> Iterator[None]:
+    """Mark this thread as running a command, so ``kill_all`` waits until that command is gone."""
+    me = threading.current_thread()
+    with _registry:
+        if _must_stop():
+            raise KeyboardInterrupt
+        _busy.add(me)
+    try:
+        yield
+    finally:
+        with _registry:
+            _busy.discard(me)
+            _registry.notify_all()
+
+
+def kill_all() -> None:
+    """Stop the commands that other threads are running, and keep those threads from starting more.
+
+    For the thread that got Ctrl+C while worker threads wait in ``run``. The interrupt reaches
+    neither those threads (Python raises it in the main thread only) nor, on POSIX, their commands
+    (each runs in a session of its own), so without this they go on until they end or time out.
+
+    Every thread alive now, except the caller and the main thread, is stopped: a ``run`` it is in
+    kills its command tree and raises KeyboardInterrupt there, and so does any ``run`` it calls
+    later. The caller, the main thread and threads started afterwards run commands as before.
+    Returns when the stopped commands are gone, or after ``_STOP_WAIT_S``.
+    """
+    me = threading.current_thread()
+    main = threading.main_thread()
+    deadline = time.monotonic() + _STOP_WAIT_S
+    with _registry:
+        targets = [thread for thread in threading.enumerate() if thread is not me and thread is not main]
+        for thread in targets:
+            _stopped.add(thread)
+        while any(thread in _busy for thread in targets) and time.monotonic() < deadline:
+            _registry.wait(_POLL_S)  # in short steps, so that another Ctrl+C is seen here
+
+
 def _resolve(name: str, env: Dict[str, str]) -> str:
     """The file to start for ``name``: an explicit path as given, a bare name looked up on PATH.
 
@@ -183,7 +248,12 @@ def run(
     shell: bool = False,
     input_text: Optional[str] = None,
 ) -> ProcResult:
-    """Run a command until it ends or the timeout kills it; a command that cannot start is reported, not raised."""
+    """Run a command until it ends or the timeout kills it; a command that cannot start is reported, not raised.
+
+    An interrupt is raised, after the command and all it started were killed: KeyboardInterrupt
+    from Ctrl+C in the main thread, and the same in a worker thread that ``kill_all`` stopped or
+    that the main thread left behind when it ended.
+    """
     argv = cmd if isinstance(cmd, str) else [str(part) for part in cmd]
     name = argv if isinstance(argv, str) else (argv or [""])[0]
     started = time.monotonic()
@@ -230,7 +300,8 @@ def run(
 
     # Output goes to files, not pipes: a process the command left running would
     # keep a pipe open and block the read long after the command itself ended.
-    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err, tempfile.TemporaryFile() as feed:
+    temp = tempfile.TemporaryFile
+    with _command_slot(), temp() as out, temp() as err, temp() as feed:
         stdin = subprocess.DEVNULL
         if input_text is not None:
             # A lone surrogate (broken \ud83d-style escape in model output) becomes "?".
@@ -255,13 +326,25 @@ def run(
             return failed("cannot start %s: %s" % (name, exc))
 
         job = _Job(child)
+        deadline = None if timeout is None else time.monotonic() + timeout
         timed_out = False
         try:
-            child.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            _kill_tree(child, job)
-        except BaseException:  # Ctrl+C: do not leave the command running behind us
+            # Wait in short steps. Between them a worker thread sees that it was stopped, and on
+            # Windows the main thread gets a Ctrl+C that one long wait holds back until its end.
+            while True:
+                step = _POLL_S if deadline is None else max(0.0, min(_POLL_S, deadline - time.monotonic()))
+                try:
+                    child.wait(timeout=step)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+                if _must_stop():
+                    raise KeyboardInterrupt
+                if deadline is not None and time.monotonic() >= deadline:
+                    timed_out = True
+                    _kill_tree(child, job)
+                    break
+        except BaseException:  # Ctrl+C or kill_all: do not leave the command running behind us
             _kill_tree(child, job)
             raise
         finally:

@@ -141,6 +141,14 @@ class SiteValidationTest(unittest.TestCase):
         data["models"]["strong"]["provider_id"] = "corp.main"
         self.assert_problem(data, "provider_id may only contain")
 
+    def test_provider_id_that_ends_with_a_line_break_is_rejected(self):
+        for bad in ("corp\n", "corp\r\n", "\ncorp", "corp "):
+            data = example_site_dict()
+            data["models"]["strong"]["provider_id"] = bad
+            data["models"]["fast"]["provider_id"] = bad
+            self.assert_problem(data, "models.strong.provider_id may only contain")
+            self.assert_problem(data, "models.fast.provider_id may only contain")
+
     def test_engine_command_needs_prompt_placeholder(self):
         data = example_site_dict()
         data["engines"]["opencode"]["command"] = ["opencode", "run"]

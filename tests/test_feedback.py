@@ -52,6 +52,36 @@ class RedactTest(TempHomeCase):
         out = redact("proxy http://user:pw@proxy.example:3128/ used", self.site)
         self.assertEqual(out, "proxy http://<host>/ used")
 
+    def test_urls_of_other_schemes_lose_credentials_and_host(self):
+        out = redact("--db postgres://admin:hunter2@db.internal.corp/acme --cache redis://:pw@10.1.2.3:6379/0", self.site)
+        self.assertEqual(out, "--db postgres://<host>/acme --cache redis://<host>/0")
+        out = redact("clone git+ssh://git@code.corp:2222/team/repo.git, then sftp://kim@files.corp.", self.site)
+        self.assertEqual(out, "clone git+ssh://<host>/team/repo.git, then sftp://<host>.")
+        self.assertEqual(redact(out, self.site), out)
+
+    def test_urls_of_mixed_schemes_in_a_list_without_spaces_all_lose_their_hosts(self):
+        out = redact("try http://a.corp:1,postgres://u:p@b.corp;REDIS://c.corp:2,https://d.corp/x end", self.site)
+        self.assertEqual(out, "try http://<host>,postgres://<host>;REDIS://<host>,https://<host>/x end")
+        for joined in ("amqp://u:p@a.corp-redis://b.corp/0", "amqp://a.corp.ws://b.corp", "http://a.corp+ftp://u:p@b.corp"):
+            out = redact(joined, self.site)
+            for secret in ("a.corp", "b.corp", "u:p"):
+                self.assertNotIn(secret, out, msg=joined)
+
+    def test_home_path_in_a_file_url_is_still_masked(self):
+        with mock.patch.object(Path, "home", return_value=self.home):
+            for prefix in ("file://", "file:///"):
+                out = redact("open %s%s/work/a.py" % (prefix, self.home.as_posix()), self.site)
+                self.assertNotIn(self.temp.name, out, msg=prefix)
+                self.assertTrue(out.endswith("/work/a.py"), msg=out)
+
+    def test_text_without_a_url_authority_is_not_changed(self):
+        for text in ("open file:///srv/data/a.txt", "a :// b", "std::vector<int> x; // note", "ratio 3:/ 4"):
+            self.assertEqual(redact(text, self.site), text)
+
+    def test_long_text_without_urls_is_redacted_quickly(self):
+        text = "x" * 200000 + " " + "a.b-c+" * 30000
+        self.assertEqual(redact(text, self.site), text)
+
     def test_punctuation_after_a_url_without_a_path_is_kept(self):
         out = redact("failed (http://other.corp:8000), retrying", self.site)
         self.assertEqual(out, "failed (http://<host>), retrying")
@@ -323,10 +353,16 @@ class BuildFeedbackTest(TempHomeCase):
             for hidden in ("001-setup", LONG_ID, "004-docs", "Titan", "waiting for", "private-extra-value", "abc1234"):
                 self.assertNotIn(hidden, text)
 
-    def test_result_lines_keep_status_strategy_models_durations_and_first_failure_lines(self):
+    def result_rows(self, text):
+        return [json.loads(line) for line in text.split("\n") if line.startswith('{"task"')]
+
+    def failures(self, text):
+        return [attempt["failure"] for row in self.result_rows(text) for attempt in row["attempts"]]
+
+    def test_result_lines_keep_status_strategy_models_durations_and_failure_categories(self):
         self.mixed_run()
         text = self.build()
-        rows = [json.loads(line) for line in text.splitlines() if line.startswith('{"task"')]
+        rows = self.result_rows(text)
         self.assertEqual([row["task"] for row in rows], ["task-1", "task-2", "task-3"])
         failed = rows[1]
         self.assertEqual(failed["status"], "failed")
@@ -334,11 +370,97 @@ class BuildFeedbackTest(TempHomeCase):
         self.assertEqual(failed["duration_s"], 180.0)
         self.assertEqual([a["model_alias"] for a in failed["attempts"]], ["strong", "fast"])
         self.assertEqual([a["duration_s"] for a in failed["attempts"]], [100.0, 77.25])
-        self.assertEqual(failed["attempts"][0]["failure"], "[FAIL] command: pytest")
-        self.assertEqual(failed["attempts"][1]["failure"], "agent timed out in task-2")
+        self.assertEqual(failed["attempts"][0]["failure"], "check failed: command")
+        self.assertEqual(failed["attempts"][1]["failure"], "agent timed out")
+        self.assertNotIn("pytest", text)
         self.assertNotIn("second failure line", text)
         self.assertNotIn("traceback detail", text)
         self.assertEqual(set(failed), {"task", "status", "strategy", "duration_s", "attempts"})
+
+    def test_first_failure_lines_are_kept_only_with_the_logs(self):
+        self.mixed_run()
+        text = self.build(include_logs=True)
+        self.assertEqual(self.failures(text), ["", "[FAIL] command: pytest", "agent timed out in task-2"])
+        self.assertNotIn("second failure line", text)
+        self.assertNotIn("traceback detail", text)
+
+    def test_check_command_and_reviewer_finding_stay_out_of_the_default_bundle(self):
+        command = (
+            "check failed: command C:\\py\\python.exe -c \"import sys; print('margin for ACME is 41 percent'); "
+            "sys.exit(1)\" --token tok_live_ABCDEF --db postgres://admin:hunter2@db.internal.corp/acme"
+        )
+        finding = "review failed: plan.md does not list the 40 people to be laid off in the Busan office"
+        rows = [
+            {"task_id": "001-margin", "status": "failed", "strategy": "single", "reason": command,
+             "attempts": [{"number": 1, "model_alias": "strong", "failure": command}]},
+            {"task_id": "002-plan", "status": "failed", "strategy": "single", "reason": finding,
+             "attempts": [{"number": 1, "model_alias": "fast", "failure": finding}]},
+        ]
+        self.write_run("r1", rows)
+        text = self.build()
+        self.assertEqual(self.failures(text), ["check failed: command", "review failed"])
+        for leaked in ("ACME", "margin", "tok_live", "hunter2", "db.internal.corp", "postgres", "Busan",
+                       "40 people", "plan.md", "sys.exit"):
+            self.assertNotIn(leaked, text)
+        note = text.split("==")[0]
+        self.assertNotIn("첫 줄", note)
+        self.assertIn("실패 종류", note)
+
+        with_logs = self.build(include_logs=True)
+        kept = self.failures(with_logs)
+        self.assertIn("margin for ACME is 41 percent", kept[0])
+        self.assertTrue(kept[0].endswith("--db postgres://<host>/acme"), msg=kept[0])
+        self.assertEqual(kept[1], finding)
+        for leaked in ("hunter2", "db.internal.corp"):
+            self.assertNotIn(leaked, with_logs)
+        self.assertIn("실패 사유의 첫 줄", with_logs.split("==")[0])
+
+    def test_failure_text_of_every_strategy_is_reduced_to_a_category(self):
+        cases = [
+            # single
+            ("agent timed out after 600s", "agent timed out"),
+            ("agent exited with code 3; check failed: deliverable docs/SECRET-plan.md",
+             "agent exited with code 3; check failed: deliverable"),
+            ("agent exited with code -9", "agent exited with code -9"),
+            ("agent could not run: command not found: D:\\SECRET\\opencode", "agent could not run"),
+            ("agent timed out after 600s; review failed: the SECRET part is missing", "agent timed out; review failed"),
+            ("check failed: command sh -c 'SECRET; exit code 7; review failed: x'", "check failed: command"),
+            # compete
+            ("engine error: SECRET", "agent could not run"),
+            ("agent error: SECRET", "agent could not run"),
+            ("agent exit code 2\n[PASS] deliverable: SECRET.txt\n[FAIL] command: pytest SECRET.py\nexit code 1",
+             "agent exited with code 2; check failed: command"),
+            ("[PASS] command: pytest SECRET.py\n[FAIL] deliverable: SECRET.txt\nmissing", "check failed: deliverable"),
+            ("check error: SECRET", "check failed"),
+            ("made no changes", "made no changes"),
+            ("Reviewer findings: SECRET one; SECRET two", "review failed"),
+            # panel
+            ("command check failed: pytest SECRET.py", "check failed: command"),
+            ("deliverable check failed: SECRET.md", "check failed: deliverable"),
+            ("panel review failed: SECRET", "review failed"),
+            ("The agent timed out.", "agent timed out"),
+            ("The agent exited with code 1.", "agent exited with code 1"),
+            ("The agent could not run: SECRET", "agent could not run"),
+            # refine
+            ("agent could not start: SECRET", "agent could not run"),
+            ("checks failed: pytest SECRET.py; critic: SECRET reason", "check failed; review failed"),
+            ("critic: SECRET reason", "review failed"),
+            # vote
+            ("timed out", "agent timed out"),
+            ("exit code 1", "agent exited with code 1"),
+            ("no ANSWER line", "no ANSWER line"),
+            # anything else: an exception text, or wording this module does not know
+            ("ValueError: SECRET detail", "other"),
+            ("SECRET; check failed: command x", "other"),
+            ("timed out waiting for SECRET", "other"),
+            ("\n  \n", ""),
+            ("", ""),
+        ]
+        attempts = [{"number": number, "failure": failure} for number, (failure, _) in enumerate(cases, 1)]
+        self.write_run("r1", [{"task_id": "a", "status": "failed", "attempts": attempts}])
+        text = self.build()
+        self.assertEqual(self.failures(text), [category for _, category in cases])
+        self.assertNotIn("SECRET", text)
 
     def test_failed_task_log_tails_come_from_the_last_attempt(self):
         self.mixed_run()
@@ -442,7 +564,7 @@ class BuildFeedbackTest(TempHomeCase):
         ]
         attempts = [{"number": number, "failure": failure} for number, failure in enumerate(failures, 1)]
         self.write_run("r1", [{"task_id": "a", "status": "failed", "attempts": attempts}])
-        text = self.build()
+        text = self.build(include_logs=True)
         self.assertNotIn("YIIKSECRET", text)
         self.assertNotIn("SECRETTOKEN1", text)
         row = [json.loads(line) for line in text.splitlines() if line.startswith('{"task"')][0]

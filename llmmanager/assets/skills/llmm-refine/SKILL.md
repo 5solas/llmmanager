@@ -33,8 +33,9 @@ Write docs/migration.md. It explains how to move a config file from version 1 to
 4. Wait until the command ends. It can take a long time. Do not start it a second time.
 5. The command prints the paths of the critique files `critique-1.md`, `critique-2.md` ... Read them. The highest number is the last round.
 6. The folders `attempt-1`, `attempt-2` ... of the same run hold the logs of each round.
-7. Tell the user if the result was accepted, how many rounds it took, and which defects were found and fixed.
-8. If the rounds ran out, list the blocking defects that are still open. Do not claim success.
+7. If the output has a line that starts with `branch:`, the accepted result is committed on that git branch only. The files in the project folder are unchanged. The user merges that branch.
+8. Tell the user if the result was accepted, how many rounds it took, which defects were found and fixed, and the name of the branch when there is one.
+9. If the rounds ran out, list the blocking defects that are still open. Do not claim success.
 
 To use it from the task queue instead, add the lines `strategy: refine` and `rounds: 3` to the frontmatter of the task file.
 

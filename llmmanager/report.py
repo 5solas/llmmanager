@@ -131,8 +131,69 @@ def _merge_lines(rows: List[dict]) -> List[str]:
     ]
 
 
+def _left_on_run_branch(state: dict) -> List[Tuple[str, str]]:
+    """Folder and branch of every repository the runner could not return to its original branch."""
+    entries = state.get("left_on_run_branch")
+    left: List[Tuple[str, str]] = []
+    for entry in entries if isinstance(entries, list) else []:
+        if isinstance(entry, dict) and (_text(entry, "folder") or _text(entry, "branch")):
+            left.append((_text(entry, "folder"), _text(entry, "branch")))
+    return left
+
+
+def _unmoved(rows: List[dict]) -> List[Tuple[dict, str]]:
+    """Every settled task whose file the runner could not move out of ``ready``, with the recorded error."""
+    unmoved: List[Tuple[dict, str]] = []
+    for row in rows:
+        extra = row.get("extra")
+        note = _text(extra, "queue_move_error") if isinstance(extra, dict) else ""
+        if note:
+            unmoved.append((row, note))
+    return unmoved
+
+
+def _warning_lines(run: RunDir, rows: List[dict]) -> List[str]:
+    """Sections for what the person must put right by hand; nothing when the run left nothing behind."""
+    lines: List[str] = []
+    left = _left_on_run_branch(run.load_state())
+    if left:
+        lines += [
+            "## 실행 브랜치에 남은 저장소",
+            "",
+            "아래 저장소는 원래 브랜치로 돌아가지 못하고 실행 브랜치에 남아 있습니다. "
+            "작업이 남긴 변경이 작업 트리에 있을 수 있습니다.",
+            "저장소에서 `git status`로 남은 변경을 확인해 정리한 다음 원래 브랜치를 직접 체크아웃하세요. "
+            "변경이 남아 있는 동안에는 이 저장소의 작업을 다음 실행에서 건너뜁니다.",
+            "",
+        ]
+        lines += ["- 저장소 `%s`: 브랜치 `%s`" % entry for entry in left]
+        lines.append("")
+    unmoved = _unmoved(rows)
+    if unmoved:
+        lines += [
+            "## 옮기지 못한 작업 파일",
+            "",
+            "아래 작업은 결과가 확정됐지만 작업 파일을 옮기지 못했습니다. "
+            "파일이 `ready/`에 남아 있으면 다음 실행에서 다시 실행되므로 직접 옮기세요.",
+            "",
+        ]
+        for row, note in unmoved:
+            status = _text(row, "status")
+            lines.append(
+                "- %s (%s): 옮길 곳 `%s/`. 기록된 오류: %s"
+                % (
+                    _text(row, "task_id"),
+                    _LABELS.get(status, status),
+                    "done" if status == STATUS_PASSED else "failed",
+                    " ".join(note.split()),
+                )
+            )
+        lines.append("")
+    return lines
+
+
 def build_report(run: RunDir) -> str:
-    """The Korean Markdown report of a run: counts, a task table, failure causes, result files and branches to merge."""
+    """The Korean Markdown report of a run: warnings, counts, a task table, failure causes, files and branches."""
     lines = [
         "# llmmanager 실행 보고서",
         "",
@@ -141,6 +202,7 @@ def build_report(run: RunDir) -> str:
         "",
     ]
     rows = _latest_results(run)
+    lines += _warning_lines(run, rows)
     if not rows:
         lines += ["기록된 작업 결과가 없습니다.", ""]
         return "\n".join(lines)
@@ -192,12 +254,22 @@ def build_report(run: RunDir) -> str:
 
 
 def build_status(run: RunDir) -> str:
-    """A few plain lines for the terminal: run id, state and counts."""
-    counts = _counts(_latest_results(run))
-    return "\n".join(
-        [
-            "run: %s" % run.run_id,
-            "status: %s" % (_text(run.load_state(), "status") or "unknown"),
-            "  ".join("%s: %d" % (status, counts[status]) for status in _STATUSES),
-        ]
-    )
+    """A few plain lines for the terminal: run id, state, counts and a line per kind of warning."""
+    rows = _latest_results(run)
+    counts = _counts(rows)
+    state = run.load_state()
+    lines = [
+        "run: %s" % run.run_id,
+        "status: %s" % (_text(state, "status") or "unknown"),
+        "  ".join("%s: %d" % (status, counts[status]) for status in _STATUSES),
+    ]
+    left = _left_on_run_branch(state)
+    if left:
+        lines.append("warning: repository left on its run branch: %s" % "; ".join("%s (%s)" % entry for entry in left))
+    unmoved = _unmoved(rows)
+    if unmoved:
+        lines.append(
+            "warning: task file not moved, runs again while it is in ready: %s"
+            % ", ".join(_text(row, "task_id") for row, _ in unmoved)
+        )
+    return "\n".join(lines)

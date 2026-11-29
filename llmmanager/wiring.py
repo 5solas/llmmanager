@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import os
+import re
+import subprocess
 from pathlib import Path
 from typing import Callable, Optional, Sequence, Set, Tuple
 
-from llmmanager import checks, gitsafe, review
+from llmmanager import checks, gitsafe, review, runstate
 from llmmanager.contracts import CheckReport, RunContext, Task, Verdict
 from llmmanager.engine import Engine
-from llmmanager.errors import GitError
+from llmmanager.errors import GitError, LlmManagerError
 from llmmanager.site import Site, expand_path
+
+# A run id is one folder name: no path separator, no drive, not "." or "..".
+_RUN_ID_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 
 
 def _resolve_dir(value: str, cwd: Path) -> Path:
@@ -55,17 +60,53 @@ def build_context(
     )
 
 
+def find_run(runs_dir: Path, run_id: str) -> runstate.RunDir:
+    """The run named ``run_id``: a queue run, else a run of a strategy command (under ``adhoc``)."""
+    if not _RUN_ID_RE.fullmatch(run_id) or run_id == runstate.ADHOC_DIR:
+        raise LlmManagerError("invalid run id: %r" % (run_id,))
+    for runs_root in (Path(runs_dir), Path(runs_dir) / runstate.ADHOC_DIR):
+        run = runstate.RunDir(runs_root, run_id)
+        if run.path.is_dir():
+            return run
+    raise LlmManagerError("run not found: %s" % run_id)
+
+
+def _is_tracked(root: Path, path: Path) -> bool:
+    """True when ``path`` lies in the repository at ``root`` and git tracks it, or a file below it."""
+    try:
+        relative = Path(path).resolve().relative_to(root)
+    except ValueError:
+        return False  # outside this repository
+    command = ["git", "ls-files", "-z", "--", ":(literal)" + relative.as_posix()]
+    try:
+        listed = subprocess.run(command, cwd=str(root), capture_output=True, stdin=subprocess.DEVNULL)
+    except OSError as exc:
+        raise GitError("%s failed: %s" % (" ".join(command), exc))
+    if listed.returncode != 0:
+        detail = listed.stderr.decode("utf-8", errors="replace").strip()
+        raise GitError("%s failed (exit %d): %s" % (" ".join(command), listed.returncode, detail))
+    return bool(listed.stdout)
+
+
 def prepare_repositories(
     workdirs: Sequence[Path],
     queue_dir: Path,
     runs_dir: Path,
     *,
     log: Callable[[str], None] = print,
+    inputs: Sequence[Path] = (),
 ) -> None:
-    """Exclude queue and run folders in each distinct repository and log unusable git folders."""
+    """Exclude queue and run folders in each distinct repository and log unusable git folders.
+
+    Raises GitError (from ``ensure_excluded``) for a repository that tracks files in one of the
+    two folders: an exclusion does nothing for them. ``inputs`` are files handed to the command
+    (the task file, the site file). Each is excluded as well in the repository it lies in, unless
+    git tracks it there: a tracked file is the user's to commit and is left to the clean check.
+    """
     seen_roots: Set[str] = set()
     seen_unusable: Set[str] = set()
-    excluded = [Path(queue_dir), Path(runs_dir)]
+    folders = [Path(queue_dir), Path(runs_dir)]
+    input_files = [Path(path) for path in inputs]
 
     for raw_folder in workdirs:
         folder = Path(raw_folder)
@@ -91,4 +132,5 @@ def prepare_repositories(
         if root_key in seen_roots:
             continue
         seen_roots.add(root_key)
-        workspace.ensure_excluded(excluded)
+        untracked_inputs = [path for path in input_files if not _is_tracked(root, path)]
+        workspace.ensure_excluded(folders + untracked_inputs)

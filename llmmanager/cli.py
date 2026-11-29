@@ -10,17 +10,22 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import os
 import pkgutil
 import sys
+from pathlib import Path
 from typing import List, Optional
 
 from llmmanager import __version__
-from llmmanager.errors import LlmManagerError
-from llmmanager.site import DEFAULT_SITE_PATH, Site, load_site
+from llmmanager.errors import LlmManagerError, SiteError
+from llmmanager.site import DEFAULT_SITE_PATH, SITE_ENV, Site, expand_path, load_site
 
 EXIT_OK = 0
 EXIT_FAILED = 1  # the command ran and reports a failure (e.g. tasks failed)
 EXIT_USAGE = 2  # bad input: site file, arguments, environment
+
+# The folder that holds the ``llmmanager`` package: the checkout, where the user keeps site.json.
+TOOL_DIR = Path(__file__).resolve().parent.parent
 
 
 def add_site_argument(parser: argparse.ArgumentParser) -> None:
@@ -28,12 +33,41 @@ def add_site_argument(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--site",
         default=DEFAULT_SITE_PATH,
-        help="path to the site file (default: %(default)s)",
+        help="path to the site file (default: %(default)s in the current folder, "
+        "else the file named by LLMMANAGER_SITE, else site.json beside the llmmanager package)",
     )
 
 
+def find_site_path(args: argparse.Namespace) -> Optional[Path]:
+    """The site file a command reads, or None when ``--site`` was not given and no site file is found.
+
+    ``--site F`` is used as given. Without it: ``site.json`` in the current
+    folder when it exists, else the file named by ``LLMMANAGER_SITE``, else
+    ``site.json`` in the folder that holds the ``llmmanager`` package. The
+    last two let a command run in a project folder, where an agent works.
+    """
+    if args.site != DEFAULT_SITE_PATH:
+        return Path(args.site)
+    here = Path(DEFAULT_SITE_PATH)
+    if here.exists():
+        return here
+    named = os.environ.get(SITE_ENV, "")
+    if named:
+        return expand_path(named)
+    beside_package = TOOL_DIR / DEFAULT_SITE_PATH
+    return beside_package if beside_package.exists() else None
+
+
 def site_from_args(args: argparse.Namespace) -> Site:
-    return load_site(args.site)
+    """Load the site file chosen by :func:`find_site_path`. Raises :class:`SiteError`."""
+    path = find_site_path(args)
+    if path is None:
+        raise SiteError(
+            "site file not found: %s (also looked for %s; copy site.example.json to site.json there "
+            "and fill it in, or pass --site F, or set %s)"
+            % (DEFAULT_SITE_PATH, TOOL_DIR / DEFAULT_SITE_PATH, SITE_ENV)
+        )
+    return load_site(path)
 
 
 def build_parser() -> argparse.ArgumentParser:
