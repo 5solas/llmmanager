@@ -1,5 +1,12 @@
 # 변경 기록
 
+## 미출시
+
+- **`llmm-draft` 스킬 추가**: 작업 전에 요청 문서를 사용자와 함께 씁니다. 빈 곳은 한 번에 하나씩 묻고, 승인 후 `plan`으로 넘깁니다. OpenCode `/llmm-spec`도 빈 곳을 먼저 묻습니다.
+- **OmO Native 스킬 중복 경고 해소**: 공용 스킬을 `~/.omo/agent/skills/`에 더 이상 복사하지 않습니다. 이전 버전의 사본은 재설치 때 지워집니다.
+- **Git Bash/MSYS chdir 오류 수정**: 에이전트를 띄울 때 `PWD`를 작업 폴더의 네이티브 경로로 바꾸고 `OLDPWD`를 지웁니다.
+- **`AGENTS.md` 틀 규칙 추가**: Python은 3.14 이상 GIL 빌드(free-threaded 제외), ruff·ty 검사 기본, 하위 에이전트는 약 8개 병렬. `llmm-split`은 서로 다른 파일을 바꾸는 작업을 병렬로 돌 수 있게 `depends` 없이 둡니다.
+
 ## 0.1.0 (2026-11-30)
 
 초기 릴리스입니다. Python 3.9 이상, 표준 라이브러리 전용으로 Windows와 Linux에서 동작합니다.

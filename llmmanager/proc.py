@@ -272,6 +272,14 @@ def run(
             return failed("working directory does not exist: %s" % cwd)
 
     merged = dict(os.environ)
+    if cwd is not None:
+        # MSYS/Git Bash PWD leaks into native children; keep PWD aligned with cwd and drop stale OLDPWD.
+        if os.name == "nt":
+            for old in [existing for existing in merged if existing.upper() in ("PWD", "OLDPWD")]:
+                del merged[old]
+        else:
+            merged.pop("OLDPWD", None)
+        merged["PWD"] = os.path.abspath(str(cwd))
     for key, value in (env or {}).items():
         if os.name == "nt":
             # Windows names are case-insensitive: replace the entry under any spelling, but

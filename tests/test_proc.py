@@ -229,6 +229,27 @@ class RunBasicsTest(TempDirCase):
         self.assertTrue(result.ok, result)
         self.assertTrue((self.tmp / "marker.txt").is_file())
 
+    def test_cwd_sets_child_pwd_and_clears_oldpwd(self) -> None:
+        code = "import os; print(os.environ.get('PWD')); print(os.environ.get('OLDPWD'))"
+        with mock.patch.dict(os.environ, {"PWD": "/d/somewhere", "OLDPWD": "/d/previous"}):
+            result = proc.run([PY, "-c", code], cwd=self.tmp)
+        self.assertTrue(result.ok, result)
+        self.assertEqual(result.stdout.splitlines(), [os.path.abspath(str(self.tmp)), "None"])
+
+    def test_caller_pwd_overrides_cwd_pwd(self) -> None:
+        code = "import os; print(os.environ.get('PWD')); print(os.environ.get('OLDPWD'))"
+        with mock.patch.dict(os.environ, {"PWD": "/d/somewhere", "OLDPWD": "/d/previous"}):
+            result = proc.run([PY, "-c", code], cwd=self.tmp, env={"PWD": "X"})
+        self.assertTrue(result.ok, result)
+        self.assertEqual(result.stdout.splitlines(), ["X", "None"])
+
+    def test_without_cwd_keeps_parent_pwd(self) -> None:
+        code = "import os; print(os.environ.get('PWD')); print(os.environ.get('OLDPWD'))"
+        with mock.patch.dict(os.environ, {"PWD": "/d/somewhere", "OLDPWD": "/d/previous"}):
+            result = proc.run([PY, "-c", code])
+        self.assertTrue(result.ok, result)
+        self.assertEqual(result.stdout.splitlines(), ["/d/somewhere", "/d/previous"])
+
     def test_env_is_added_on_top_of_the_current_environment(self) -> None:
         code = "import os; print(os.environ['LLMM_PARENT_VAR'] + '|' + os.environ['LLMM_EXTRA_VAR'])"
         with mock.patch.dict(os.environ, {"LLMM_PARENT_VAR": "parent", "LLMM_EXTRA_VAR": "old"}):

@@ -8,7 +8,7 @@ Request:
 $ARGUMENTS
 
 Steps:
-1. Read the files the request names.
+1. Read the files the request names. If the request leaves out something whose answer changes what gets built, ask the user first, one question at a time, as the `llmm-draft` skill describes.
 2. Write the spec with exactly these five sections:
    - Goal: what must exist or change. Two to four sentences.
    - Non-goals: what is out of scope.

@@ -106,6 +106,7 @@ def _setup_doc(site: Site) -> str:
         assets.read_text("omo/SETUP.md"),
         fingerprint_line=site.fingerprint_line(),
         omo_dir=_omo_dir(site),
+        skills_dir=site.paths["skills_dir"].replace("\\", "/").rstrip("/"),
         model_rows="\n".join(rows),
         strong_ref=site.omo_model_ref(ALIAS_STRONG),
         fast_ref=site.omo_model_ref(ALIAS_FAST),

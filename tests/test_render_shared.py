@@ -11,6 +11,7 @@ from llmmanager.verdict import parse_marker, parse_verdict
 from tests.support import make_site
 
 SKILL_NAMES = [
+    "llmm-draft",
     "llmm-stepwise",
     "llmm-split",
     "llmm-debug",
@@ -130,47 +131,50 @@ class SharedRenderTest(unittest.TestCase):
 
     # ---- artifact list ----------------------------------------------------
 
-    def test_sixteen_skill_artifacts_and_one_template(self) -> None:
-        self.assertEqual(len(self.skill_artifacts()), 16)
-        self.assertEqual(len(self.artifacts), 17)
-        self.assertEqual(len(self.by_relpath), 17)  # relpaths are unique
+    def test_one_skill_artifact_per_skill_and_one_template(self) -> None:
+        # The default skills folder is one OmO Native reads, so no OmO copy is made.
+        self.assertEqual(len(self.skill_artifacts()), len(SKILL_NAMES))
+        self.assertEqual(len(self.artifacts), len(SKILL_NAMES) + 1)
+        self.assertEqual(len(self.by_relpath), len(SKILL_NAMES) + 1)  # relpaths are unique
 
-    def test_skill_dests_for_both_destinations(self) -> None:
+    def test_skill_dests_in_the_common_folder_only(self) -> None:
         for name in SKILL_NAMES:
             common = self.skill(name)
             self.assertEqual(common.agent, AGENT_SKILLS)
             self.assertEqual(common.kind, KIND_OWNED)
             self.assertEqual(common.dest, "~/.agents/skills/%s/SKILL.md" % name)
             self.assertIsNone(common.managed)
+            self.assertEqual(common.note, "")
+            self.assertNotIn("omo/skills/%s/SKILL.md" % name, self.by_relpath)
+        self.assertFalse([a for a in self.artifacts if a.agent == AGENT_OMO])
 
-            omo = self.by_relpath["omo/skills/%s/SKILL.md" % name]
-            self.assertEqual(omo.agent, AGENT_OMO)
-            self.assertEqual(omo.kind, KIND_OWNED)
-            self.assertEqual(omo.dest, "~/.omo/agent/skills/%s/SKILL.md" % name)
-            self.assertEqual(omo.content, common.content)
+    def test_no_omo_copy_for_any_folder_omo_reads(self) -> None:
+        for folder in ("~/.agents/skills/", "~/.config/opencode/skills", r"~\.agents\skills"):
+            site = make_site({"paths": {"skills_dir": folder}})
+            agents = {a.agent for a in shared.build(site)}
+            self.assertNotIn(AGENT_OMO, agents, folder)
 
-    def test_dests_follow_the_site_paths(self) -> None:
+    def test_custom_skills_folder_is_also_copied_for_omo(self) -> None:
         site = make_site({"paths": {"skills_dir": "~/team/skills/", "omo_dir": "/opt/omo"}})
         by_relpath = {a.relpath: a for a in shared.build(site)}
         self.assertEqual(by_relpath["skills/llmm-debug/SKILL.md"].dest, "~/team/skills/llmm-debug/SKILL.md")
-        self.assertEqual(by_relpath["omo/skills/llmm-debug/SKILL.md"].dest, "/opt/omo/agent/skills/llmm-debug/SKILL.md")
-
-    def test_installable_dests_are_unique(self) -> None:
-        dests = [a.dest for a in self.skill_artifacts()]
-        self.assertEqual(len(set(dests)), 16)
-
-    def test_omo_skill_location_is_flagged_for_verification(self) -> None:
-        # The research file does not confirm ~/.omo/agent/skills as a load path.
         notes = set()
         for name in SKILL_NAMES:
-            note = self.by_relpath["omo/skills/%s/SKILL.md" % name].note
-            self.assertIn("~/.omo/agent/skills/", note)
-            self.assertRegex(note, "[가-힣]")  # Hangul: the note is printed in the Korean INSTALL.md
-            notes.add(note)
-            self.assertEqual(self.skill(name).note, "")
+            common = by_relpath["skills/%s/SKILL.md" % name]
+            omo = by_relpath["omo/skills/%s/SKILL.md" % name]
+            self.assertEqual(omo.agent, AGENT_OMO)
+            self.assertEqual(omo.kind, KIND_OWNED)
+            self.assertEqual(omo.dest, "/opt/omo/agent/skills/%s/SKILL.md" % name)
+            self.assertEqual(omo.content, common.content)
+            self.assertIn("/opt/omo/agent/skills/", omo.note)
+            self.assertIn("~/team/skills", omo.note)
+            self.assertRegex(omo.note, "[가-힣]")  # Hangul: the note is printed in the Korean INSTALL.md
+            notes.add(omo.note)
         self.assertEqual(len(notes), 1)  # one identical note, so INSTALL.md can list it once
+        dests = [a.dest for a in by_relpath.values() if a.kind == KIND_OWNED]
+        self.assertEqual(len(set(dests)), len(dests))
 
-    def test_assets_hold_exactly_the_eight_skills(self) -> None:
+    def test_assets_hold_exactly_the_shared_skills(self) -> None:
         expected = sorted("skills/%s/SKILL.md" % name for name in SKILL_NAMES)
         self.assertEqual(assets.list_names("skills"), expected)
 
@@ -200,7 +204,7 @@ class SharedRenderTest(unittest.TestCase):
                     known = re.findall(r"--[a-z-]+", FIXED_CLI[command])
                     for flag in re.findall(r"--[a-z-]+", span):
                         self.assertIn(flag, known, span)
-        self.assertGreaterEqual(mentions, 2 * 10)  # 6 syntax lines and 4 examples, in both destinations
+        self.assertGreaterEqual(mentions, 11)  # 7 syntax lines and 4 examples
 
     # ---- skill file format ------------------------------------------------
 
@@ -432,6 +436,8 @@ class SharedRenderTest(unittest.TestCase):
             "## Build command",
             "## Test command",
             "## Lint command",
+            "## Python projects",
+            "## Sub-agents",
             "## Forbidden actions",
             "## Folder map",
             "## Tool arguments",
@@ -442,6 +448,10 @@ class SharedRenderTest(unittest.TestCase):
         rules = content[content.index("## Work rules") :].lower()
         for phrase in ("plan of 3 to 5", "one step", "run the check", "two failed fixes"):
             self.assertIn(phrase, rules, phrase)
+        python = content[content.index("## Python projects") : content.index("## Sub-agents")]
+        for phrase in ("3.14", "free-threaded", "_is_gil_enabled", "`ruff check .`", "`ty check`"):
+            self.assertIn(phrase, python, phrase)
+        self.assertIn("about 8", content[content.index("## Sub-agents") :])
 
 
 if __name__ == "__main__":

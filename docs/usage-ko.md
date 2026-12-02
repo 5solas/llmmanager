@@ -273,12 +273,16 @@ OpenCode 대화형 세션에서 다음 네 가지 명령을 쓸 수 있습니다
 
 `/llmm-verify`는 세션을 연 폴더에서 `python -m llmmanager verify`를 실행합니다. 프로젝트 폴더에서 연 세션이라면 1.1절대로 `pip install -e .`로 설치하거나 `PYTHONPATH`를 설정해 두어야 하며, 그렇지 않으면 `No module named llmmanager` 오류가 프롬프트에 들어갑니다.
 
-### 3.3 공용 스킬 8종
+### 3.3 공용 스킬 9종
 
-`install`은 8개 스킬을 `~/.agents/skills/`(OpenCode와 Hermes 공용)와 `~/.omo/agent/skills/`(OmO Native용)에 설치합니다.
+`install`은 9개 스킬을 `~/.agents/skills/`에 설치합니다. OpenCode와 OmO Native는 이 폴더를 직접 읽고, Hermes는 `skills.external_dirs`로 읽습니다.
+OmO Native 폴더(`~/.omo/agent/skills/`)에는 복사하지 않습니다. 두 곳에 같은 스킬이 있으면 OmO Native가 시작할 때마다 중복 경고를 띄우기 때문입니다. 이전 버전이 그 폴더에 설치한 `llmm-*` 스킬은 `install`을 다시 실행하면 지워집니다(직접 고친 파일도 지워지며, 설치 백업에 남습니다).
+`site.json`의 `paths.skills_dir`를 OmO Native가 읽지 않는 폴더로 바꾼 경우에만 OmO Native 폴더에도 복사합니다.
+`omo setup`으로 전역 스킬을 OmO Native 폴더에 가져오면 같은 경고가 다시 납니다. 스킬 가져오기는 건너뜁니다.
 
 **작업 절차 스킬**
 
+- `llmm-draft`: 작업 전에 요청 문서(`request.md`)를 사용자와 함께 씁니다. 먼저 관련 파일을 읽고, 무엇을 만들지나 어떻게 확인할지를 바꾸는 빈 곳만 한 번에 하나씩 묻습니다. 요구사항, 범위 밖, 결과물, 확인 명령, 검토 기준, 가정을 적고 사용자 승인을 받은 뒤 `plan` 명령으로 넘깁니다.
 - `llmm-stepwise`: 여러 단계가 필요한 작업에서 계획을 글로 쓰고 한 단계씩 확인하며 진행할 때 씁니다.
 - `llmm-split`: 한 세션에 끝내기 큰 요청을 대기열용 작은 작업 파일로 쪼갤 때 씁니다.
 - `llmm-debug`: 테스트나 명령이 실패했을 때 원인을 재현하고 가설을 하나씩 검증하며 고칠 때 씁니다(2회 실패 시 중단).
@@ -649,7 +653,7 @@ python -m llmmanager feedback --no-probe --out feedback.txt
 - `~/.omo/agent/models.json`의 스키마가 공개 문서에 없어 자동 생성하지 않습니다. `omo setup`으로 등록하거나 수동 작성해야 합니다.
 - `omo setup`이 OpenCode 2 형식의 `opencode.jsonc`를 정상적으로 읽는지 확인이 필요합니다.
 - `omo.jsonc` 최상위의 `model_profile`과 `reasoning: "high"`가 실제 OmO Native에서 적용되는지 `omo doctor --models`로 확인하세요.
-- `~/.omo/agent/skills/`에 설치된 `llmm-*` 스킬이 OmO Native 스킬 목록에 실제로 표시되는지 확인하세요.
+- `~/.agents/skills/`에 설치된 `llmm-*` 스킬이 OmO Native 스킬 목록에 한 번씩만 표시되고 중복 경고가 없는지 확인하세요.
 - OmO Native의 무인 실행 명령은 문서에 없으므로 `llmmanager run`은 OpenCode만 호출합니다.
 
 **OpenCode 2**
@@ -668,6 +672,14 @@ python -m llmmanager feedback --no-probe --out feedback.txt
 ---
 
 ## 9. 문제 해결
+
+**Git Bash/MSYS에서 `opencode run`이나 `omo run`이 작업 폴더로 이동하지 못할 때 (chdir 오류)**
+
+Git Bash가 넘긴 `PWD` 환경 변수(`/d/work/...` 같은 MSYS 경로, 또는 실행을 시작한 폴더)를 에이전트가 작업 폴더로 쓰려다 실패한 것입니다. `llmmanager`가 띄우는 에이전트에는 `PWD`를 실제 작업 폴더의 Windows 경로로 바꿔 넘기므로 이 문제가 생기지 않습니다. Git Bash에서 직접 실행할 때는 `PWD`를 Windows 경로로 바꿔 실행하거나 PowerShell에서 실행합니다.
+
+```bash
+PWD="$(pwd -W)" opencode run "..."
+```
 
 **`probe`에서 `tools` 항목이 실패할 때**
 

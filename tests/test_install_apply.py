@@ -980,6 +980,47 @@ class TestInstallApply(unittest.TestCase):
             self.assertFalse(any(argv[:1] == ["hermes"] for argv in runner.calls))
             self.assertIn("old.key", self._manifest_hermes_keys(home))
 
+    # ---- OmO skill copies from older versions -------------------------------------------
+
+    def test_reinstall_deletes_old_omo_skill_copies_and_keeps_common_skills(self) -> None:
+        from llmmanager.render import shared
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            self._create_tool_dirs(home)
+            env = {HOME_ENV: str(home)}
+            site = make_site()
+            omo_jsonc = [a for a in _make_artifacts(site) if a.relpath == "omo/omo.jsonc"]
+            current = shared.build(site) + omo_jsonc
+            skills = [a for a in current if a.relpath.endswith("/SKILL.md")]
+            # Earlier versions also wrote every skill into ~/.omo/agent/skills.
+            old_copies = [
+                Artifact(
+                    agent=AGENT_OMO,
+                    relpath="omo/" + a.relpath,
+                    content=a.content,
+                    kind=KIND_OWNED,
+                    dest=site.paths["omo_dir"] + "/agent/skills/" + a.relpath.split("/", 1)[1],
+                )
+                for a in skills
+            ]
+            apply_install(plan_install(site, current + old_copies, env=env), run=_FakeRunner())
+            omo_skills = home / ".omo" / "agent" / "skills"
+            self.assertEqual(len(list(omo_skills.rglob("SKILL.md"))), len(skills))
+            edited = omo_skills / "llmm-debug" / "SKILL.md"
+            edited.write_text("my own edit\n", encoding="utf-8")
+
+            plan = plan_install(site, current, env=env)
+            # A copy the user edited is deleted too; the install backup keeps it.
+            self.assertIn("delete-modified-by-user", [a.status for a in plan.actions if a.dest == edited.resolve()])
+            apply_install(plan, run=_FakeRunner())
+
+            self.assertEqual(list(omo_skills.rglob("SKILL.md")), [])
+            for artifact in skills:
+                name = artifact.relpath.split("/")[1]
+                self.assertTrue((home / ".agents" / "skills" / name / "SKILL.md").is_file(), name)
+            self.assertFalse(plan_install(site, current, env=env).has_changes)
+
 
 if __name__ == "__main__":
     unittest.main()

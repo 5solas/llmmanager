@@ -24,6 +24,23 @@ Run this before you say done. It must exit with code 0.
 
     <fill in: the exact lint or format check command, or "none">
 
+## Python projects
+
+Use these defaults when the code is Python, unless a rule in this file says otherwise.
+
+- Use Python 3.14 or newer, the standard build with the GIL. Do not use the free-threaded build (`python3.14t`); it works less smoothly on Windows (win32).
+- Check the interpreter once: `python -c "import sys; print(sys.version_info >= (3, 14), sys._is_gil_enabled())"` must print `True True`. With uv, ask for `3.14`, not `3.14t`.
+- Lint and format with ruff: `ruff check .` and `ruff format --check .`
+- Check types with ty: `ty check`
+- Run all three before you say done. Each must exit with code 0.
+- If ruff or ty is not installed, say so. Do not skip the check silently.
+
+## Sub-agents
+
+- When you split implementation work across sub-agents, run about 8 of them at the same time.
+- Sub-agents that run at the same time must change different files. Work on the same file runs one after another.
+- Give each sub-agent its task, the files it may change and the check command. Check each result yourself before you combine them.
+
 ## Forbidden actions
 
 - Do not run `git push`, `git reset --hard` or `git clean`.

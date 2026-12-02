@@ -13,7 +13,7 @@ The tool can write the drafts for you. Save the request as a file and run:
 
 1. Read the whole request. List the files that must exist or change when it is done.
 2. Cut the work into 3 to 10 tasks. Each task has one deliverable and fits in one session.
-3. Order the tasks. A task may depend only on earlier tasks.
+3. Order the tasks. A task may depend only on earlier tasks. Tasks that change different files get no `depends`, so they can run at the same time.
 4. Give each task a check command, or acceptance criteria, or both. A task that nobody can check is not allowed.
 5. Write one file per task into `{{queue_dir}}/draft/`. Name the files `001-short-name.md`, `002-short-name.md` and so on.
 6. Use exactly this format:
