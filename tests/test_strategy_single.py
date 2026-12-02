@@ -24,6 +24,7 @@ from llmmanager.contracts import (
 )
 from llmmanager.errors import GitError, LlmManagerError
 from llmmanager.strategies import get_strategy, single, task_workdir
+from tests.fakes.unused_git import UnusedGitMethods
 from tests.support import make_site
 
 PASSING = CheckReport([CheckItem("command", "python -m unittest", True)])
@@ -76,12 +77,12 @@ class FakeReviewer:
         return _next(self.verdicts, len(self.calls) - 1)
 
 
-class FakeGit:
+class FakeGit(UnusedGitMethods):
     def __init__(self, discard_error: Exception | None = None) -> None:
         self.calls: list[Any] = []
         self.discard_error = discard_error
 
-    def save_patch(self, dest: Path) -> bool:
+    def save_patch(self, dest: Path, base: str | None = None) -> bool:
         self.calls.append(("save_patch", dest))
         return True
 

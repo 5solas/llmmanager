@@ -188,7 +188,7 @@ class RenderAllTest(unittest.TestCase):
                 calls.append(_name)
                 return [Artifact(agent=AGENT_DOCS, relpath="%s.md" % _name, content="x\n", kind=KIND_DOC)]
 
-            module.build = build
+            module.__dict__["build"] = build
             fakes[module.__name__] = module
         with mock.patch.dict(sys.modules, fakes):
             artifacts = self.render.render_all(self.site)
@@ -223,7 +223,7 @@ class WriteOutTest(unittest.TestCase):
         artifacts = self.render.render_all(make_site(), FAKE_BUILDERS)
         paths = self.render.write_out(artifacts, out)
         self.assertEqual(paths, [out.joinpath(*a.relpath.split("/")) for a in artifacts])
-        for artifact, path in zip(artifacts, paths):
+        for artifact, path in zip(artifacts, paths, strict=True):
             self.assertEqual(path.read_text(encoding="utf-8"), artifact.content)
         self.assertTrue((out / "opencode" / "agents" / "llmm-worker.md").is_file())
         self.assertTrue((out / "INSTALL.md").is_file())
@@ -406,7 +406,7 @@ class InstallDocTest(unittest.TestCase):
         section = self.before_use_section()
         numbered = [line for line in section.splitlines() if line[:1].isdigit() and line[1:3] == ". "]
         self.assertEqual(len(numbered), 4, numbered)
-        for line, text in zip(numbered, ("`--site", "현재 폴더", "`LLMMANAGER_SITE`", "도구 폴더")):
+        for line, text in zip(numbered, ("`--site", "현재 폴더", "`LLMMANAGER_SITE`", "도구 폴더"), strict=True):
             self.assertIn(text, line)
         for line in numbered[1:]:
             if "LLMMANAGER_SITE" not in line:

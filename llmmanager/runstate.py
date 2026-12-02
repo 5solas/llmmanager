@@ -70,9 +70,9 @@ class RunDir:
         except FileNotFoundError:
             return {}
         except OSError as exc:
-            raise LlmManagerError("cannot read run state file %s: %s" % (file, exc.strerror or exc))
+            raise LlmManagerError("cannot read run state file %s: %s" % (file, exc.strerror or exc)) from exc
         except ValueError as exc:
-            raise LlmManagerError("run state file %s is not valid JSON: %s" % (file, exc))
+            raise LlmManagerError("run state file %s is not valid JSON: %s" % (file, exc)) from exc
         if not isinstance(state, dict):
             raise LlmManagerError("run state file %s must contain a JSON object" % file)
         return state
@@ -92,7 +92,7 @@ class RunDir:
         except FileNotFoundError:
             return []
         except OSError as exc:
-            raise LlmManagerError("cannot read run results file %s: %s" % (file, exc.strerror or exc))
+            raise LlmManagerError("cannot read run results file %s: %s" % (file, exc.strerror or exc)) from exc
         rows: list[dict] = []
         # Records end with "\n" only: text inside a record may hold U+2028 and other
         # characters that str.splitlines() treats as line ends. Each line is decoded on
@@ -121,7 +121,7 @@ def new_run_dir(runs_root: Path, now: datetime | None = None, adhoc: bool = Fals
     try:
         root.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        raise LlmManagerError("cannot create runs folder %s: %s" % (root, exc.strerror or exc))
+        raise LlmManagerError("cannot create runs folder %s: %s" % (root, exc.strerror or exc)) from exc
     base = new_run_id(now)
     number = 1
     while True:
@@ -132,7 +132,7 @@ def new_run_dir(runs_root: Path, now: datetime | None = None, adhoc: bool = Fals
         except FileExistsError:
             number += 1
         except OSError as exc:
-            raise LlmManagerError("cannot create run folder %s: %s" % (run.path, exc.strerror or exc))
+            raise LlmManagerError("cannot create run folder %s: %s" % (run.path, exc.strerror or exc)) from exc
         else:
             return run
 

@@ -641,7 +641,10 @@ class DocTests(unittest.TestCase):
         # `python -m llmmanager run` finds the queue and runs folders from the folder it starts in.
         content = self.artifacts["hermes/cron-examples.md"].content
         command = next(line for line in content.splitlines() if line.startswith("hermes cron create"))
-        workdir = re.search(r"--workdir (\S+)", command).group(1)
+        found = re.search(r"--workdir (\S+)", command)
+        self.assertIsNotNone(found, command)
+        assert found is not None
+        workdir = found.group(1)
         self.assertNotIn("project", workdir)
         self.assertIn("\ncd %s\n" % workdir, content)
         self.assertIn("--workdir <대기열 폴더", content)

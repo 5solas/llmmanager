@@ -165,7 +165,7 @@ def _split_body(lines: list[str], kinds: list[str]) -> tuple[str, dict[str, list
     sections: dict[str, list[str]] = {}
     current: list[str] | None = None  # None: before the first section, or in an unknown one
     in_section = False
-    for line, kind in zip(lines, kinds):
+    for line, kind in zip(lines, kinds, strict=True):
         if kind == _TEXT:
             heading = _HEADING_RE.match(line)
             if heading and heading.group(1) == "##":
@@ -195,7 +195,7 @@ def _escape(text: str) -> str:
 def _unescape(lines: list[str]) -> str:
     """Section lines as free text; the reverse of ``_escape``."""
     text: list[str] = []
-    for line, kind in zip(lines, _line_kinds(lines)):
+    for line, kind in zip(lines, _line_kinds(lines), strict=True):
         if kind == _TEXT and line.startswith("\\") and _ESCAPE_RE.match(line):
             line = line[1:]
         text.append(line)
@@ -205,7 +205,7 @@ def _unescape(lines: list[str]) -> str:
 def _items(lines: list[str]) -> list[str]:
     """Bullet items. An indented line without a bullet continues the item above it."""
     items: list[str] = []
-    for line, kind in zip(lines, _line_kinds(lines)):
+    for line, kind in zip(lines, _line_kinds(lines), strict=True):
         text = line.strip()
         if not text or kind == _FENCE:
             continue
@@ -221,7 +221,7 @@ def _items(lines: list[str]) -> list[str]:
 
 def _commands(lines: list[str]) -> list[str]:
     commands: list[str] = []
-    for line, kind in zip(lines, _line_kinds(lines)):
+    for line, kind in zip(lines, _line_kinds(lines), strict=True):
         text = line.strip()
         if kind == _FENCE:
             continue
@@ -287,7 +287,9 @@ def _read(text: str, path: Path | None) -> tuple[Task, list[str]]:
     # still found and the other problems listed are real ones.
     kinds, unclosed = _closed_kinds(body)
     if unclosed is not None:
-        marker = _FENCE_RE.match(body[unclosed]).group(1)
+        opening = _FENCE_RE.match(body[unclosed])
+        assert opening is not None  # _closed_kinds reports only lines that open a fence
+        marker = opening.group(1)
         problems.append(
             "the code fence opened with %s on line %d is never closed (end it with a line that holds only %s)"
             % (marker, len(lines) - len(body) + unclosed + 1, marker)
@@ -326,9 +328,9 @@ def load_task(path: Any) -> Task:
     try:
         text = file.read_text(encoding="utf-8-sig")
     except OSError as exc:
-        raise TaskFileError("%s: cannot read the task file: %s" % (file, exc.strerror or exc))
+        raise TaskFileError("%s: cannot read the task file: %s" % (file, exc.strerror or exc)) from exc
     except UnicodeDecodeError:
-        raise TaskFileError("%s: the task file is not UTF-8 text" % file)
+        raise TaskFileError("%s: the task file is not UTF-8 text" % file) from None
     return parse_task(text, file)
 
 

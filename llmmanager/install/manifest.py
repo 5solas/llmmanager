@@ -36,7 +36,7 @@ def sha256_file(path: Path) -> str:
     try:
         return sha256_bytes(path.read_bytes())
     except OSError as exc:
-        raise InstallError("cannot read %s: %s" % (path, exc))
+        raise InstallError("cannot read %s: %s" % (path, exc)) from exc
 
 
 def utc_now_iso() -> str:
@@ -68,7 +68,7 @@ class Manifest:
             raw_text = target.read_text(encoding="utf-8-sig")
             data = json.loads(raw_text)
         except (OSError, ValueError) as exc:
-            raise InstallError("cannot load install manifest %s: %s" % (target, exc))
+            raise InstallError("cannot load install manifest %s: %s" % (target, exc)) from exc
         if not isinstance(data, dict):
             raise InstallError("install manifest %s must contain a JSON object" % target)
 
@@ -126,7 +126,7 @@ class Manifest:
                     temp_path.unlink()
                 except OSError:
                     pass
-            raise InstallError("cannot save install manifest %s: %s" % (target, exc))
+            raise InstallError("cannot save install manifest %s: %s" % (target, exc)) from exc
         self.path = target
         return target
 

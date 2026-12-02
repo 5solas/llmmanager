@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 import weakref
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Sequence
 from pathlib import Path
 
 from llmmanager.contracts import ProcResult
@@ -83,12 +83,12 @@ class _Job:
 
     def terminate(self) -> None:
         """Kill every process in the job."""
-        if self._handle:
+        if self._handle and self._api is not None:
             self._api.TerminateJobObject(self._handle, 1)
 
     def close(self) -> None:
         """Release the job; processes still in it keep running."""
-        if self._handle:
+        if self._handle and self._api is not None:
             self._api.CloseHandle(self._handle)
             self._handle = None
 
@@ -142,7 +142,7 @@ def _must_stop() -> bool:
 
 
 @contextlib.contextmanager
-def _command_slot() -> Iterator[None]:
+def _command_slot() -> Generator[None]:
     """Mark this thread as running a command, so ``kill_all`` waits until that command is gone."""
     me = threading.current_thread()
     with _registry:

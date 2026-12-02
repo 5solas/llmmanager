@@ -40,7 +40,7 @@ import os
 import re
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -80,7 +80,7 @@ def _append_utf8(path: Path, text: str) -> None:
 
 
 @contextmanager
-def _file_lock(lock_path: Path, timeout_s: float = 10.0) -> Iterator[None]:
+def _file_lock(lock_path: Path, timeout_s: float = 10.0) -> Generator[None]:
     deadline = time.monotonic() + timeout_s
     acquired = False
     while True:
@@ -93,7 +93,7 @@ def _file_lock(lock_path: Path, timeout_s: float = 10.0) -> Iterator[None]:
             # On Windows, unlinking a lock file leaves a brief delete-pending
             # window where another process's O_CREAT|O_EXCL raises PermissionError.
             if time.monotonic() >= deadline:
-                raise TimeoutError("timed out waiting for lock file: %s" % lock_path)
+                raise TimeoutError("timed out waiting for lock file: %s" % lock_path) from None
             time.sleep(0.01)
     try:
         yield
@@ -200,9 +200,10 @@ def _record_call(scenario_path: Path, lock_path: Path, record: dict[str, Any]) -
 
 def _configure_stdio() -> None:
     for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
             try:
-                stream.reconfigure(encoding="utf-8")
+                reconfigure(encoding="utf-8")
             except Exception:
                 pass
 

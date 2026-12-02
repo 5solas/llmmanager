@@ -6,7 +6,7 @@ import argparse
 import contextlib
 import os
 import sys
-from collections.abc import Iterator
+from collections.abc import Generator
 from pathlib import Path
 
 from llmmanager import preflight, report, runner, runstate, strategies, wiring
@@ -47,7 +47,7 @@ def _lock_holder(path: Path) -> str:
 
 
 @contextlib.contextmanager
-def _queue_run_lock(runs_dir: Path) -> Iterator[None]:
+def _queue_run_lock(runs_dir: Path) -> Generator[None]:
     """Hold the lock of the queue run, so two runs never work on the same queue and run folder at once.
 
     The lock belongs to the open file, not to the file's presence: the operating system drops
@@ -59,7 +59,7 @@ def _queue_run_lock(runs_dir: Path) -> Iterator[None]:
         path.parent.mkdir(parents=True, exist_ok=True)
         descriptor = os.open(str(path), os.O_RDWR | os.O_CREAT)
     except OSError as exc:
-        raise LlmManagerError("cannot open the run lock file %s: %s" % (path, exc.strerror or exc))
+        raise LlmManagerError("cannot open the run lock file %s: %s" % (path, exc.strerror or exc)) from exc
     try:
         try:
             locked = _try_lock(descriptor)

@@ -12,6 +12,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 from llmmanager.contracts import (
@@ -30,6 +31,7 @@ from llmmanager.contracts import (
     Task,
 )
 from llmmanager.strategies import panel
+from tests.fakes.unused_git import UnusedGitMethods
 from tests.support import make_site
 
 PASS_TEXT = "Looks right.\nREASONS:\n- matches the goal\nVERDICT: PASS"
@@ -110,11 +112,11 @@ class FakeChecker:
         return self.reports.pop(0) if len(self.reports) > 1 else self.reports[0]
 
 
-class FakeGit:
+class FakeGit(UnusedGitMethods):
     def __init__(self):
         self.calls = []
 
-    def save_patch(self, dest):
+    def save_patch(self, dest, base=None):
         self.calls.append(("save_patch", dest))
         return True
 
@@ -144,7 +146,9 @@ class PanelTestCase(unittest.TestCase):
         self.task_dir = self.tmp / "run" / "tasks" / "t1"
 
     def task(self, **overrides):
-        values = dict(id="t1", title="Add parser", goal="Write the parser.", checks=["python -m unittest"])
+        values: dict[str, Any] = dict(
+            id="t1", title="Add parser", goal="Write the parser.", checks=["python -m unittest"]
+        )
         values.update(overrides)
         return Task(**values)
 

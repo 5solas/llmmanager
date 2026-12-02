@@ -163,7 +163,7 @@ class Site:
         try:
             return self.models[alias]
         except KeyError:
-            raise SiteError("unknown model alias: %r" % (alias,))
+            raise SiteError("unknown model alias: %r" % (alias,)) from None
 
     def opposite(self, alias: str) -> str:
         """The other model's alias."""
@@ -179,7 +179,7 @@ class Site:
         try:
             value = self.roles[role]
         except KeyError:
-            raise SiteError("unknown role: %r" % (role,))
+            raise SiteError("unknown role: %r" % (role,)) from None
         if value == ROLE_OPPOSITE:
             if worked_by is None:
                 raise SiteError("role %r is 'opposite' and needs worked_by" % (role,))
@@ -220,7 +220,7 @@ class Site:
         try:
             return self.limits[name]
         except KeyError:
-            raise SiteError("unknown limit: %r" % (name,))
+            raise SiteError("unknown limit: %r" % (name,)) from None
 
     def attempt_order(self) -> list[str]:
         """Model alias per attempt, exactly ``max_attempts`` long (last entry repeats)."""
@@ -234,7 +234,7 @@ class Site:
         try:
             return expand_path(self.paths[name], env)
         except KeyError:
-            raise SiteError("unknown path: %r" % (name,))
+            raise SiteError("unknown path: %r" % (name,)) from None
 
     # ---- identity ---------------------------------------------------------
 
@@ -434,11 +434,11 @@ def load_site(path: Any = DEFAULT_SITE_PATH) -> Site:
     try:
         text = file.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
-        raise SiteError("site file not found: %s (copy site.example.json to site.json and fill it in)" % file)
+        raise SiteError("site file not found: %s (copy site.example.json to site.json and fill it in)" % file) from None
     except OSError as exc:
-        raise SiteError("cannot read site file %s: %s" % (file, exc))
+        raise SiteError("cannot read site file %s: %s" % (file, exc)) from exc
     try:
         data = json.loads(text)
     except ValueError as exc:
-        raise SiteError("site file %s is not valid JSON: %s" % (file, exc))
+        raise SiteError("site file %s is not valid JSON: %s" % (file, exc)) from exc
     return site_from_dict(data)

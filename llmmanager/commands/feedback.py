@@ -66,7 +66,7 @@ def _run(args: argparse.Namespace) -> int:
         with open(str(out_path), "w", encoding="utf-8", newline="\n") as handle:
             handle.write(bundle)
     except OSError as exc:
-        raise LlmManagerError("cannot write feedback file %s: %s" % (out_path, exc.strerror or exc))
+        raise LlmManagerError("cannot write feedback file %s: %s" % (out_path, exc.strerror or exc)) from exc
 
     print(str(out_path))
     return EXIT_OK

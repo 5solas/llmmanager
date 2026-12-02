@@ -10,6 +10,8 @@
 
 ### 1.1 어느 폴더에서나 실행할 수 있게 준비하기
 
+llmmanager는 Python 3.14 이상의 표준(GIL) 빌드가 필요합니다. free-threaded 빌드(`python3.14t`)는 쓰지 않습니다. 에이전트가 실행하는 `python`도 같은 Python이어야 하므로 `python -c "import sys; print(sys.version, sys._is_gil_enabled())"`가 3.14 이상과 `True`를 출력하는지 먼저 확인합니다.
+
 `/llmm-verify` 명령, 작업 규약, 품질 전략 스킬은 에이전트가 프로젝트 폴더 안에서 `python -m llmmanager ...`를 실행하게 합니다. 어느 폴더에서나 `llmmanager` 패키지를 임포트할 수 있도록 아래 두 방법 중 하나를 먼저 설정합니다.
 
 **(a) 권장: `pip install -e .`**

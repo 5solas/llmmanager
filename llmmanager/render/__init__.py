@@ -11,7 +11,7 @@ from __future__ import annotations
 import importlib
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from llmmanager.contracts import KIND_DOC, Artifact
 from llmmanager.errors import LlmManagerError
@@ -72,6 +72,6 @@ def write_out(artifacts: Sequence[Artifact], out_dir: Path) -> list[Path]:
             with open(path, "w", encoding="utf-8", newline="\n") as handle:
                 handle.write(artifact.content.replace("\r\n", "\n"))
         except OSError as exc:
-            raise LlmManagerError("cannot write %s: %s" % (path, exc))
+            raise LlmManagerError("cannot write %s: %s" % (path, exc)) from exc
         paths.append(path)
     return paths

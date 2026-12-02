@@ -32,6 +32,7 @@ from llmmanager.contracts import (
 )
 from llmmanager.errors import GitError
 from llmmanager.strategies import compete
+from tests.fakes.unused_git import UnusedGitMethods
 from tests.support import make_site
 
 RUN_ID = "20261130-101500"
@@ -154,7 +155,7 @@ class FakeGitState:
         self.heads[root] = "commit-made-in-%s" % letter_of(root)
 
 
-class FakeGit:
+class FakeGit(UnusedGitMethods):
     def __init__(self, path: Path, state: FakeGitState) -> None:
         self.path = Path(path)
         self.state = state

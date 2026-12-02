@@ -99,8 +99,35 @@ def _safe_streams() -> None:
                 pass
 
 
+MIN_PYTHON = (3, 14)
+
+
+def python_problem(version: tuple[int, ...], gil_enabled: bool) -> tuple[str, bool] | None:
+    """What is wrong with this interpreter for llmmanager, and whether it is fatal; None when it fits."""
+    if tuple(version[:2]) < MIN_PYTHON:
+        return (
+            "llmmanager needs Python %d.%d or newer (the standard build, not free-threaded); this is Python %s"
+            % (MIN_PYTHON + (".".join(str(part) for part in version[:3]),)),
+            True,
+        )
+    if not gil_enabled:
+        # Free-threaded builds still trip up C extensions and tools on Windows; the GIL build is the supported one.
+        return (
+            "this is a free-threaded Python build with the GIL off; llmmanager is supported on the standard build"
+            " (on Windows, python.exe rather than python3.14t.exe), or set PYTHON_GIL=1",
+            False,
+        )
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     _safe_streams()
+    problem = python_problem(sys.version_info[:3], getattr(sys, "_is_gil_enabled", lambda: True)())
+    if problem is not None:
+        message, fatal = problem
+        print("%s: %s" % ("error" if fatal else "warning", message), file=sys.stderr)
+        if fatal:
+            return EXIT_USAGE
     parser = build_parser()
     args = parser.parse_args(argv)
     func = getattr(args, "func", None)

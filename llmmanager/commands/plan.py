@@ -16,11 +16,11 @@ def _read_request(path: Path) -> str:
     try:
         text = path.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
-        raise LlmManagerError("request file not found: %s" % path)
+        raise LlmManagerError("request file not found: %s" % path) from None
     except OSError as exc:
-        raise LlmManagerError("cannot read request file %s: %s" % (path, exc.strerror or exc))
+        raise LlmManagerError("cannot read request file %s: %s" % (path, exc.strerror or exc)) from exc
     except UnicodeDecodeError:
-        raise LlmManagerError("request file is not valid UTF-8 text: %s" % path)
+        raise LlmManagerError("request file is not valid UTF-8 text: %s" % path) from None
     if not text.strip():
         raise LlmManagerError("request file is empty: %s" % path)
     return text

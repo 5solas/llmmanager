@@ -5,6 +5,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 from llmmanager.contracts import Task
@@ -393,7 +394,14 @@ class ValidateTest(unittest.TestCase):
         self.assertIn("depends", problems[0])
 
     def test_option_values_set_by_code_may_be_integers(self):
-        options = {"candidates": 3, "rounds": 1, "samples": 5, "review_only": 0, "lenses": "security, 보안"}
+        # Task.options is annotated dict[str, str]; code that builds a Task may still put other types in it.
+        options: dict[str, Any] = {
+            "candidates": 3,
+            "rounds": 1,
+            "samples": 5,
+            "review_only": 0,
+            "lenses": "security, 보안",
+        }
         task = Task(id="a", title="t", goal="g", checks=["x"], options=options)
         self.assertEqual(validate_task(task), [])
 
@@ -430,7 +438,8 @@ class ValidateTest(unittest.TestCase):
             ("lenses", " , "),
         ):
             with self.subTest(key=key, value=value):
-                problems = validate_task(Task(id="a", title="t", goal="g", checks=["x"], options={key: value}))
+                options: dict[str, Any] = {key: value}  # wrong types on purpose
+                problems = validate_task(Task(id="a", title="t", goal="g", checks=["x"], options=options))
                 self.assertEqual(len(problems), 1)
                 self.assertIn(key, problems[0])
 
@@ -547,7 +556,8 @@ class RenderTest(unittest.TestCase):
                 self.assert_round_trip(task)
 
     def test_free_text_whitespace_and_option_types_are_normalized(self):
-        task = Task(id="a", title="t", goal="\n one\r\ntwo\r## Checks\n\n", checks=["x"], options={"candidates": 3})
+        options: dict[str, Any] = {"candidates": 3}  # an int set by code
+        task = Task(id="a", title="t", goal="\n one\r\ntwo\r## Checks\n\n", checks=["x"], options=options)
         text = render_task(task)
         self.assertNotIn("\r", text)
         again = parse_task(text)

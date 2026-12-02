@@ -6,7 +6,7 @@ import copy
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any
 
 from llmmanager import __version__, jsonc
 from llmmanager.contracts import (
@@ -748,7 +748,7 @@ def apply_install(plan: InstallPlan, *, run: RunCommand | None = None) -> Instal
                 rollback_note = "; rollback failed (%s)" % rb_exc
         raise InstallError(
             "install failed on %s: %s%s (backup: %s)" % (failed_target, exc, rollback_note, result.backup_dir)
-        )
+        ) from exc
 
     if AGENT_HERMES in applied_agents:
         if runner is None:

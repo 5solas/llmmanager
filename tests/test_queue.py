@@ -49,6 +49,14 @@ class QueueTestCase(unittest.TestCase):
     def ready_order(self) -> list[str]:
         return [task.id for task in self.queue.ready_in_order()]
 
+    def file_names(self, tasks: list[Task]) -> list[str]:
+        names = []
+        for task in tasks:
+            self.assertIsNotNone(task.path, task.id)
+            assert task.path is not None
+            names.append(task.path.name)
+        return names
+
 
 def write_text_python_3_9(self: Path, data: str, encoding: str | None = None, errors: str | None = None) -> int:
     """``Path.write_text`` with the Python 3.9 signature: the ``newline`` parameter came in 3.10."""
@@ -246,7 +254,7 @@ class ReadyInOrderTest(QueueTestCase):
         second = self.put("ready", "b.md", "id: same")
         self.put("ready", "c.md", "depends: same")
         tasks = self.queue.ready_in_order()
-        self.assertEqual([task.path.name for task in tasks], ["a.md", "c.md"])
+        self.assertEqual(self.file_names(tasks), ["a.md", "c.md"])
         self.assertEqual([path for path, _ in self.queue.errors], [second])
         message = self.queue.errors[0][1]
         self.assertNotIn("\n", message)
@@ -268,13 +276,13 @@ class ReadyInOrderTest(QueueTestCase):
     def test_file_name_is_also_an_id_another_file_can_repeat(self) -> None:
         self.put("ready", "a.md")
         second = self.put("ready", "b.md", "id: a")
-        self.assertEqual([task.path.name for task in self.queue.ready_in_order()], ["a.md"])
+        self.assertEqual(self.file_names(self.queue.ready_in_order()), ["a.md"])
         self.assertEqual([path for path, _ in self.queue.errors], [second])
 
     def test_duplicate_of_a_rejected_file_is_kept(self) -> None:
         bad = self.put("ready", "a.md", "id: same\nBAD")
         self.put("ready", "b.md", "id: same")
-        self.assertEqual([task.path.name for task in self.queue.ready_in_order()], ["b.md"])
+        self.assertEqual(self.file_names(self.queue.ready_in_order()), ["b.md"])
         self.assertEqual([path for path, _ in self.queue.errors], [bad])
 
     def test_rejected_files_are_recorded_in_file_name_order(self) -> None:
@@ -446,7 +454,7 @@ class DefaultLoaderTest(QueueTestCase):
             return Task(id="from-taskfile", title="t", goal="g", path=p)
 
         fake_module = types.ModuleType("llmmanager.taskfile")
-        fake_module.load_task = load_task  # type: ignore[attr-defined]
+        fake_module.__dict__["load_task"] = load_task
 
         # While the module cannot be imported, everything that does not load a file still works.
         with mock.patch.dict(sys.modules, {"llmmanager.taskfile": None}):

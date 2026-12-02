@@ -51,7 +51,7 @@ def _cell(value: object) -> str:
     return " ".join(str(value).split()).replace("|", "\\|")
 
 
-def _duration(seconds: object) -> str:
+def _duration(seconds: float | str | None) -> str:
     seconds = float(seconds or 0)
     if seconds < 60:
         return "%.1f초" % seconds

@@ -150,7 +150,8 @@ def run_panel(task: Task, ctx: RunContext, workdir: Path, log_dir: Path) -> tupl
             while waiting:
                 waiting = wait(waiting, timeout=WAIT_STEP_S).not_done
             # A skipped lens gives None only after another lens raised, and that error is raised here.
-            outcomes = [future.result() for future in futures]
+            results = [future.result() for future in futures]
+            outcomes = [outcome for outcome in results if outcome is not None]  # none left: see above
         except BaseException:
             # Leaving the pool waits for the lenses that run: kill their sessions, so that wait is short.
             stop.set()  # first: a thread the kill frees must not start a queued lens
@@ -164,7 +165,7 @@ def run_panel(task: Task, ctx: RunContext, workdir: Path, log_dir: Path) -> tupl
     passed = all(verdict.passed for _, verdict in outcomes)
     reasons: list[str] = []
     lines = ["# 패널 리뷰: %s" % (task.title or task.id), "", "종합 판정: %s" % ("통과" if passed else "실패")]
-    for lens, (model, verdict) in zip(lenses, outcomes):
+    for lens, (model, verdict) in zip(lenses, outcomes, strict=True):
         lines += [
             "",
             "## 관점: %s" % lens,

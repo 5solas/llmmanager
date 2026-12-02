@@ -785,7 +785,10 @@ class BuildFeedbackTest(TempHomeCase):
             "20261130-010203-x",
         ):
             self.write_run(run_id, [])
-            self.assertIn("== run %s ==" % runstate.latest_run(self.runs).run_id, self.build(), msg=run_id)
+            latest = runstate.latest_run(self.runs)
+            self.assertIsNotNone(latest, run_id)
+            assert latest is not None
+            self.assertIn("== run %s ==" % latest.run_id, self.build(), msg=run_id)
 
     def test_unknown_run_id_raises_a_user_error(self):
         self.write_run("r1", [])

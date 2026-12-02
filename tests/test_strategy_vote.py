@@ -51,6 +51,7 @@ class FakeEngine:
         self._lock = threading.Lock()
 
     def run_agent(self, *, agent, model_alias, prompt, workdir, timeout_s, log_dir=None, variant=""):
+        assert log_dir is not None, "the vote strategy gives every sample its own log folder"
         index = int(log_dir.name.split("-")[1]) - 1
         with self._lock:
             self._active += 1

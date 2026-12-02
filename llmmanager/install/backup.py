@@ -57,7 +57,7 @@ def create_backup(files: Sequence[Path], backups_root: Path, *, label: str) -> P
     try:
         backup_dir = _allocate_backup_dir(Path(backups_root), label, now=now)
     except OSError as exc:
-        raise InstallError("cannot create backup directory under %s: %s" % (backups_root, exc))
+        raise InstallError("cannot create backup directory under %s: %s" % (backups_root, exc)) from exc
 
     entries: list[dict[str, Any]] = []
     seen: set = set()
@@ -73,7 +73,7 @@ def create_backup(files: Sequence[Path], backups_root: Path, *, label: str) -> P
             is_file = resolved.is_file()
             exists = resolved.exists()
         except OSError as exc:
-            raise InstallError("cannot inspect %s for backup: %s" % (resolved, exc))
+            raise InstallError("cannot inspect %s for backup: %s" % (resolved, exc)) from exc
 
         if is_file:
             relpath = _root_anchored_relpath(resolved)
@@ -82,7 +82,7 @@ def create_backup(files: Sequence[Path], backups_root: Path, *, label: str) -> P
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(str(resolved), str(destination))
             except OSError as exc:
-                raise InstallError("cannot back up %s: %s" % (resolved, exc))
+                raise InstallError("cannot back up %s: %s" % (resolved, exc)) from exc
             entries.append(
                 {
                     "original": key,
@@ -111,7 +111,7 @@ def create_backup(files: Sequence[Path], backups_root: Path, *, label: str) -> P
     try:
         (backup_dir / INDEX_FILENAME).write_bytes(index_bytes)
     except OSError as exc:
-        raise InstallError("cannot write backup index in %s: %s" % (backup_dir, exc))
+        raise InstallError("cannot write backup index in %s: %s" % (backup_dir, exc)) from exc
     return backup_dir
 
 
@@ -123,7 +123,7 @@ def list_backups(backups_root: Path) -> list[str]:
             return []
         names = [entry.name for entry in root.iterdir() if entry.is_dir() and (entry / INDEX_FILENAME).is_file()]
     except OSError as exc:
-        raise InstallError("cannot list backups in %s: %s" % (root, exc))
+        raise InstallError("cannot list backups in %s: %s" % (root, exc)) from exc
     return sorted(names)
 
 
@@ -135,7 +135,7 @@ def _load_validated_entries(backup_dir: Path) -> list[dict[str, Any]]:
     try:
         data = json.loads(index_path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
-        raise InstallError("cannot read backup index %s: %s" % (index_path, exc))
+        raise InstallError("cannot read backup index %s: %s" % (index_path, exc)) from exc
 
     entries = data.get("entries") if isinstance(data, dict) else None
     if not isinstance(entries, list):
@@ -181,7 +181,7 @@ def _apply_restore_entry(backup_dir: Path, entry: dict[str, Any]) -> Path | None
             original.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(str(source), str(original))
         except OSError as exc:
-            raise InstallError("cannot restore %s: %s" % (original, exc))
+            raise InstallError("cannot restore %s: %s" % (original, exc)) from exc
         return original
     try:
         if original.is_file() or original.is_symlink():
@@ -190,7 +190,7 @@ def _apply_restore_entry(backup_dir: Path, entry: dict[str, Any]) -> Path | None
         if original.is_dir():
             raise InstallError("cannot remove directory created at file path: %s" % original)
     except OSError as exc:
-        raise InstallError("cannot remove %s during restore: %s" % (original, exc))
+        raise InstallError("cannot remove %s during restore: %s" % (original, exc)) from exc
     return None
 
 

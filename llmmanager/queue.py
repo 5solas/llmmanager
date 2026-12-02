@@ -42,7 +42,7 @@ class Queue:
             except OSError as exc:
                 raise QueueError(
                     "cannot create queue folder %s: %s; check queue_dir in the site file" % (folder, _reason(exc))
-                )
+                ) from exc
 
     def dir(self, state: str) -> Path:
         """The folder holding the task files in ``state``."""
@@ -65,14 +65,16 @@ class Queue:
         placed: set[str] = set()
         ordered: list[Task] = []
         while pending:
-            for index, task in enumerate(pending):
-                if all(dep in placed or dep not in ready_ids for dep in task.depends):
-                    break
-            else:
+            index = next(
+                (i for i, task in enumerate(pending) if all(d in placed or d not in ready_ids for d in task.depends)),
+                None,
+            )
+            if index is None:
                 # Only tasks in or behind a dependency cycle are left: keep file-name order.
                 ordered.extend(pending)
                 break
-            ordered.append(pending.pop(index))
+            task = pending.pop(index)
+            ordered.append(task)
             placed.add(task.id)
         return ordered
 
@@ -104,7 +106,7 @@ class Queue:
             raise QueueError(
                 "cannot move task file %s to %s: %s; check that the file is still there and not open "
                 "in another program, then move it by hand" % (source, folder, _reason(exc))
-            )
+            ) from exc
         task.path = target
         return target
 
@@ -133,6 +135,7 @@ class Queue:
         kept: list[Task] = []
         for task in tasks:
             owner = first.setdefault(task.id, task)
+            assert task.path is not None and owner.path is not None  # read from files in the queue
             if owner is task:
                 kept.append(task)
             else:

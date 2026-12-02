@@ -348,6 +348,7 @@ class SharedRenderTest(unittest.TestCase):
         # The repeated range holds the step that does the work and the step that checks it.
         match = re.search(r"^repeat (\d+) to (\d+)\b", dict(steps)[repeat])
         self.assertIsNotNone(match)
+        assert match is not None
         first, last = int(match.group(1)), int(match.group(2))
         self.assertTrue(plan < first < check <= last < repeat, (first, last))
 

@@ -30,16 +30,16 @@ class ReportCase(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
-        self.run = RunDir(self.tmp / "runs", "20261130-101500")
+        self.run_dir = RunDir(self.tmp / "runs", "20261130-101500")
 
     def add_raw_result(self, row):
         """Append a result line as another writer could have left it (null or missing fields)."""
-        self.run.ensure()
-        with open(str(self.run.path / "results.jsonl"), "ab") as handle:
+        self.run_dir.ensure()
+        with open(str(self.run_dir.path / "results.jsonl"), "ab") as handle:
             handle.write(json.dumps(row).encode("utf-8") + b"\n")
 
     def add_mixed_results(self):
-        self.run.append_result(
+        self.run_dir.append_result(
             TaskResult(
                 task_id="add-retry",
                 status=STATUS_PASSED,
@@ -49,7 +49,7 @@ class ReportCase(unittest.TestCase):
                 commit="abc123",
             )
         )
-        self.run.append_result(
+        self.run_dir.append_result(
             TaskResult(
                 task_id="write-docs",
                 status=STATUS_PASSED,
@@ -60,7 +60,7 @@ class ReportCase(unittest.TestCase):
                 commit="def456",
             )
         )
-        self.run.append_result(
+        self.run_dir.append_result(
             TaskResult(
                 task_id="fix-parser",
                 status=STATUS_FAILED,
@@ -77,10 +77,10 @@ class ReportCase(unittest.TestCase):
                 reason="[FAIL] command: python -m unittest",
             )
         )
-        self.run.append_result(
+        self.run_dir.append_result(
             TaskResult(task_id="use-parser", status=STATUS_SKIPPED, reason="waiting for: fix-parser")
         )
-        self.run.append_result(
+        self.run_dir.append_result(
             TaskResult(task_id="broken-task", status=STATUS_ERROR, reason="engine command not found: opencode")
         )
 
@@ -88,7 +88,7 @@ class ReportCase(unittest.TestCase):
 class BuildReportTests(ReportCase):
     def test_mixed_run(self):
         self.add_mixed_results()
-        text = report.build_report(self.run)
+        text = report.build_report(self.run_dir)
 
         self.assertIn("20261130-101500", text)
         for task_id in ("add-retry", "write-docs", "fix-parser", "use-parser", "broken-task"):
@@ -99,11 +99,11 @@ class BuildReportTests(ReportCase):
         self.assertIn("실패: 1", text)
         self.assertIn("건너뜀: 1", text)
         self.assertIn("오류: 1", text)
-        self.assertIn(str(self.run.path), text)
+        self.assertIn(str(self.run_dir.path), text)
 
     def test_table_has_one_row_per_task(self):
         self.add_mixed_results()
-        lines = report.build_report(self.run).splitlines()
+        lines = report.build_report(self.run_dir).splitlines()
         self.assertIn("| 작업 | 상태 | 전략 | 시도 | 시도별 모델 | 소요 시간 |", lines)
         self.assertIn("| add-retry | 통과 | single | 1 | strong | 42.5초 |", lines)
         self.assertIn("| write-docs | 통과 | refine | 1 | fast | 2분 05초 |", lines)
@@ -113,7 +113,7 @@ class BuildReportTests(ReportCase):
 
     def test_failure_section_has_reason_and_last_attempt_failure(self):
         self.add_mixed_results()
-        text = report.build_report(self.run)
+        text = report.build_report(self.run_dir)
         section = text.split("## 실패 원인")[1].split("\n## ")[0]
 
         self.assertIn("fix-parser", section)
@@ -130,65 +130,65 @@ class BuildReportTests(ReportCase):
 
     def test_skipped_task_shows_why(self):
         self.add_mixed_results()
-        self.assertIn("waiting for: fix-parser", report.build_report(self.run))
+        self.assertIn("waiting for: fix-parser", report.build_report(self.run_dir))
 
     def test_branch_is_listed_once(self):
         self.add_mixed_results()
-        text = report.build_report(self.run)
+        text = report.build_report(self.run_dir)
         section = text.split("## 병합할 브랜치")[1]
         self.assertIn(BRANCH, section)
         self.assertEqual(text.count(BRANCH), 1)
 
     def test_no_failures_and_no_branches_say_so(self):
-        self.run.append_result(TaskResult(task_id="only", status=STATUS_PASSED))
-        text = report.build_report(self.run)
+        self.run_dir.append_result(TaskResult(task_id="only", status=STATUS_PASSED))
+        text = report.build_report(self.run_dir)
         self.assertIn("실패한 작업이 없습니다.", text)
         self.assertIn("병합할 브랜치가 없습니다.", text)
 
     def test_later_result_replaces_an_earlier_one_for_the_same_task(self):
         # A resumed run executes a task again that was skipped before the interruption.
-        self.run.append_result(TaskResult(task_id="t1", status=STATUS_SKIPPED, reason="waiting for: t0"))
-        self.run.append_result(TaskResult(task_id="t2", status=STATUS_PASSED))
-        self.run.append_result(TaskResult(task_id="t1", status=STATUS_PASSED))
-        text = report.build_report(self.run)
+        self.run_dir.append_result(TaskResult(task_id="t1", status=STATUS_SKIPPED, reason="waiting for: t0"))
+        self.run_dir.append_result(TaskResult(task_id="t2", status=STATUS_PASSED))
+        self.run_dir.append_result(TaskResult(task_id="t1", status=STATUS_PASSED))
+        text = report.build_report(self.run_dir)
         self.assertIn("통과: 2", text)
         self.assertIn("건너뜀: 0", text)
         self.assertEqual(sum(1 for line in text.splitlines() if line.startswith("| t1 |")), 1)
 
     def test_failed_task_with_a_unicode_line_separator_is_still_reported(self):
-        self.run.append_result(TaskResult(task_id="t1", status=STATUS_FAILED, reason="bad tail"))
-        self.run.append_result(TaskResult(task_id="t2", status=STATUS_PASSED))
-        text = report.build_report(self.run)
+        self.run_dir.append_result(TaskResult(task_id="t1", status=STATUS_FAILED, reason="bad tail"))
+        self.run_dir.append_result(TaskResult(task_id="t2", status=STATUS_PASSED))
+        text = report.build_report(self.run_dir)
         self.assertIn("- 전체: 2", text)
         self.assertIn("실패: 1", text)
         self.assertIn("### t1 (실패)", text)
         self.assertNotIn("실패한 작업이 없습니다.", text)
-        self.assertIn("failed: 1", report.build_status(self.run))
+        self.assertIn("failed: 1", report.build_status(self.run_dir))
 
     def test_results_cut_off_inside_a_multibyte_character_still_report_the_rest(self):
-        self.run.append_result(TaskResult(task_id="t1", status=STATUS_FAILED, reason="테스트 실패"))
-        with open(str(self.run.path / "results.jsonl"), "ab") as handle:
+        self.run_dir.append_result(TaskResult(task_id="t1", status=STATUS_FAILED, reason="테스트 실패"))
+        with open(str(self.run_dir.path / "results.jsonl"), "ab") as handle:
             handle.write('{"task_id": "t2", "reason": "테스트 실패'.encode()[:-1])
-        text = report.build_report(self.run)
+        text = report.build_report(self.run_dir)
         self.assertIn("- 전체: 1", text)
         self.assertIn("### t1 (실패)", text)
-        self.assertIn("failed: 1", report.build_status(self.run))
+        self.assertIn("failed: 1", report.build_status(self.run_dir))
 
     def test_table_cells_cannot_break_the_table(self):
-        self.run.append_result(TaskResult(task_id="a|b", status=STATUS_PASSED))
-        self.assertIn("| a\\|b | 통과 |", report.build_report(self.run))
+        self.run_dir.append_result(TaskResult(task_id="a|b", status=STATUS_PASSED))
+        self.assertIn("| a\\|b | 통과 |", report.build_report(self.run_dir))
 
     def test_empty_run_says_there_are_no_results(self):
-        text = report.build_report(self.run)
+        text = report.build_report(self.run_dir)
         self.assertIn("20261130-101500", text)
         self.assertIn("결과가 없습니다", text)
-        self.assertIn(str(self.run.path), text)
+        self.assertIn(str(self.run_dir.path), text)
         self.assertNotIn("| 작업 |", text)
 
     def test_report_ends_with_a_newline(self):
         self.add_mixed_results()
-        self.assertTrue(report.build_report(self.run).endswith("\n"))
-        self.assertTrue(report.build_report(RunDir(self.run.path.parent, "empty")).endswith("\n"))
+        self.assertTrue(report.build_report(self.run_dir).endswith("\n"))
+        self.assertTrue(report.build_report(RunDir(self.run_dir.path.parent, "empty")).endswith("\n"))
 
 
 class NullFieldTests(ReportCase):
@@ -201,7 +201,7 @@ class NullFieldTests(ReportCase):
                 "attempts": [{"number": 1, "model_alias": "strong", "failure": None}],
             }
         )
-        text = report.build_report(self.run)
+        text = report.build_report(self.run_dir)
         self.assertIn("### t1 (실패)", text)
         self.assertIn("사유: checks failed", text)
         self.assertNotIn("마지막 시도", text)
@@ -226,7 +226,7 @@ class NullFieldTests(ReportCase):
             }
         )
         self.add_raw_result({"task_id": None, "status": None, "attempts": None, "extra": {"critique_files": None}})
-        text = report.build_report(self.run)
+        text = report.build_report(self.run_dir)
         self.assertNotIn("None", text)
         self.assertIn("- 전체: 2", text)
         self.assertIn("| t1 | 실패 |  | 2 | strong, - | 0.0초 |", text.splitlines())
@@ -234,24 +234,24 @@ class NullFieldTests(ReportCase):
         self.assertIn("마지막 시도 (2회차, 모델 -):", text)
         self.assertIn("last failure", text)
         self.assertIn("병합할 브랜치가 없습니다.", text)
-        self.assertNotIn("None", report.build_status(self.run))
+        self.assertNotIn("None", report.build_status(self.run_dir))
 
     def test_missing_fields_are_empty_everywhere(self):
         self.add_raw_result({"task_id": "t1", "status": STATUS_ERROR, "attempts": [{}]})
         self.add_raw_result({})
-        text = report.build_report(self.run)
+        text = report.build_report(self.run_dir)
         self.assertNotIn("None", text)
         self.assertIn("- 전체: 2", text)
         self.assertIn("### t1 (오류)", text)
-        self.assertIn("error: 1", report.build_status(self.run))
+        self.assertIn("error: 1", report.build_status(self.run_dir))
 
 
 class ResultFileTests(ReportCase):
     def test_files_recorded_by_strategies_are_listed_per_task(self):
-        compare = str(self.run.path / "tasks" / "pick-lib" / "compare.md")
-        answer = str(self.run.path / "tasks" / "count-rows" / "answer.md")
-        panel = str(self.run.path / "tasks" / "audit" / "panel.md")
-        critiques = [str(self.run.path / "tasks" / "essay" / ("attempt-%d" % n) / "critique.md") for n in (1, 2)]
+        compare = str(self.run_dir.path / "tasks" / "pick-lib" / "compare.md")
+        answer = str(self.run_dir.path / "tasks" / "count-rows" / "answer.md")
+        panel = str(self.run_dir.path / "tasks" / "audit" / "panel.md")
+        critiques = [str(self.run_dir.path / "tasks" / "essay" / ("attempt-%d" % n) / "critique.md") for n in (1, 2)]
         for task_id, status, strategy, extra in (
             ("pick-lib", STATUS_PASSED, STRATEGY_COMPETE, {"comparison_file": compare}),
             ("count-rows", STATUS_PASSED, STRATEGY_VOTE, {"answer": "forty-two", "answer_file": answer}),
@@ -259,9 +259,9 @@ class ResultFileTests(ReportCase):
             ("essay", STATUS_PASSED, STRATEGY_REFINE, {"critique_files": critiques}),
             ("plain-task", STATUS_PASSED, STRATEGY_REFINE, {"tally": {"a": 2}}),
         ):
-            self.run.append_result(TaskResult(task_id=task_id, status=status, strategy=strategy, extra=extra))
+            self.run_dir.append_result(TaskResult(task_id=task_id, status=status, strategy=strategy, extra=extra))
 
-        section = report.build_report(self.run).split("## 결과 파일")[1].split("\n## ")[0]
+        section = report.build_report(self.run_dir).split("## 결과 파일")[1].split("\n## ")[0]
         lines = section.splitlines()
         self.assertIn("- pick-lib, 후보 비교: `%s`" % compare, lines)
         self.assertIn("- count-rows, 답변: `%s`" % answer, lines)
@@ -272,15 +272,15 @@ class ResultFileTests(ReportCase):
         self.assertNotIn("forty-two", section)
 
     def test_no_section_when_no_task_recorded_a_file(self):
-        self.run.append_result(TaskResult(task_id="t1", status=STATUS_PASSED, extra={"answer": "42"}))
-        self.run.append_result(
+        self.run_dir.append_result(TaskResult(task_id="t1", status=STATUS_PASSED, extra={"answer": "42"}))
+        self.run_dir.append_result(
             TaskResult(
                 task_id="t2",
                 status=STATUS_PASSED,
                 extra={"comparison_file": "", "answer_file": None, "critique_files": []},
             )
         )
-        self.assertNotIn("결과 파일", report.build_report(self.run))
+        self.assertNotIn("결과 파일", report.build_report(self.run_dir))
 
 
 class MergeBranchTests(ReportCase):
@@ -290,13 +290,13 @@ class MergeBranchTests(ReportCase):
         return path
 
     def section(self):
-        return report.build_report(self.run).split("## 병합할 브랜치")[1]
+        return report.build_report(self.run_dir).split("## 병합할 브랜치")[1]
 
     def test_the_same_branch_name_is_listed_for_each_repository(self):
         one, two = self.repository("one"), self.repository("two")
-        self.run.append_result(TaskResult(task_id="t1", status=STATUS_PASSED, workdir=str(one), branch=BRANCH))
-        self.run.append_result(TaskResult(task_id="t2", status=STATUS_PASSED, workdir=str(two), branch=BRANCH))
-        self.run.append_result(TaskResult(task_id="t3", status=STATUS_FAILED, workdir=str(two), branch=BRANCH))
+        self.run_dir.append_result(TaskResult(task_id="t1", status=STATUS_PASSED, workdir=str(one), branch=BRANCH))
+        self.run_dir.append_result(TaskResult(task_id="t2", status=STATUS_PASSED, workdir=str(two), branch=BRANCH))
+        self.run_dir.append_result(TaskResult(task_id="t3", status=STATUS_FAILED, workdir=str(two), branch=BRANCH))
         lines = self.section().splitlines()
         self.assertIn("- 저장소 `%s`: 브랜치 `%s`" % (one, BRANCH), lines)
         self.assertIn("- 저장소 `%s`: 브랜치 `%s`" % (two, BRANCH), lines)
@@ -307,7 +307,7 @@ class MergeBranchTests(ReportCase):
         (repo / "web" / "src").mkdir(parents=True)
         (repo / "api").mkdir()
         for task_id, workdir in (("t1", repo / "api"), ("t2", repo / "web" / "src"), ("t3", repo)):
-            self.run.append_result(
+            self.run_dir.append_result(
                 TaskResult(task_id=task_id, status=STATUS_PASSED, workdir=str(workdir), branch=BRANCH)
             )
         self.assertEqual(
@@ -317,7 +317,7 @@ class MergeBranchTests(ReportCase):
 
     def test_a_work_folder_whose_repository_is_not_found_is_named_itself(self):
         workdir = self.tmp / "moved-away" / "sub"
-        self.run.append_result(TaskResult(task_id="t1", status=STATUS_PASSED, workdir=str(workdir), branch=BRANCH))
+        self.run_dir.append_result(TaskResult(task_id="t1", status=STATUS_PASSED, workdir=str(workdir), branch=BRANCH))
         # No folder above holds .git, whatever the temp folder of this machine is inside of.
         with mock.patch.object(Path, "exists", return_value=False):
             section = self.section()
@@ -325,16 +325,16 @@ class MergeBranchTests(ReportCase):
 
     def test_a_task_without_a_branch_lists_nothing(self):
         repo = self.repository("one")
-        self.run.append_result(TaskResult(task_id="t1", status=STATUS_FAILED, workdir=str(repo)))
+        self.run_dir.append_result(TaskResult(task_id="t1", status=STATUS_FAILED, workdir=str(repo)))
         self.assertIn("병합할 브랜치가 없습니다.", self.section())
         self.assertNotIn(str(repo), self.section())
 
     def test_the_last_result_of_a_task_decides_its_branch(self):
         repo = self.repository("one")
-        self.run.append_result(
+        self.run_dir.append_result(
             TaskResult(task_id="t1", status=STATUS_PASSED, workdir=str(repo), branch="llmmanager/old")
         )
-        self.run.append_result(TaskResult(task_id="t1", status=STATUS_PASSED, workdir=str(repo), branch=BRANCH))
+        self.run_dir.append_result(TaskResult(task_id="t1", status=STATUS_PASSED, workdir=str(repo), branch=BRANCH))
         self.assertNotIn("llmmanager/old", self.section())
         self.assertIn(BRANCH, self.section())
 
@@ -346,11 +346,11 @@ class RunWarningTests(ReportCase):
     MOVE_NOTE = "could not move the task file to done: [WinError 32] file in use: 'a.md'"
 
     def leave_on_run_branch(self, status="finished"):
-        self.run.ensure()
-        self.run.save_state({"status": status, "left_on_run_branch": [{"folder": self.REPO, "branch": BRANCH}]})
+        self.run_dir.ensure()
+        self.run_dir.save_state({"status": status, "left_on_run_branch": [{"folder": self.REPO, "branch": BRANCH}]})
 
     def add_unmoved_task(self):
-        self.run.append_result(
+        self.run_dir.append_result(
             TaskResult(
                 task_id="a",
                 status=STATUS_PASSED,
@@ -361,9 +361,9 @@ class RunWarningTests(ReportCase):
         )
 
     def test_report_names_a_repository_left_on_its_run_branch(self):
-        self.run.append_result(TaskResult(task_id="b", status=STATUS_FAILED, reason="checks failed"))
+        self.run_dir.append_result(TaskResult(task_id="b", status=STATUS_FAILED, reason="checks failed"))
         self.leave_on_run_branch()
-        text = report.build_report(self.run)
+        text = report.build_report(self.run_dir)
         section = text.split("## 실행 브랜치에 남은 저장소")[1].split("\n## ")[0]
         self.assertIn("- 저장소 `%s`: 브랜치 `%s`" % (self.REPO, BRANCH), section.splitlines())
         self.assertIn("git status", section)
@@ -374,7 +374,7 @@ class RunWarningTests(ReportCase):
     def test_report_of_a_run_without_results_still_names_the_repository(self):
         # Interrupted in the first task: nothing is recorded, but the repository is on the run branch.
         self.leave_on_run_branch(status="running")
-        text = report.build_report(self.run)
+        text = report.build_report(self.run_dir)
         self.assertIn("결과가 없습니다", text)
         self.assertIn("## 실행 브랜치에 남은 저장소", text)
         self.assertIn("- 저장소 `%s`: 브랜치 `%s`" % (self.REPO, BRANCH), text.splitlines())
@@ -382,8 +382,8 @@ class RunWarningTests(ReportCase):
 
     def test_report_lists_a_passed_task_whose_file_was_not_moved(self):
         self.add_unmoved_task()
-        self.run.append_result(TaskResult(task_id="moved", status=STATUS_PASSED))
-        text = report.build_report(self.run)
+        self.run_dir.append_result(TaskResult(task_id="moved", status=STATUS_PASSED))
+        text = report.build_report(self.run_dir)
         self.assertIn("| a | 통과 |", text)
         section = text.split("## 옮기지 못한 작업 파일")[1].split("\n## ")[0]
         entries = [line for line in section.splitlines() if line.startswith("- ")]
@@ -396,10 +396,10 @@ class RunWarningTests(ReportCase):
 
     def test_report_sends_a_failed_task_whose_file_was_not_moved_to_failed(self):
         note = "could not move the task file to failed: gone"
-        self.run.append_result(
+        self.run_dir.append_result(
             TaskResult(task_id="b", status=STATUS_FAILED, reason=note, extra={"queue_move_error": note})
         )
-        section = report.build_report(self.run).split("## 옮기지 못한 작업 파일")[1].split("\n## ")[0]
+        section = report.build_report(self.run_dir).split("## 옮기지 못한 작업 파일")[1].split("\n## ")[0]
         entries = [line for line in section.splitlines() if line.startswith("- ")]
         self.assertEqual(len(entries), 1)
         self.assertTrue(entries[0].startswith("- b (실패)"))
@@ -407,34 +407,34 @@ class RunWarningTests(ReportCase):
 
     def test_a_later_result_without_the_move_error_clears_it(self):
         self.add_unmoved_task()
-        self.run.append_result(TaskResult(task_id="a", status=STATUS_PASSED))
-        self.assertNotIn("옮기지 못한", report.build_report(self.run))
-        self.assertNotIn("not moved", report.build_status(self.run))
+        self.run_dir.append_result(TaskResult(task_id="a", status=STATUS_PASSED))
+        self.assertNotIn("옮기지 못한", report.build_report(self.run_dir))
+        self.assertNotIn("not moved", report.build_status(self.run_dir))
 
     def test_no_warning_sections_when_nothing_went_wrong(self):
         self.add_mixed_results()
-        self.run.save_state({"status": "finished"})
-        text = report.build_report(self.run)
+        self.run_dir.save_state({"status": "finished"})
+        text = report.build_report(self.run_dir)
         self.assertNotIn("실행 브랜치에 남은", text)
         self.assertNotIn("옮기지 못한", text)
-        self.assertNotIn("warning", report.build_status(self.run))
+        self.assertNotIn("warning", report.build_status(self.run_dir))
 
     def test_unusable_values_are_ignored(self):
-        self.run.append_result(TaskResult(task_id="t1", status=STATUS_PASSED, extra={"queue_move_error": ""}))
+        self.run_dir.append_result(TaskResult(task_id="t1", status=STATUS_PASSED, extra={"queue_move_error": ""}))
         self.add_raw_result({"task_id": "t2", "status": STATUS_PASSED, "extra": {"queue_move_error": None}})
         for left in (None, [], "repo", [None, "repo", {}, {"folder": None, "branch": None}]):
-            self.run.save_state({"status": "finished", "left_on_run_branch": left})
-            text = report.build_report(self.run)
+            self.run_dir.save_state({"status": "finished", "left_on_run_branch": left})
+            text = report.build_report(self.run_dir)
             self.assertNotIn("실행 브랜치에 남은", text)
             self.assertNotIn("옮기지 못한", text)
             self.assertNotIn("None", text)
-            self.assertNotIn("warning", report.build_status(self.run))
+            self.assertNotIn("warning", report.build_status(self.run_dir))
 
     def test_status_has_one_line_for_each_warning(self):
         self.add_unmoved_task()
-        self.run.append_result(TaskResult(task_id="b", status=STATUS_FAILED, reason="checks failed"))
+        self.run_dir.append_result(TaskResult(task_id="b", status=STATUS_FAILED, reason="checks failed"))
         self.leave_on_run_branch()
-        text = report.build_status(self.run)
+        text = report.build_status(self.run_dir)
         text.encode("ascii")
         lines = text.splitlines()
         self.assertIn("status: finished", lines)
@@ -447,7 +447,7 @@ class RunWarningTests(ReportCase):
 
     def test_status_of_a_run_without_results_still_names_the_repository(self):
         self.leave_on_run_branch(status="running")
-        lines = report.build_status(self.run).splitlines()
+        lines = report.build_status(self.run_dir).splitlines()
         self.assertIn("status: running", lines)
         self.assertIn("warning: repository left on its run branch: %s (%s)" % (self.REPO, BRANCH), lines)
 
@@ -455,8 +455,8 @@ class RunWarningTests(ReportCase):
 class BuildStatusTests(ReportCase):
     def test_status_lines(self):
         self.add_mixed_results()
-        self.run.save_state({"status": "running"})
-        text = report.build_status(self.run)
+        self.run_dir.save_state({"status": "running"})
+        text = report.build_status(self.run_dir)
         text.encode("ascii")
         self.assertIn("20261130-101500", text)
         self.assertIn("running", text)
@@ -467,21 +467,21 @@ class BuildStatusTests(ReportCase):
         self.assertLessEqual(len(text.splitlines()), 5)
 
     def test_status_without_state_or_results(self):
-        text = report.build_status(self.run)
+        text = report.build_status(self.run_dir)
         self.assertIn("20261130-101500", text)
         self.assertIn("unknown", text)
         self.assertIn("passed: 0", text)
 
     def test_null_state_status_is_unknown(self):
-        self.run.save_state({"status": None})
-        self.assertIn("status: unknown", report.build_status(self.run))
+        self.run_dir.save_state({"status": None})
+        self.assertIn("status: unknown", report.build_status(self.run_dir))
 
     def test_resumed_task_is_counted_once_with_its_last_result(self):
-        self.run.append_result(TaskResult(task_id="t1", status=STATUS_FAILED, reason="interrupted"))
-        self.run.append_result(TaskResult(task_id="t2", status=STATUS_SKIPPED, reason="waiting for: t1"))
-        self.run.append_result(TaskResult(task_id="t1", status=STATUS_PASSED))
-        self.run.append_result(TaskResult(task_id="t2", status=STATUS_PASSED))
-        text = report.build_status(self.run)
+        self.run_dir.append_result(TaskResult(task_id="t1", status=STATUS_FAILED, reason="interrupted"))
+        self.run_dir.append_result(TaskResult(task_id="t2", status=STATUS_SKIPPED, reason="waiting for: t1"))
+        self.run_dir.append_result(TaskResult(task_id="t1", status=STATUS_PASSED))
+        self.run_dir.append_result(TaskResult(task_id="t2", status=STATUS_PASSED))
+        text = report.build_status(self.run_dir)
         self.assertIn("passed: 2", text)
         self.assertIn("failed: 0", text)
         self.assertIn("skipped: 0", text)

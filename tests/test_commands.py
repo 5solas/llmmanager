@@ -10,7 +10,7 @@ import os
 import sys
 import tempfile
 import unittest
-from collections.abc import Iterator
+from collections.abc import Generator
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -33,7 +33,7 @@ def _write(path: Path, text: str) -> None:
 
 
 @contextlib.contextmanager
-def _chdir(path: Path) -> Iterator[None]:
+def _chdir(path: Path) -> Generator[None]:
     previous = Path.cwd()
     os.chdir(str(path))
     try:
@@ -63,7 +63,7 @@ class CommandTests(unittest.TestCase):
         self.cwd.mkdir()
         self.env = {HOME_ENV: str(self.home)}
 
-    def _write_site(self, overrides: dict[str, Any] = None) -> Path:
+    def _write_site(self, overrides: dict[str, Any] | None = None) -> Path:
         data = example_site_dict()
         data["engines"]["opencode"]["command"] = fake_agent.command(sys.executable)
         if overrides:

@@ -16,16 +16,35 @@ from llmmanager.contracts import (
     STATUS_FAILED,
     STATUS_PASSED,
     STATUS_SKIPPED,
+    CheckReport,
+    EngineResult,
     RunContext,
     Task,
     TaskResult,
+    Verdict,
 )
 from llmmanager.errors import GitError
 from llmmanager.runner import RunOptions, run_queue
+from tests.fakes.unused_git import UnusedGitMethods
 from tests.support import make_site
 
 RUN_ID = "20261130-010203"
 BRANCH = "llmmanager/" + RUN_ID
+
+
+class UnusedEngine:
+    """The runner hands the context to strategies; the fake strategies here never start an agent."""
+
+    def run_agent(self, **kwargs: Any) -> EngineResult:
+        raise AssertionError("the engine is not expected in runner tests")
+
+
+def unused_checker(task: Task, workdir: Path) -> CheckReport:
+    raise AssertionError("the checker is not expected in runner tests")
+
+
+def unused_reviewer(task: Task, model_alias: str, workdir: Path, log_dir: Path) -> Verdict:
+    raise AssertionError("the reviewer is not expected in runner tests")
 
 
 class FakeQueue:
@@ -84,7 +103,7 @@ class FakeRecorder(BareRecorder):
         return copy.deepcopy(self.previous_rows) + [result.to_json() for result in self.results]
 
 
-class FakeGit:
+class FakeGit(UnusedGitMethods):
     def __init__(
         self,
         name: str,
@@ -198,11 +217,11 @@ class RunnerTestCase(unittest.TestCase):
         self.recorder = FakeRecorder(self.events)
         self.ctx = RunContext(
             site=make_site(),
-            engine=None,
+            engine=UnusedEngine(),
             run_id=RUN_ID,
             run_dir=self.run_dir,
-            checker=None,
-            reviewer=None,
+            checker=unused_checker,
+            reviewer=unused_reviewer,
             git_for=self._git_for,
             log=self.logs.append,
         )
@@ -237,9 +256,11 @@ class RunnerTestCase(unittest.TestCase):
 
         return execute
 
-    def run_queue(self, queue: FakeQueue, **options: Any) -> list[TaskResult]:
+    def run_queue(self, queue: FakeQueue, recorder: BareRecorder | None = None, **options: Any) -> list[TaskResult]:
         options.setdefault("default_workdir", self.work)
-        return run_queue(self.ctx, queue, self.recorder, RunOptions(**options), get_strategy=self.get_strategy)
+        if recorder is None:
+            recorder = self.recorder
+        return run_queue(self.ctx, queue, recorder, RunOptions(**options), get_strategy=self.get_strategy)
 
     def executed_ids(self) -> list[str]:
         return [entry[0] for entry in self.executed]
@@ -324,7 +345,7 @@ class OrderAndResultsTests(RunnerTestCase):
 
     def test_default_get_strategy_is_imported_lazily_from_strategies(self) -> None:
         fake = types.ModuleType("llmmanager.strategies")
-        fake.get_strategy = self.get_strategy  # type: ignore[attr-defined]
+        fake.__dict__["get_strategy"] = self.get_strategy
         queue = FakeQueue([task("a")])
 
         with mock.patch.dict(sys.modules, {"llmmanager.strategies": fake}):
@@ -1170,12 +1191,12 @@ class StateTests(RunnerTestCase):
         self.assertEqual(states[-1]["counts"], {"passed": 4, "failed": 1, "skipped": 0, "error": 0})
 
     def test_recorder_that_cannot_read_back_gets_the_counts_of_this_invocation(self) -> None:
-        self.recorder = BareRecorder(self.events)
+        recorder = BareRecorder(self.events)
         self.outcomes["b"] = STATUS_FAILED
 
-        self.run_queue(FakeQueue([task("a"), task("b")]))
+        self.run_queue(FakeQueue([task("a"), task("b")]), recorder=recorder)
 
-        final = self.recorder.states[-1]
+        final = recorder.states[-1]
         self.assertEqual(final["tasks"], ["a", "b"])
         self.assertEqual(final["counts"], {"passed": 1, "failed": 1, "skipped": 0, "error": 0})
 

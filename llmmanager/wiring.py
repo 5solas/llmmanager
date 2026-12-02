@@ -81,7 +81,7 @@ def _is_tracked(root: Path, path: Path) -> bool:
     try:
         listed = subprocess.run(command, cwd=str(root), capture_output=True, stdin=subprocess.DEVNULL)
     except OSError as exc:
-        raise GitError("%s failed: %s" % (" ".join(command), exc))
+        raise GitError("%s failed: %s" % (" ".join(command), exc)) from exc
     if listed.returncode != 0:
         detail = listed.stderr.decode("utf-8", errors="replace").strip()
         raise GitError("%s failed (exit %d): %s" % (" ".join(command), listed.returncode, detail))

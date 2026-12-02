@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
-from collections.abc import Iterator
+from collections.abc import Generator
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -60,7 +60,7 @@ def _init_repo(path: Path) -> tuple[str, str]:
 
 
 @contextlib.contextmanager
-def _chdir(path: Path) -> Iterator[None]:
+def _chdir(path: Path) -> Generator[None]:
     previous = Path.cwd()
     os.chdir(str(path))
     try:

@@ -2,6 +2,8 @@
 
 ## 미출시
 
+- **Python 3.14 이상 필요**: `requires-python`을 3.14로 올렸습니다. 3.14 미만에서는 명령이 오류로 끝나고, free-threaded 빌드에서는 경고합니다.
+- **ruff·ty 기본 적용**: `pyproject.toml`에 ruff(줄 길이 120, pyupgrade·bugbear·import 정렬)와 ty 설정을 넣고 저장소 전체가 두 검사를 통과하게 했습니다. 예외를 바꿔 다시 던질 때 원래 예외를 연결합니다.
 - **`llmm-draft` 스킬 추가**: 작업 전에 요청 문서를 사용자와 함께 씁니다. 빈 곳은 한 번에 하나씩 묻고, 승인 후 `plan`으로 넘깁니다. OpenCode `/llmm-spec`도 빈 곳을 먼저 묻습니다.
 - **OmO Native 스킬 중복 경고 해소**: 공용 스킬을 `~/.omo/agent/skills/`에 더 이상 복사하지 않습니다. 이전 버전의 사본은 재설치 때 지워집니다.
 - **Git Bash/MSYS chdir 오류 수정**: 에이전트를 띄울 때 `PWD`를 작업 폴더의 네이티브 경로로 바꾸고 `OLDPWD`를 지웁니다.
@@ -9,7 +11,7 @@
 
 ## 0.1.0 (2026-11-30)
 
-초기 릴리스입니다. Python 3.9 이상, 표준 라이브러리 전용으로 Windows와 Linux에서 동작합니다.
+초기 릴리스입니다. (당시) Python 3.9 이상, 표준 라이브러리 전용으로 Windows와 Linux에서 동작합니다.
 
 - **패키지 설치 및 사이트 파일 탐색**: `pyproject.toml`(`pip install -e .` 및 `llmmanager` 명령 제공), `--site` 생략 시 현재 폴더의 `site.json` → `LLMMANAGER_SITE` → 패키지 옆 `site.json` 순 자동 탐색.
 - **사이트 파일 및 엔드포인트 점검 (`probe`)**: `site.json` 모델·역할·한도·경로 검증, `/models`·대화·구조화 도구 호출·추론 전환·이미지 입력 점검.

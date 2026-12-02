@@ -38,6 +38,29 @@ class CliTest(unittest.TestCase):
         self.assertIsNotNone(parser)
 
 
+class PythonVersionTest(unittest.TestCase):
+    def test_supported_interpreter_has_no_problem(self):
+        self.assertIsNone(cli.python_problem((3, 14, 0), True))
+        self.assertIsNone(cli.python_problem((3, 15, 2), True))
+
+    def test_older_python_is_fatal(self):
+        problem = cli.python_problem((3, 12, 7), True)
+        self.assertIsNotNone(problem)
+        assert problem is not None
+        message, fatal = problem
+        self.assertTrue(fatal)
+        self.assertIn("3.14", message)
+        self.assertIn("3.12.7", message)
+
+    def test_free_threaded_build_is_a_warning(self):
+        problem = cli.python_problem((3, 14, 0), False)
+        self.assertIsNotNone(problem)
+        assert problem is not None
+        message, fatal = problem
+        self.assertFalse(fatal)
+        self.assertIn("free-threaded", message)
+
+
 class SiteLookupTest(unittest.TestCase):
     """Where a command finds the site file when it runs in a project folder."""
 

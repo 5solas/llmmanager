@@ -4,7 +4,7 @@ Every module exchanges these types, so they are defined once here. Modules
 receive their collaborators as arguments (dependency injection) instead of
 importing each other, which lets each module be built and tested alone.
 
-Python 3.9 compatible: annotations are strings (``from __future__``).
+Annotations are strings (``from __future__``), so modules may refer to each other's types freely.
 """
 
 from __future__ import annotations

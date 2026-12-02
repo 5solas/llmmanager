@@ -25,7 +25,7 @@ def get_strategy(name: str) -> StrategyProtocol:
     except ModuleNotFoundError as exc:
         if exc.name != module_name:
             raise  # the strategy exists but one of its own imports is broken
-        raise unknown
+        raise unknown from exc
     execute = getattr(module, "execute", None)
     if not callable(execute):
         raise unknown

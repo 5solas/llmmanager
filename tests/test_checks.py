@@ -31,7 +31,7 @@ def proc(returncode=0, stdout="", stderr="", timed_out=False, error="", duration
 class FakeRun:
     """Stands in for llmmanager.proc.run: records calls, answers from a table."""
 
-    def __init__(self, results: dict[str, ProcResult] = None):
+    def __init__(self, results: dict[str, ProcResult] | None = None):
         self.results = results or {}
         self.calls: list[tuple[Any, dict[str, Any]]] = []
 
@@ -110,6 +110,7 @@ class DeliverableTests(ChecksTestCase):
                 with mock.patch.object(Path, "stat", side_effect=error):
                     item = self.check_one("locked/result.txt")
                 self.assertEqual((item.kind, item.target, item.ok), ("deliverable", "locked/result.txt", False))
+                assert error.errno is not None
                 self.assertEqual(item.detail, "cannot check: " + os.strerror(error.errno))
 
     def test_later_items_are_still_checked_after_a_path_that_cannot_be_checked(self):
@@ -278,7 +279,7 @@ class DefaultRunTests(ChecksTestCase):
     def test_run_defaults_to_llmmanager_proc_run(self):
         fake = FakeRun()
         module = types.ModuleType("llmmanager.proc")
-        module.run = fake
+        module.__dict__["run"] = fake
         with mock.patch.dict(sys.modules, {"llmmanager.proc": module}):
             report = run_checks(make_task(checks=["echo hi"]), self.workdir, timeout_s=9)
         self.assertTrue(report.ok)

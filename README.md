@@ -6,7 +6,9 @@
 
 ## 요구 사항
 
-- Python 3.9 이상 (표준 라이브러리만 사용, 추가 패키지 설치 없음)
+- Python 3.14 이상, free-threaded가 아닌 표준(GIL) 빌드 (표준 라이브러리만 사용, 추가 패키지 설치 없음)
+  - Windows에서는 `python3.14t.exe`가 아닌 `python.exe`를 씁니다. 에이전트가 실행하는 `python -m llmmanager`의 `python`도 3.14 이상이어야 합니다.
+  - 3.14보다 낮으면 명령이 오류로 끝나고, free-threaded 빌드면 경고를 냅니다.
 - Windows 또는 Linux
 - 사내 OpenAI 호환 모델 서버(예: vLLM) 및 사용할 에이전트(OpenCode 2, Hermes, OmO Native 중 설치된 것)
 
@@ -64,3 +66,16 @@ Windows PowerShell에서는 `cp` 대신 `Copy-Item site.example.json site.json`�
 - [전체 사용 안내 (docs/usage-ko.md)](docs/usage-ko.md): 처음 설치부터 재설치, 대화형·대기열 사용, 전략, Hermes 야간 실행, 피드백, 문제 해결까지
 - [설계 문서](docs/superpowers/specs/2026-11-30-weak-model-agent-harness-design.md): 설계 의도와 구조
 - [변경 기록 (CHANGELOG.md)](CHANGELOG.md): 버전별 변경 사항
+
+## 개발
+
+llmmanager를 고칠 때는 ruff와 ty 검사를 기본으로 통과시킵니다. 설정은 `pyproject.toml`에 있습니다.
+
+```bash
+ruff check .
+ruff format --check .
+ty check
+python -m unittest discover -s tests -t .
+```
+
+네 명령 모두 종료 코드 0이어야 커밋합니다.

@@ -11,6 +11,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 from llmmanager import proc
@@ -212,7 +213,9 @@ class RunBasicsTest(TempDirCase):
         self.assertFalse(result.ok)
 
     def test_cwd_with_a_nul_byte_returns_error_without_raising(self) -> None:
-        for cwd in (Path("bad\0folder"), "bad\0folder"):
+        # The str is deliberate: a caller may pass a str although the annotation says Path.
+        cwds: tuple[Any, ...] = (Path("bad\0folder"), "bad\0folder")
+        for cwd in cwds:
             result = proc.run([PY, "-c", "print('hi')"], cwd=cwd)
             self.assertIsNone(result.returncode)
             self.assertTrue(result.error)

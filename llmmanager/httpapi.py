@@ -124,7 +124,7 @@ def _request_json(
         try:
             api_key.encode("latin-1")
         except UnicodeEncodeError:
-            raise HttpError(None, "invalid API key: contains non-Latin-1 characters")
+            raise HttpError(None, "invalid API key: contains non-Latin-1 characters") from None
         headers["Authorization"] = "Bearer %s" % api_key
     body_bytes: bytes | None = None
     if payload is not None:
@@ -150,24 +150,24 @@ def _request_json(
             except Exception:
                 pass
         detail = _extract_error_detail(error_text, str(exc.reason or "HTTP error"))
-        raise HttpError(exc.code, detail)
+        raise HttpError(exc.code, detail) from exc
     except urllib.error.URLError as exc:
         if isinstance(exc.reason, (TimeoutError, socket.timeout)):
-            raise HttpError(None, "request timed out after %ss" % timeout)
-        raise HttpError(None, "connection failed: %s" % _format_error_reason(exc.reason))
+            raise HttpError(None, "request timed out after %ss" % timeout) from exc
+        raise HttpError(None, "connection failed: %s" % _format_error_reason(exc.reason)) from exc
     except TimeoutError:
-        raise HttpError(None, "request timed out after %ss" % timeout)
+        raise HttpError(None, "request timed out after %ss" % timeout) from None
     except (ValueError, UnicodeError) as exc:
-        raise HttpError(None, "invalid request URL or header: %s" % _ascii_one_line(str(exc)))
+        raise HttpError(None, "invalid request URL or header: %s" % _ascii_one_line(str(exc))) from exc
     except (OSError, http.client.HTTPException) as exc:
-        raise HttpError(None, "request failed: %s" % _format_error_reason(exc))
+        raise HttpError(None, "request failed: %s" % _format_error_reason(exc)) from exc
 
     decoded = raw_bytes.decode("utf-8", errors="replace")
     try:
         return json.loads(decoded)
     except ValueError as exc:
         snippet = decoded.replace("\r", " ").replace("\n", " ").strip()[:200]
-        raise HttpError(status, "non-JSON response (%s): %s" % (exc, snippet))
+        raise HttpError(status, "non-JSON response (%s): %s" % (exc, snippet)) from exc
 
 
 def get_json(url: str, *, api_key: str = "", timeout: float = 30) -> Any:

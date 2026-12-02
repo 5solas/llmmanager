@@ -67,11 +67,11 @@ def _load_task_or_request(path: Path) -> Task:
     try:
         text = path.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
-        raise LlmManagerError("task or request file not found: %s" % path)
+        raise LlmManagerError("task or request file not found: %s" % path) from None
     except OSError as exc:
-        raise LlmManagerError("cannot read %s: %s" % (path, exc.strerror or exc))
+        raise LlmManagerError("cannot read %s: %s" % (path, exc.strerror or exc)) from exc
     except UnicodeDecodeError:
-        raise LlmManagerError("file is not valid UTF-8 text: %s" % path)
+        raise LlmManagerError("file is not valid UTF-8 text: %s" % path) from None
 
     # A file without an ``id:`` line takes its id from the file name. A name an id cannot hold
     # (a space, Korean) is cleaned first; it must not turn a task file into a plain request.
@@ -82,9 +82,9 @@ def _load_task_or_request(path: Path) -> Task:
     except TaskFileError as exc:
         if _looks_like_task_file(text):
             # Wrapping it as a request would drop its checks, deliverables and work folder without a word.
-            raise TaskFileError(str(exc).replace(str(named), str(path), 1))
+            raise TaskFileError(str(exc).replace(str(named), str(path), 1)) from exc
         if not text.strip():
-            raise LlmManagerError("request file is empty: %s" % path)
+            raise LlmManagerError("request file is empty: %s" % path) from exc
         return Task(
             id=task_id,
             title=path.stem,

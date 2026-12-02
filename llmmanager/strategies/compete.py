@@ -206,6 +206,8 @@ def _compete(
             _apply(winner, git, workdir)
     finally:
         for path in worktrees:
+            if git is None:  # worktrees are only made with git
+                break
             try:
                 git.remove_worktree(path, delete_branch=True)
             except Exception as exc:

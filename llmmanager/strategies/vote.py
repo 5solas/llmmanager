@@ -220,7 +220,7 @@ def execute(task: Task, ctx: RunContext, workdir: Path, task_dir: Path) -> TaskR
                 result.status = STATUS_FAILED
                 result.reason = "%s check failed: %s" % (first.kind, first.target)
                 _write(answer_file, answer_text + _checks_md(summary))
-        for record, sample in zip(result.attempts, samples):
+        for record, sample in zip(result.attempts, samples, strict=False):
             if sample in ranked[0]:  # the samples whose answer was checked
                 record.checks_ok = checks_ok
     result.duration_s = time.monotonic() - started

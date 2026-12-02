@@ -187,7 +187,7 @@ class PlanRequestFilesTest(PlannerTestCase):
 
     def test_default_parse_is_taskfile_parse_task_imported_lazily(self):
         module = types.ModuleType("llmmanager.taskfile")
-        module.parse_task = fake_parse
+        module.__dict__["parse_task"] = fake_parse
         saved = sys.modules.get("llmmanager.taskfile")
         sys.modules["llmmanager.taskfile"] = module
 
@@ -261,6 +261,7 @@ class PlanPromptTest(PlannerTestCase):
         """The task file example inside the prompt."""
         found = re.search(r"^```markdown\n(.*?)^```$", self.prompt(), re.DOTALL | re.MULTILINE)
         self.assertIsNotNone(found, "the prompt has no fenced task file example")
+        assert found is not None
         return found.group(1)
 
     def test_contains_the_request_and_both_absolute_folders(self):
