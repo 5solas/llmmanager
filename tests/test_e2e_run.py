@@ -12,8 +12,9 @@ import sys
 import tempfile
 import time
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any
 from unittest import mock
 
 from llmmanager import cli, runstate
@@ -44,7 +45,7 @@ def _git(repo: Path, *args: str) -> str:
     return proc.stdout
 
 
-def _init_repo(path: Path) -> Tuple[str, str]:
+def _init_repo(path: Path) -> tuple[str, str]:
     path.mkdir(parents=True, exist_ok=True)
     _git(path, "init", "-q")
     _git(path, "config", "user.name", "Test User")
@@ -68,7 +69,7 @@ def _chdir(path: Path) -> Iterator[None]:
         os.chdir(str(previous))
 
 
-def _read_calls(scenario_path: Path) -> List[Dict[str, Any]]:
+def _read_calls(scenario_path: Path) -> list[dict[str, Any]]:
     calls_file = Path(str(scenario_path) + ".calls.jsonl")
     if not calls_file.is_file():
         return []
@@ -89,8 +90,8 @@ class E2ERunTests(unittest.TestCase):
     def _setup_site(
         self,
         *,
-        cwd: Optional[Path] = None,
-        limits: Optional[Dict[str, Any]] = None,
+        cwd: Path | None = None,
+        limits: dict[str, Any] | None = None,
         queue_dir: str = "queue",
         runs_dir: str = "runs",
         install_preflight: bool = True,
@@ -113,13 +114,13 @@ class E2ERunTests(unittest.TestCase):
 
     def _run_cli(
         self,
-        argv: List[str],
+        argv: list[str],
         *,
-        scenario: Optional[List[Dict[str, Any]]] = None,
-        cwd: Optional[Path] = None,
-    ) -> Tuple[int, str, str, Optional[Path]]:
+        scenario: list[dict[str, Any]] | None = None,
+        cwd: Path | None = None,
+    ) -> tuple[int, str, str, Path | None]:
         env = dict(self.env)
-        scenario_path: Optional[Path] = None
+        scenario_path: Path | None = None
         if scenario is not None:
             scenario_path = self.root / ("scenario_%d.json" % len(list(self.root.glob("scenario_*.json"))))
             _write(scenario_path, json.dumps(scenario))
@@ -192,7 +193,10 @@ class E2ERunTests(unittest.TestCase):
         repo = self.root / "repo_retry"
         _init_repo(repo)
         site_path = self._setup_site()
-        check_cmd = "%s -c \"import sys; v = open('val.txt').read().strip(); print('GOT=' + v); sys.exit(0 if v == 'good' else 1)\"" % sys.executable
+        check_cmd = (
+            "%s -c \"import sys; v = open('val.txt').read().strip(); print('GOT=' + v); sys.exit(0 if v == 'good' else 1)\""
+            % sys.executable
+        )
         self._write_ready_task(
             self.harness_dir / "queue",
             "001-retry.md",
@@ -250,8 +254,7 @@ class E2ERunTests(unittest.TestCase):
             queue_dir,
             "001-fail.md",
             "---\nid: 001-fail\nworkdir: %s\n---\n# Always fail\n\n## Goal\nWrite ok.\n\n"
-            "## Deliverables\n- bad.txt\n\n## Checks\n%s -c \"import sys; sys.exit(1)\"\n"
-            % (repo, sys.executable),
+            '## Deliverables\n- bad.txt\n\n## Checks\n%s -c "import sys; sys.exit(1)"\n' % (repo, sys.executable),
         )
 
         code, out, err, _ = self._run_cli(
@@ -313,7 +316,7 @@ class E2ERunTests(unittest.TestCase):
             queue_dir,
             "001-first.md",
             "---\nid: 001-first\nworkdir: %s\n---\n# First\n\n## Goal\nFail.\n\n"
-            "## Checks\n%s -c \"import sys; sys.exit(1)\"\n" % (repo, sys.executable),
+            '## Checks\n%s -c "import sys; sys.exit(1)"\n' % (repo, sys.executable),
         )
         self._write_ready_task(
             queue_dir,
@@ -379,7 +382,7 @@ class E2ERunTests(unittest.TestCase):
             queue_dir,
             "001-rollback.md",
             "---\nid: 001-rollback\n---\n# Fail inside repo\n\n## Goal\nFail.\n\n"
-            "## Deliverables\n- temp.txt\n\n## Checks\n%s -c \"import sys; sys.exit(1)\"\n" % sys.executable,
+            '## Deliverables\n- temp.txt\n\n## Checks\n%s -c "import sys; sys.exit(1)"\n' % sys.executable,
         )
 
         code, out, err, _ = self._run_cli(
@@ -414,7 +417,7 @@ class E2ERunTests(unittest.TestCase):
             queue_dir,
             "002-fail.md",
             "---\nid: 002-fail\nworkdir: %s\n---\n# Fail\n\n## Goal\nFail.\n\n"
-            "## Checks\n%s -c \"import sys; sys.exit(1)\"\n" % (nongit, sys.executable),
+            '## Checks\n%s -c "import sys; sys.exit(1)"\n' % (nongit, sys.executable),
         )
         self._write_ready_task(
             queue_dir,

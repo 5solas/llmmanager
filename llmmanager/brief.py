@@ -7,7 +7,6 @@ line, an explicit definition of done, and a fixed last line.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import List
 
 from llmmanager.contracts import MODE_FIX, MODE_FRESH, Task
 
@@ -38,13 +37,13 @@ REASONS:
 VERDICT: FAIL"""
 
 
-def _bullets(items: List[str]) -> str:
+def _bullets(items: list[str]) -> str:
     return "\n".join("- %s" % item for item in items)
 
 
 def task_block(task: Task) -> str:
     """The task as plain text sections. Empty sections are left out."""
-    parts: List[str] = ["# Task: %s" % (task.title or task.id), "", "## Goal", task.goal.strip()]
+    parts: list[str] = ["# Task: %s" % (task.title or task.id), "", "## Goal", task.goal.strip()]
     if task.context.strip():
         parts += ["", "## Context", task.context.strip()]
     if task.deliverables:
@@ -64,7 +63,7 @@ def worker_brief(task: Task, *, mode: str = MODE_FRESH, feedback: str = "", atte
     ``feedback`` is the failure output of the previous attempt.
     ``hint`` is an optional approach instruction (used by competing candidates).
     """
-    lines: List[str] = []
+    lines: list[str] = []
     if mode == MODE_FIX:
         lines.append(
             "This is attempt %d. An earlier attempt at this task is already in the working folder "

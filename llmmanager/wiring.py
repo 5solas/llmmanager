@@ -5,8 +5,8 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Callable, Optional, Sequence, Set, Tuple
 
 from llmmanager import checks, gitsafe, review, runstate
 from llmmanager.contracts import CheckReport, RunContext, Task, Verdict
@@ -25,7 +25,7 @@ def _resolve_dir(value: str, cwd: Path) -> Path:
     return Path(os.path.abspath(str(Path(cwd) / expanded)))
 
 
-def resolve_dirs(site: Site, cwd: Path) -> Tuple[Path, Path]:
+def resolve_dirs(site: Site, cwd: Path) -> tuple[Path, Path]:
     """Resolve ``site.queue_dir`` and ``site.runs_dir``, anchoring relative paths at ``cwd``."""
     base = Path(cwd)
     return _resolve_dir(site.queue_dir, base), _resolve_dir(site.runs_dir, base)
@@ -103,8 +103,8 @@ def prepare_repositories(
     (the task file, the site file). Each is excluded as well in the repository it lies in, unless
     git tracks it there: a tracked file is the user's to commit and is left to the clean check.
     """
-    seen_roots: Set[str] = set()
-    seen_unusable: Set[str] = set()
+    seen_roots: set[str] = set()
+    seen_unusable: set[str] = set()
     folders = [Path(queue_dir), Path(runs_dir)]
     input_files = [Path(path) for path in inputs]
 
@@ -112,7 +112,7 @@ def prepare_repositories(
         folder = Path(raw_folder)
         folder_key = os.path.normcase(os.path.abspath(str(folder)))
         try:
-            workspace: Optional[gitsafe.GitWorkspace] = gitsafe.git_for(folder)
+            workspace: gitsafe.GitWorkspace | None = gitsafe.git_for(folder)
         except GitError as exc:
             if folder_key not in seen_unusable:
                 seen_unusable.add(folder_key)

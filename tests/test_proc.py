@@ -11,7 +11,6 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from typing import Dict, List, Optional, Union
 from unittest import mock
 
 from llmmanager import proc
@@ -107,11 +106,11 @@ def make_python_tool(folder: Path, code: str, name: str = ARGS_TOOL) -> Path:
     return path
 
 
-def path_with(folder: Union[Path, str]) -> str:
+def path_with(folder: Path | str) -> str:
     return str(folder) + os.pathsep + os.environ.get("PATH", "")
 
 
-def tool_env(folder: Union[Path, str]) -> Dict[str, str]:
+def tool_env(folder: Path | str) -> dict[str, str]:
     """The environment that finds and runs a tool made by ``make_python_tool`` in ``folder``."""
     return {"PATH": path_with(folder), "LLMM_TEST_PYTHON": PY}
 
@@ -416,12 +415,12 @@ SPECIAL_ARGS = [
 class ShimArgumentsTest(TempDirCase):
     """A tool installed as a .cmd shim is started by cmd.exe, which reads the command line its own way."""
 
-    def show(self, args: List[str], folder: str = "bin") -> ProcResult:
+    def show(self, args: list[str], folder: str = "bin") -> ProcResult:
         make_python_tool(self.tmp / folder, SHOW_ARGS)
         with mock.patch.dict(os.environ, {"LLMM_SHIM_VAR": "expanded"}):
             return proc.run([ARGS_TOOL] + args, env=tool_env(self.tmp / folder), timeout=60)
 
-    def assert_received(self, args: List[str], folder: str = "bin") -> None:
+    def assert_received(self, args: list[str], folder: str = "bin") -> None:
         result = self.show(args, folder)
         self.assertEqual(result.error, "")
         self.assertTrue(result.ok, result)
@@ -530,8 +529,7 @@ class TimeoutTest(TempDirCase):
 
     def test_timeout_keeps_the_output_captured_so_far(self) -> None:
         code = (
-            "import sys, time; print('before', flush=True); "
-            "print('warn', file=sys.stderr, flush=True); time.sleep(60)"
+            "import sys, time; print('before', flush=True); print('warn', file=sys.stderr, flush=True); time.sleep(60)"
         )
         started = time.monotonic()
         result = proc.run([PY, "-c", code], timeout=3)
@@ -602,7 +600,7 @@ class TimeoutTest(TempDirCase):
 class StopTest(TempDirCase):
     """Ctrl+C reaches the main thread only; commands that worker threads wait for must end as well."""
 
-    def start_worker(self, pid_file: Path, outcomes: List[object], then: Optional[List[str]] = None) -> threading.Thread:
+    def start_worker(self, pid_file: Path, outcomes: list[object], then: list[str] | None = None) -> threading.Thread:
         """A thread that runs SPAWNER and then, when given, the command ``then``; it records what ``run`` did."""
         commands = [[PY, "-c", SPAWNER, str(pid_file)]] + ([then] if then else [])
 
@@ -620,7 +618,7 @@ class StopTest(TempDirCase):
 
     def test_kill_all_stops_the_commands_other_threads_wait_for(self) -> None:
         pid_files = [self.tmp / "one.pid", self.tmp / "two.pid"]
-        outcomes: List[object] = []
+        outcomes: list[object] = []
         threads = [self.start_worker(pid_file, outcomes) for pid_file in pid_files]
         pids = [wait_for_pid(pid_file) for pid_file in pid_files]
         self.assertTrue(all(pids), "a grandchild never started")
@@ -637,7 +635,7 @@ class StopTest(TempDirCase):
     def test_stopped_thread_cannot_start_another_command(self) -> None:
         pid_file = self.tmp / "first.pid"
         marker = self.tmp / "second-ran.txt"
-        outcomes: List[object] = []
+        outcomes: list[object] = []
         thread = self.start_worker(pid_file, outcomes, then=[PY, "-c", "open(%r, 'w').close()" % str(marker)])
         self.assertTrue(wait_for_pid(pid_file), "the grandchild never started")
         proc.kill_all()
@@ -656,7 +654,7 @@ class StopTest(TempDirCase):
         result = proc.run([PY, "-c", "print('caller')"], timeout=30)
         self.assertTrue(result.ok, result)
         self.assertEqual(result.stdout, "caller\n")
-        outcomes: List[object] = []
+        outcomes: list[object] = []
         later = threading.Thread(target=lambda: outcomes.append(proc.run([PY, "-c", "print('later')"], timeout=30)))
         later.start()
         later.join(30)
@@ -690,7 +688,7 @@ class StopTest(TempDirCase):
     )
     def test_interrupt_in_the_waiting_thread_kills_the_command_tree(self) -> None:
         pid_file = self.tmp / "grandchild.pid"
-        found: List[int] = []
+        found: list[int] = []
 
         def interrupt() -> None:
             found.append(wait_for_pid(pid_file))

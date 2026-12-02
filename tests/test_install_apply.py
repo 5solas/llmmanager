@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import io
 import json
-import os
 import shutil
 import tempfile
 import unittest
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Union
+from typing import Any
 
 from llmmanager import jsonc
 from llmmanager.commands import install as install_cmd
@@ -20,12 +20,12 @@ from llmmanager.contracts import (
     AGENT_OMO,
     AGENT_OPENCODE,
     AGENT_SKILLS,
-    Artifact,
-    HermesSetting,
     KIND_DOC,
     KIND_HERMES_SET,
     KIND_JSON_MERGE,
     KIND_OWNED,
+    Artifact,
+    HermesSetting,
     ProcResult,
 )
 from llmmanager.errors import InstallError
@@ -35,9 +35,11 @@ from llmmanager.site import HOME_ENV, Site
 from tests.support import make_site
 
 
-def _make_artifacts(site: Site, *, include_extra_owned: bool = False, extra_managed_key: bool = False) -> List[Artifact]:
+def _make_artifacts(
+    site: Site, *, include_extra_owned: bool = False, extra_managed_key: bool = False
+) -> list[Artifact]:
     fp = site.fingerprint_line()
-    oc_managed: Dict[str, Any] = {
+    oc_managed: dict[str, Any] = {
         "model": "corp/strong",
         "compaction": {"auto": True, "buffer": "20%"},
         "instructions": ["~/.config/opencode/llmm-protocol.md"],
@@ -48,7 +50,7 @@ def _make_artifacts(site: Site, *, include_extra_owned: bool = False, extra_mana
     if extra_managed_key:
         oc_managed["legacy_flag"] = "v1"
 
-    omo_managed: Dict[str, Any] = {
+    omo_managed: dict[str, Any] = {
         "model_profile": "corp/nemotron-3.5-super-vl",
         "task": {"default_concurrency": 2},
     }
@@ -123,8 +125,8 @@ def _make_artifacts(site: Site, *, include_extra_owned: bool = False, extra_mana
     return artifacts
 
 
-def _snapshot_tree(root: Path) -> Dict[str, bytes]:
-    snap: Dict[str, bytes] = {}
+def _snapshot_tree(root: Path) -> dict[str, bytes]:
+    snap: dict[str, bytes] = {}
     if not root.exists():
         return snap
     for path in sorted(root.rglob("*")):
@@ -152,18 +154,18 @@ class _FakeRunner:
         self.timeout_unset_keys = set(timeout_unset_keys)
         self.hermes_check_stdout = hermes_check_stdout
         self.omo_check_stdout = omo_check_stdout
-        self.calls: List[List[str]] = []
-        self.call_envs: List[Optional[Dict[str, str]]] = []
+        self.calls: list[list[str]] = []
+        self.call_envs: list[dict[str, str] | None] = []
 
     def __call__(
         self,
-        cmd: Union[Sequence[str], str],
+        cmd: Sequence[str] | str,
         *,
-        cwd: Optional[Path] = None,
-        timeout: Optional[float] = None,
-        env: Optional[Any] = None,
+        cwd: Path | None = None,
+        timeout: float | None = None,
+        env: Any | None = None,
         shell: bool = False,
-        input_text: Optional[str] = None,
+        input_text: str | None = None,
     ) -> ProcResult:
         argv = list(cmd) if not isinstance(cmd, str) else [cmd]
         self.calls.append(argv)
@@ -301,9 +303,7 @@ class TestInstallApply(unittest.TestCase):
             # Restore returns the home directory to its exact pre-install state (excluding backup storage).
             assert res.backup_dir is not None
             restore_backup(res.backup_dir)
-            post_snapshot = {
-                k: v for k, v in _snapshot_tree(home).items() if not k.startswith(".llmmanager/backups/")
-            }
+            post_snapshot = {k: v for k, v in _snapshot_tree(home).items() if not k.startswith(".llmmanager/backups/")}
             self.assertEqual(post_snapshot, pre_snapshot)
 
     def test_upgrade_drops_managed_key_and_owned_file_and_keeps_unmanifested_files(self) -> None:
@@ -400,9 +400,7 @@ class TestInstallApply(unittest.TestCase):
             self.assertFalse((home / ".config" / "opencode" / "opencode.jsonc").exists())
             self.assertFalse((home / ".omo" / "omo.jsonc").exists())
             self.assertTrue((home / ".hermes" / "skills" / "llmmanager" / "llmmanager-run" / "SKILL.md").is_file())
-            self.assertTrue(
-                any("out/hermes/config.yaml" in reason for _, reason in res.skipped)
-            )
+            self.assertTrue(any("out/hermes/config.yaml" in reason for _, reason in res.skipped))
 
     def test_dry_run_writes_nothing_at_all(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -459,9 +457,7 @@ class TestInstallApply(unittest.TestCase):
 
             out_restore = io.StringIO()
             self.assertEqual(restore_cmd.execute_restore(site, env=env, out=out_restore), 0)
-            post = {
-                k: v for k, v in _snapshot_tree(home).items() if not k.startswith(".llmmanager/backups/")
-            }
+            post = {k: v for k, v in _snapshot_tree(home).items() if not k.startswith(".llmmanager/backups/")}
             self.assertEqual(post, pre)
 
     def test_invalid_only_and_missing_backup_raise_install_error(self) -> None:
@@ -521,7 +517,10 @@ class TestInstallApply(unittest.TestCase):
             self.assertEqual(len(res.hermes_results), 2)
             self.assertEqual([r.ok for r in res.hermes_results], [True, False])
             self.assertTrue(
-                any("compression.enabled" in target and "out/hermes/config.yaml" in reason for target, reason in res.skipped)
+                any(
+                    "compression.enabled" in target and "out/hermes/config.yaml" in reason
+                    for target, reason in res.skipped
+                )
             )
             self.assertIn("hermes config check", res.checks)
 
@@ -539,7 +538,9 @@ class TestInstallApply(unittest.TestCase):
         self.assertEqual(args_install.only, "opencode,skills")
         self.assertTrue(callable(args_install.func))
 
-        args_restore = parser.parse_args(["restore", "--site", "my.json", "--list", "--backup", "20261130-000000-install"])
+        args_restore = parser.parse_args(
+            ["restore", "--site", "my.json", "--list", "--backup", "20261130-000000-install"]
+        )
         self.assertEqual(args_restore.site, "my.json")
         self.assertTrue(args_restore.list)
         self.assertEqual(args_restore.backup, "20261130-000000-install")
@@ -684,7 +685,13 @@ class TestInstallApply(unittest.TestCase):
 
             real_out = io.StringIO()
             real_code = install_cmd.execute_install(
-                site, dry_run=False, only=["opencode"], renderer=lambda s: artifacts, run=_FakeRunner(), env=env, out=real_out
+                site,
+                dry_run=False,
+                only=["opencode"],
+                renderer=lambda s: artifacts,
+                run=_FakeRunner(),
+                env=env,
+                out=real_out,
             )
             self.assertEqual(real_code, 1)
             self.assertIn("NOT installed", real_out.getvalue())
@@ -696,7 +703,13 @@ class TestInstallApply(unittest.TestCase):
             only_json = [a for a in artifacts if a.relpath == "opencode/opencode.jsonc"]
             bad_out = io.StringIO()
             bad_code = install_cmd.execute_install(
-                site, dry_run=False, only=["opencode"], renderer=lambda s: only_json, run=_FakeRunner(), env=env, out=bad_out
+                site,
+                dry_run=False,
+                only=["opencode"],
+                renderer=lambda s: only_json,
+                run=_FakeRunner(),
+                env=env,
+                out=bad_out,
             )
             self.assertEqual(bad_code, 1)
             self.assertIn("NOT installed", bad_out.getvalue())
@@ -762,9 +775,7 @@ class TestInstallApply(unittest.TestCase):
             self.assertFalse(omo_cfg.exists())
 
             # Naming the pre-restore backup undoes the restore.
-            self.assertEqual(
-                restore_cmd.execute_restore(site, backup_name=safety[0], env=env, out=io.StringIO()), 0
-            )
+            self.assertEqual(restore_cmd.execute_restore(site, backup_name=safety[0], env=env, out=io.StringIO()), 0)
             self.assertEqual(oc_cfg.read_bytes(), oc_edited)
             self.assertEqual(omo_cfg.read_bytes(), omo_edited)
 
@@ -840,14 +851,14 @@ class TestInstallApply(unittest.TestCase):
 
     # ---- Hermes keys that are no longer generated ---------------------------------------
 
-    def _hermes_artifacts(self, site: Site, settings: List[HermesSetting]) -> List[Artifact]:
+    def _hermes_artifacts(self, site: Site, settings: list[HermesSetting]) -> list[Artifact]:
         artifacts = _make_artifacts(site)
         for artifact in artifacts:
             if artifact.kind == KIND_HERMES_SET:
                 artifact.managed = list(settings)
         return artifacts
 
-    def _manifest_hermes_keys(self, home: Path) -> Dict[str, Any]:
+    def _manifest_hermes_keys(self, home: Path) -> dict[str, Any]:
         data = json.loads((home / ".llmmanager" / "manifest.json").read_text(encoding="utf-8"))
         return data["hermes_keys"]
 

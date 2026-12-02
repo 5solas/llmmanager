@@ -9,7 +9,6 @@ from __future__ import annotations
 import os
 import stat
 from pathlib import Path
-from typing import Optional
 
 from llmmanager.contracts import CheckItem, CheckReport, ProcResult, RunCommand, Task
 
@@ -21,7 +20,7 @@ def _deliverable_item(target: str, workdir: Path) -> CheckItem:
     path = workdir / target  # an absolute target replaces workdir
     try:
         info = path.stat()
-    except (FileNotFoundError, NotADirectoryError):
+    except FileNotFoundError, NotADirectoryError:
         detail = "missing"
     except (OSError, ValueError) as exc:  # no permission, name too long, NUL in the name, ...
         code = getattr(exc, "errno", None)
@@ -50,7 +49,7 @@ def _failure_detail(result: ProcResult, timeout_s: int) -> str:
     return "%s\n%s" % (reason, output) if output else reason
 
 
-def run_checks(task: Task, workdir: Path, *, timeout_s: int, run: Optional[RunCommand] = None) -> CheckReport:
+def run_checks(task: Task, workdir: Path, *, timeout_s: int, run: RunCommand | None = None) -> CheckReport:
     """Check the task's deliverable files, then run every check command in ``workdir``."""
     if run is None:
         from llmmanager.proc import run

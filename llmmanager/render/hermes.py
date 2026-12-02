@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-from typing import List
 
 from llmmanager import __version__, assets
 from llmmanager.contracts import (
@@ -69,7 +68,7 @@ def _yaml_key(name: str) -> str:
     return json.dumps(name)
 
 
-def _settings(site: Site) -> List[HermesSetting]:
+def _settings(site: Site) -> list[HermesSetting]:
     strong = site.model(ALIAS_STRONG)
     fast = site.model(ALIAS_FAST)
 
@@ -118,14 +117,12 @@ def _settings(site: Site) -> List[HermesSetting]:
     settings += [
         HermesSetting("agent.max_turns", site.limit("hermes_max_turns")),
         HermesSetting("agent.tool_use_enforcement", True),
-        HermesSetting(
-            "skills.external_dirs", [site.paths["skills_dir"]], verified=False, note=_EXTERNAL_DIRS_NOTE
-        ),
+        HermesSetting("skills.external_dirs", [site.paths["skills_dir"]], verified=False, note=_EXTERNAL_DIRS_NOTE),
     ]
     return settings
 
 
-def _yaml(site: Site, settings: List[HermesSetting], dest: str) -> str:
+def _yaml(site: Site, settings: list[HermesSetting], dest: str) -> str:
     """The settings as nested YAML. Settings that share a parent must be adjacent."""
     lines = [
         "# " + site.fingerprint_line(),
@@ -135,7 +132,7 @@ def _yaml(site: Site, settings: List[HermesSetting], dest: str) -> str:
         "# UNVERIFIED marks a key name or value form that is not confirmed from the Hermes docs.",
         "# After merging run: hermes config check",
     ]
-    open_parents: List[str] = []
+    open_parents: list[str] = []
     for setting in settings:
         parts = setting.key.split(".")
         parents, leaf = parts[:-1], _yaml_key(parts[-1])
@@ -161,14 +158,14 @@ def _yaml(site: Site, settings: List[HermesSetting], dest: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _config_note(settings: List[HermesSetting]) -> str:
+def _config_note(settings: list[HermesSetting]) -> str:
     """What the settings themselves cannot say: a setting that was left out."""
     if any(setting.key == "auxiliary.compression.model" for setting in settings):
         return ""
     return _NO_COMPRESSION_NOTE
 
 
-def build(site: Site) -> List[Artifact]:
+def build(site: Site) -> list[Artifact]:
     """The Hermes artifacts for this site: settings, the run skill and the cron, SOUL and tuning documents."""
     hermes_dir = site.paths["hermes_dir"]
     config_dest = _join(hermes_dir, "config.yaml")

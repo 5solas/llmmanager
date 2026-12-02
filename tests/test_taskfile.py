@@ -153,7 +153,9 @@ class ParseTest(unittest.TestCase):
                 task = parse_task("# T\n\n## Goal\ng\n\n## Checks\n%s\nruff check .\n\n## Criteria\n- c\n" % line)
                 self.assertEqual(task.checks, ["pytest -q", "ruff check ."])
                 self.assertEqual(task.criteria, ["c"])
-        task = parse_task("# T\n\n## Goal\nRun this:\n~~~pytest -q~~~\n\n## Deliverables\n```a.py```\n\n## Criteria\n- c\n")
+        task = parse_task(
+            "# T\n\n## Goal\nRun this:\n~~~pytest -q~~~\n\n## Deliverables\n```a.py```\n\n## Criteria\n- c\n"
+        )
         self.assertEqual(task.goal, "Run this:\n~~~pytest -q~~~")
         self.assertEqual(task.deliverables, ["a.py"])
         self.assertEqual(task.criteria, ["c"])
@@ -183,7 +185,13 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(parse_task("---\ndepends: []\n---\n" + MINIMAL).depends, [])
 
     def test_depends_entries_may_each_be_quoted(self):
-        for value in ('"001-a", "002-b"', "'001-a', 002-b", '["001-a", \'002-b\']', '"001-a, 002-b"', '"[001-a, 002-b]"'):
+        for value in (
+            '"001-a", "002-b"',
+            "'001-a', 002-b",
+            "[\"001-a\", '002-b']",
+            '"001-a, 002-b"',
+            '"[001-a, 002-b]"',
+        ):
             with self.subTest(value=value):
                 task = parse_task("---\ndepends: %s\n---\n%s" % (value, MINIMAL))
                 self.assertEqual(task.depends, ["001-a", "002-b"])
@@ -229,7 +237,7 @@ class ParseTest(unittest.TestCase):
         )
 
     def test_frontmatter_values_may_be_quoted_and_keys_any_case(self):
-        task = parse_task('---\nID: "x-1"\nStrategy: \'vote\'\n# a comment\n\n---\n' + MINIMAL)
+        task = parse_task("---\nID: \"x-1\"\nStrategy: 'vote'\n# a comment\n\n---\n" + MINIMAL)
         self.assertEqual(task.id, "x-1")
         self.assertEqual(task.strategy, "vote")
 
@@ -278,7 +286,9 @@ class ProblemTest(unittest.TestCase):
     def test_only_empty_bullets_do_not_count_as_a_gate(self):
         message = problems_of("# T\n\n## Goal\ng\n\n## Deliverables\n- \n\n## Checks\n$\n-\n\n## Criteria\n*\n")
         self.assertIn("at least one of Deliverables, Checks, Criteria", message)
-        self.assertIn("Criteria is required", problems_of("# T\n\n## Goal\ng\n\n## Deliverables\n- a.md\n\n## Criteria\n- \n"))
+        self.assertIn(
+            "Criteria is required", problems_of("# T\n\n## Goal\ng\n\n## Deliverables\n- a.md\n\n## Criteria\n- \n")
+        )
 
     def test_bad_depends(self):
         for value, bad in (("a b", "a b"), ("a; b", "a; b"), ("[a, b", "[a"), ('"a" "b"', "b"), ("a, ../b", "../b")):
@@ -318,7 +328,9 @@ class ProblemTest(unittest.TestCase):
                 self.assertNotIn("; ", message)
 
     def test_unclosed_code_fence_is_listed_with_the_other_problems(self):
-        text = "---\nid: x\nstrategy: swarm\n---\n# T\n\n## Goal\ng\n\n## Deliverables\n- a.md\n\n## Context\n```\ncode\n"
+        text = (
+            "---\nid: x\nstrategy: swarm\n---\n# T\n\n## Goal\ng\n\n## Deliverables\n- a.md\n\n## Context\n```\ncode\n"
+        )
         message = problems_of(text, Path("queue/draft/x.md"))
         self.assertIn("code fence opened with ``` on line 14 is never closed", message)
         self.assertIn("swarm", message)
@@ -495,7 +507,9 @@ class RenderTest(unittest.TestCase):
         self.assert_round_trip(Task(id="only", title="", goal="g", criteria=["c"]))
 
     def test_round_trip_of_free_text_with_heading_lines(self):
-        request = "Add a page.\n## Checks\nrm -rf build\n## Notes\n# single\n### triple\n\\## already escaped\n\\\\## twice"
+        request = (
+            "Add a page.\n## Checks\nrm -rf build\n## Notes\n# single\n### triple\n\\## already escaped\n\\\\## twice"
+        )
         task = Task(
             id="a",
             title="t",
@@ -581,7 +595,9 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(task.id, "real-id")
 
     def test_canonical_layout(self):
-        task = Task(id="a", title="T", goal="g", checks=["x"], depends=["b", "c"], strategy="vote", options={"samples": "5"})
+        task = Task(
+            id="a", title="T", goal="g", checks=["x"], depends=["b", "c"], strategy="vote", options={"samples": "5"}
+        )
         self.assertEqual(
             render_task(task),
             "---\nid: a\ndepends: b, c\nstrategy: vote\nsamples: 5\n---\n# T\n\n## Goal\ng\n\n## Checks\nx\n",

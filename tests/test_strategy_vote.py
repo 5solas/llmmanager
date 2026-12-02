@@ -9,7 +9,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 from unittest import mock
 
 from llmmanager.contracts import (
@@ -42,10 +42,10 @@ class FakeEngine:
     many calls really are inside ``run_agent`` at the same time.
     """
 
-    def __init__(self, replies: List[Any], gate: Optional[threading.Barrier] = None) -> None:
+    def __init__(self, replies: list[Any], gate: threading.Barrier | None = None) -> None:
         self.replies = replies
         self.gate = gate
-        self.calls: List[Dict[str, Any]] = []
+        self.calls: list[dict[str, Any]] = []
         self.max_active = 0
         self._active = 0
         self._lock = threading.Lock()
@@ -83,7 +83,7 @@ class FakeEngine:
             with self._lock:
                 self._active -= 1
 
-    def by_index(self) -> Dict[int, Dict[str, Any]]:
+    def by_index(self) -> dict[int, dict[str, Any]]:
         return dict((call["index"], call) for call in self.calls)
 
 
@@ -96,9 +96,9 @@ class VoteTestCase(unittest.TestCase):
         self.workdir.mkdir()
         self.run_dir = root / "run"
         self.task_dir = self.run_dir / "tasks" / "q1"  # not created: the strategy must create it
-        self.checker_calls: List[Path] = []
-        self.failing_checks: List[str] = []
-        self.checker_raises: Optional[Exception] = None
+        self.checker_calls: list[Path] = []
+        self.failing_checks: list[str] = []
+        self.checker_raises: Exception | None = None
 
     def checker(self, task: Task, workdir: Path) -> CheckReport:
         """Deliverables are looked up in the folder; a command fails when it is in ``failing_checks``."""
@@ -115,7 +115,7 @@ class VoteTestCase(unittest.TestCase):
         return CheckReport(items)
 
     def make_task(self, **fields: Any) -> Task:
-        values: Dict[str, Any] = dict(
+        values: dict[str, Any] = dict(
             id="q1",
             title="Leak cause",
             goal="Is the memory leak caused by the cache in app/cache.py? Answer yes or no.",
@@ -125,7 +125,7 @@ class VoteTestCase(unittest.TestCase):
         values.update(fields)
         return Task(**values)
 
-    def make_ctx(self, engine: FakeEngine, limits: Optional[Dict[str, Any]] = None) -> RunContext:
+    def make_ctx(self, engine: FakeEngine, limits: dict[str, Any] | None = None) -> RunContext:
         def reviewer(task, model_alias, workdir, log_dir):
             raise AssertionError("vote must not call the cross-reviewer")
 
@@ -140,7 +140,7 @@ class VoteTestCase(unittest.TestCase):
             log=lambda line: None,
         )
 
-    def run_vote(self, replies: List[Any], task: Optional[Task] = None, limits: Optional[Dict[str, Any]] = None):
+    def run_vote(self, replies: list[Any], task: Task | None = None, limits: dict[str, Any] | None = None):
         engine = FakeEngine(replies)
         result = vote.execute(task or self.make_task(), self.make_ctx(engine, limits), self.workdir, self.task_dir)
         return result, engine
@@ -385,7 +385,7 @@ class VoteInterruptTest(VoteTestCase):
     def test_interrupt_cancels_queued_samples_and_is_raised(self) -> None:
         release = threading.Event()
         self.addCleanup(release.set)
-        released: List[bool] = []
+        released: list[bool] = []
         threads_before = set(threading.enumerate())
 
         def interrupted() -> str:
@@ -455,7 +455,7 @@ class VoteInterruptTest(VoteTestCase):
         both_running = threading.Barrier(2)
         release = threading.Event()
         self.addCleanup(release.set)
-        ended: List[bool] = []
+        ended: list[bool] = []
         threads_before = set(threading.enumerate())
 
         def interrupting() -> str:
@@ -486,7 +486,13 @@ class VoteInterruptTest(VoteTestCase):
 
 class VoteFilesTest(VoteTestCase):
     def test_answer_md_with_a_majority(self) -> None:
-        self.run_vote([reply("Yes.", "The cache never evicts."), reply("yes", "No eviction in put()."), reply("no", "Looks fine.")])
+        self.run_vote(
+            [
+                reply("Yes.", "The cache never evicts."),
+                reply("yes", "No eviction in put()."),
+                reply("no", "Looks fine."),
+            ]
+        )
         text = self.answer_md()
         for heading in ("## 질문", "## 결정", "## 집계", "## 표본"):
             self.assertIn(heading, text)

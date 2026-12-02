@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
-from typing import Dict
 
 from llmmanager import feedback, probe, proc, runstate, wiring
 from llmmanager.cli import EXIT_OK, add_site_argument, site_from_args
@@ -15,8 +14,8 @@ _VERSION_TIMEOUT_S = 15
 _PROBE_TIMEOUT_S = 30
 
 
-def _collect_tool_versions() -> Dict[str, str]:
-    versions: Dict[str, str] = {}
+def _collect_tool_versions() -> dict[str, str]:
+    versions: dict[str, str] = {}
     for tool in _VERSION_TOOLS:
         result = proc.run([tool, "--version"], timeout=_VERSION_TIMEOUT_S)
         output = (result.stdout or result.stderr).strip()

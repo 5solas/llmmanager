@@ -7,7 +7,6 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
-from typing import List, Optional
 from unittest import mock
 
 from llmmanager.contracts import Task
@@ -23,7 +22,7 @@ def fake_loader(path: Path) -> Task:
     if "BOOM" in text:
         raise IndexError("list index out of range")
     task_id = path.stem
-    depends: List[str] = []
+    depends: list[str] = []
     for line in text.splitlines():
         if line.startswith("id:"):
             task_id = line[3:].strip()
@@ -47,11 +46,11 @@ class QueueTestCase(unittest.TestCase):
             handle.write(text)
         return path
 
-    def ready_order(self) -> List[str]:
+    def ready_order(self) -> list[str]:
         return [task.id for task in self.queue.ready_in_order()]
 
 
-def write_text_python_3_9(self: Path, data: str, encoding: Optional[str] = None, errors: Optional[str] = None) -> int:
+def write_text_python_3_9(self: Path, data: str, encoding: str | None = None, errors: str | None = None) -> int:
     """``Path.write_text`` with the Python 3.9 signature: the ``newline`` parameter came in 3.10."""
     with self.open("w", encoding=encoding, errors=errors) as handle:
         return handle.write(data)
@@ -440,7 +439,7 @@ class MoveTest(QueueTestCase):
 class DefaultLoaderTest(QueueTestCase):
     def test_default_loader_is_taskfile_load_task_imported_on_first_use(self) -> None:
         path = self.put("ready", "a.md")
-        seen: List[Path] = []
+        seen: list[Path] = []
 
         def load_task(p: Path) -> Task:
             seen.append(p)

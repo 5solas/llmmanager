@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Dict, List, Tuple
 
 from llmmanager.contracts import STATUS_ERROR, STATUS_FAILED, STATUS_PASSED, STATUS_SKIPPED
 from llmmanager.runstate import RunDir
@@ -30,20 +29,20 @@ def _text(record: dict, key: str) -> str:
     return "" if value is None else str(value)
 
 
-def _attempts(row: dict) -> List[dict]:
+def _attempts(row: dict) -> list[dict]:
     attempts = row.get("attempts")
     return [attempt for attempt in attempts if isinstance(attempt, dict)] if isinstance(attempts, list) else []
 
 
-def _latest_results(run: RunDir) -> List[dict]:
+def _latest_results(run: RunDir) -> list[dict]:
     """One result per task, in first-seen order; a resumed run's later line replaces the earlier one."""
-    latest: Dict[str, dict] = {}
+    latest: dict[str, dict] = {}
     for row in run.read_results():
         latest[_text(row, "task_id")] = row
     return list(latest.values())
 
 
-def _counts(rows: List[dict]) -> Dict[str, int]:
+def _counts(rows: list[dict]) -> dict[str, int]:
     return {status: sum(1 for row in rows if row.get("status") == status) for status in _STATUSES}
 
 
@@ -65,7 +64,7 @@ def _code_block(text: str) -> str:
     return "\n".join("    " + line for line in text.splitlines())
 
 
-def _failure_lines(row: dict) -> List[str]:
+def _failure_lines(row: dict) -> list[str]:
     status = _text(row, "status")
     lines = [
         "### %s (%s)" % (_text(row, "task_id"), _LABELS.get(status, status)),
@@ -87,9 +86,9 @@ def _failure_lines(row: dict) -> List[str]:
     return lines
 
 
-def _result_file_lines(rows: List[dict]) -> List[str]:
+def _result_file_lines(rows: list[dict]) -> list[str]:
     """One line per result file that a strategy recorded in a task's ``extra``."""
-    lines: List[str] = []
+    lines: list[str] = []
     for row in rows:
         extra = row.get("extra")
         if not isinstance(extra, dict):
@@ -109,14 +108,14 @@ def _repository(workdir: str) -> str:
         for candidate in [folder] + list(folder.parents):
             if (candidate / ".git").exists():
                 return str(candidate)
-    except (OSError, ValueError):  # an unreadable folder, or a path the system rejects
+    except OSError, ValueError:  # an unreadable folder, or a path the system rejects
         pass
     return workdir
 
 
-def _merge_lines(rows: List[dict]) -> List[str]:
+def _merge_lines(rows: list[dict]) -> list[str]:
     """One line per repository and run branch; tasks of one repository share the line."""
-    merges: List[Tuple[str, str]] = []
+    merges: list[tuple[str, str]] = []
     for row in rows:
         branch = _text(row, "branch")
         if not branch:
@@ -131,19 +130,19 @@ def _merge_lines(rows: List[dict]) -> List[str]:
     ]
 
 
-def _left_on_run_branch(state: dict) -> List[Tuple[str, str]]:
+def _left_on_run_branch(state: dict) -> list[tuple[str, str]]:
     """Folder and branch of every repository the runner could not return to its original branch."""
     entries = state.get("left_on_run_branch")
-    left: List[Tuple[str, str]] = []
+    left: list[tuple[str, str]] = []
     for entry in entries if isinstance(entries, list) else []:
         if isinstance(entry, dict) and (_text(entry, "folder") or _text(entry, "branch")):
             left.append((_text(entry, "folder"), _text(entry, "branch")))
     return left
 
 
-def _unmoved(rows: List[dict]) -> List[Tuple[dict, str]]:
+def _unmoved(rows: list[dict]) -> list[tuple[dict, str]]:
     """Every settled task whose file the runner could not move out of ``ready``, with the recorded error."""
-    unmoved: List[Tuple[dict, str]] = []
+    unmoved: list[tuple[dict, str]] = []
     for row in rows:
         extra = row.get("extra")
         note = _text(extra, "queue_move_error") if isinstance(extra, dict) else ""
@@ -152,9 +151,9 @@ def _unmoved(rows: List[dict]) -> List[Tuple[dict, str]]:
     return unmoved
 
 
-def _warning_lines(run: RunDir, rows: List[dict]) -> List[str]:
+def _warning_lines(run: RunDir, rows: list[dict]) -> list[str]:
     """Sections for what the person must put right by hand; nothing when the run left nothing behind."""
-    lines: List[str] = []
+    lines: list[str] = []
     left = _left_on_run_branch(run.load_state())
     if left:
         lines += [

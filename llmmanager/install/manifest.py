@@ -7,9 +7,9 @@ import json
 import os
 import tempfile
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
 from llmmanager.errors import InstallError
 
@@ -41,7 +41,7 @@ def sha256_file(path: Path) -> str:
 
 def utc_now_iso() -> str:
     """Return the current UTC timestamp as an ISO-8601 string."""
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 @dataclass
@@ -53,10 +53,10 @@ class Manifest:
     tool_version: str = ""
     site_fingerprint: str = ""
     updated_at: str = ""
-    owned_files: Dict[str, str] = field(default_factory=dict)
-    owned_agents: Dict[str, str] = field(default_factory=dict)
-    managed_json: Dict[str, Dict[str, Any]] = field(default_factory=dict)
-    hermes_keys: Dict[str, Any] = field(default_factory=dict)
+    owned_files: dict[str, str] = field(default_factory=dict)
+    owned_agents: dict[str, str] = field(default_factory=dict)
+    managed_json: dict[str, dict[str, Any]] = field(default_factory=dict)
+    hermes_keys: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: Path) -> Manifest:
@@ -96,7 +96,7 @@ class Manifest:
             hermes_keys=dict(hermes_keys),
         )
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Serialize the manifest payload to a JSON-compatible dictionary."""
         return {
             "version": self.version,
@@ -109,7 +109,7 @@ class Manifest:
             "hermes_keys": {k: self.hermes_keys[k] for k in sorted(self.hermes_keys)},
         }
 
-    def save(self, path: Optional[Path] = None) -> Path:
+    def save(self, path: Path | None = None) -> Path:
         """Persist the manifest atomically to disk with LF newlines."""
         target = Path(path) if path is not None else self.path
         target.parent.mkdir(parents=True, exist_ok=True)

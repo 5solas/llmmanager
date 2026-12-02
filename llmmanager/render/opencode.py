@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from llmmanager import assets
 from llmmanager.brief import REVIEW_FORMAT
@@ -53,11 +53,11 @@ def _check_provider_ids(site: Site) -> None:
         raise SiteError(problems)
 
 
-def _rule(action: str, resource: str, effect: str) -> Dict[str, str]:
+def _rule(action: str, resource: str, effect: str) -> dict[str, str]:
     return {"action": action, "resource": resource, "effect": effect}
 
 
-def _shell_denies() -> List[Dict[str, str]]:
+def _shell_denies() -> list[dict[str, str]]:
     return [_rule("shell", pattern, "deny") for pattern in DENIED_SHELL]
 
 
@@ -96,16 +96,16 @@ def _reviewer_ref(site: Site) -> str:
     return site.opencode_model_ref(site.role_model("review", worked_by=site.role_model("execute")))
 
 
-def _variant(spec: ModelSpec, variant_id: str, **template_kwargs: bool) -> Dict[str, Any]:
+def _variant(spec: ModelSpec, variant_id: str, **template_kwargs: bool) -> dict[str, Any]:
     # Sampling is repeated here: the docs do not say whether a variant body is merged into the model body.
     return {"id": variant_id, "body": dict(spec.sampling, chat_template_kwargs=template_kwargs)}
 
 
-def _model(spec: ModelSpec) -> Dict[str, Any]:
+def _model(spec: ModelSpec) -> dict[str, Any]:
     body = dict(spec.sampling)
     if spec.thinking == THINKING_OFF:
         body["chat_template_kwargs"] = {"enable_thinking": False}
-    entry: Dict[str, Any] = {
+    entry: dict[str, Any] = {
         "modelID": spec.model_id,
         "name": spec.display_name,
         "capabilities": {
@@ -127,7 +127,7 @@ def _model(spec: ModelSpec) -> Dict[str, Any]:
     return entry
 
 
-def _provider(provider: Provider) -> Dict[str, Any]:
+def _provider(provider: Provider) -> dict[str, Any]:
     settings = {"baseURL": provider.base_url}
     if provider.api_key_env:
         settings["apiKey"] = "{env:%s}" % provider.api_key_env
@@ -139,7 +139,7 @@ def _provider(provider: Provider) -> Dict[str, Any]:
     }
 
 
-def _config(site: Site) -> Dict[str, Any]:
+def _config(site: Site) -> dict[str, Any]:
     return {
         "$schema": SCHEMA_URL,
         "model": site.opencode_model_ref(site.role_model("execute")),
@@ -159,7 +159,7 @@ def _config(site: Site) -> Dict[str, Any]:
     }
 
 
-def _config_text(site: Site, config: Dict[str, Any]) -> str:
+def _config_text(site: Site, config: dict[str, Any]) -> str:
     header = [
         "// llmmanager: generated from the site file. To change it, edit the site file",
         "// and run `python -m llmmanager install` again.",
@@ -175,9 +175,9 @@ def _agent_text(
     description: str,
     mode: str,
     model: str,
-    rules: List[Dict[str, str]],
-    steps: Optional[int] = None,
-    **values: str
+    rules: list[dict[str, str]],
+    steps: int | None = None,
+    **values: str,
 ) -> str:
     """One agent file: frontmatter in the verified V2 form, then the system prompt asset."""
     lines = [
@@ -199,7 +199,7 @@ def _agent_text(
     return "\n".join(lines) + "\n" + body.strip() + "\n"
 
 
-def build(site: Site) -> List[Artifact]:
+def build(site: Site) -> list[Artifact]:
     """All OpenCode artifacts for this site. Raises :class:`SiteError` for a provider id it cannot write."""
     _check_provider_ids(site)
     opencode_dir = site.paths["opencode_dir"]

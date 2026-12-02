@@ -11,9 +11,9 @@ import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, List, Optional
+from typing import Any
 
-DEFAULT_MODELS: List[Dict[str, Any]] = [
+DEFAULT_MODELS: list[dict[str, Any]] = [
     {"id": "nemotron-3.5-super-vl", "object": "model", "max_model_len": 131072},
     {"id": "gemma-4-26b", "object": "model", "max_model_len": 131072},
 ]
@@ -54,18 +54,18 @@ class FakeOpenAIServer:
     def __init__(
         self,
         *,
-        models: Optional[List[Dict[str, Any]]] = None,
+        models: list[dict[str, Any]] | None = None,
         require_key: str = "",
         tool_mode: str = "structured",
         thinking: str = "toggle",
         image_ok: bool = True,
-        fail_status: Optional[int] = None,
+        fail_status: int | None = None,
         reasoning_field: str = "reasoning",
-        chat_content: Optional[str] = "OK",
-        non_json_body: Optional[str] = None,
+        chat_content: str | None = "OK",
+        non_json_body: str | None = None,
         delay_s: float = 0.0,
     ) -> None:
-        self.models: List[Dict[str, Any]] = (
+        self.models: list[dict[str, Any]] = (
             [dict(entry) for entry in DEFAULT_MODELS] if models is None else [dict(entry) for entry in models]
         )
         self.require_key = require_key or ""
@@ -78,15 +78,15 @@ class FakeOpenAIServer:
         self.non_json_body = non_json_body
         self.delay_s = delay_s
 
-        self.requests: List[Dict[str, Any]] = []
-        self.headers_seen: List[Dict[str, str]] = []
+        self.requests: list[dict[str, Any]] = []
+        self.headers_seen: list[dict[str, str]] = []
         self._lock = threading.Lock()
-        self._server: Optional[ThreadingHTTPServer] = None
-        self._thread: Optional[threading.Thread] = None
+        self._server: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
         self.port: int = 0
         self.base_url: str = ""
 
-    def start(self) -> "FakeOpenAIServer":
+    def start(self) -> FakeOpenAIServer:
         """Start listening on an ephemeral port on 127.0.0.1."""
         owner = self
 
@@ -166,7 +166,7 @@ class FakeOpenAIServer:
                     if not owner.image_ok:
                         self._send_json(400, {"error": {"message": "image input rejected"}})
                         return
-                    message: Dict[str, Any] = {"role": "assistant", "content": "A tiny white image."}
+                    message: dict[str, Any] = {"role": "assistant", "content": "A tiny white image."}
                 elif body.get("tools"):
                     tool_name, tool_args = _first_tool_info(body.get("tools"))
                     if owner.tool_mode == "structured":
@@ -239,7 +239,7 @@ class FakeOpenAIServer:
             self._thread.join(timeout=5)
             self._thread = None
 
-    def __enter__(self) -> "FakeOpenAIServer":
+    def __enter__(self) -> FakeOpenAIServer:
         return self.start()
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:

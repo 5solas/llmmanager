@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, List, Optional
+from typing import Any
 
 from llmmanager.contracts import Verdict
 
@@ -57,7 +57,7 @@ def is_placeholder(value: str) -> bool:
     return bool(_PLACEHOLDER_RE.match(value or ""))
 
 
-def _collect_strings(node: Any, found: List[str]) -> None:
+def _collect_strings(node: Any, found: list[str]) -> None:
     if isinstance(node, str):
         found.append(node)
     elif isinstance(node, dict):
@@ -76,7 +76,7 @@ def _is_said_text(value: str) -> bool:
 
 def _plain(text: str) -> str:
     """Agent output as plain text: each line that is a JSON value becomes the texts inside it."""
-    lines: List[str] = []
+    lines: list[str] = []
     for line in (text or "").split("\n"):
         stripped = line.strip()
         if stripped[:1] in ("{", "["):
@@ -85,7 +85,7 @@ def _plain(text: str) -> str:
             except ValueError:
                 pass
             else:
-                found: List[str] = []
+                found: list[str] = []
                 _collect_strings(node, found)
                 lines.extend(value for value in found if _is_said_text(value))
                 continue
@@ -93,7 +93,7 @@ def _plain(text: str) -> str:
     return normalize("\n".join(lines))
 
 
-def _reason_block(lines: List[str], start: int, end: int) -> Optional[List[str]]:
+def _reason_block(lines: list[str], start: int, end: int) -> list[str] | None:
     """The lines after the last ``REASONS:`` in ``lines[start:end]``, or None without that marker."""
     for index in range(end - 1, start - 1, -1):
         marks = list(_REASONS_RE.finditer(lines[index]))
@@ -102,7 +102,7 @@ def _reason_block(lines: List[str], start: int, end: int) -> Optional[List[str]]
     return None
 
 
-def _lines_above(lines: List[str], start: int, end: int) -> List[str]:
+def _lines_above(lines: list[str], start: int, end: int) -> list[str]:
     """The unbroken run of non-blank lines directly above ``lines[end]``."""
     index = end
     while index > start and lines[index - 1].strip():
@@ -110,7 +110,7 @@ def _lines_above(lines: List[str], start: int, end: int) -> List[str]:
     return lines[index:end]
 
 
-def _is_echo(block: List[str]) -> bool:
+def _is_echo(block: list[str]) -> bool:
     """True when the block holds nothing but placeholder bullets: the format example, not an answer."""
     written = [line for line in block if _HAS_WORD_RE.search(line)]
     return bool(written) and all(_ECHO_BULLET_RE.match(line) for line in written)
@@ -161,7 +161,7 @@ def _without_json_tail(value: str) -> str:
     return cut if cut != core else value
 
 
-def parse_marker(text: str, marker: str) -> Optional[str]:
+def parse_marker(text: str, marker: str) -> str | None:
     """Value of the last ``MARKER: value`` line (case-insensitive), or None.
 
     Used for single-line answers such as ``ANSWER: 42`` or ``WINNER: B``.

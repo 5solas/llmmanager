@@ -12,7 +12,6 @@ from __future__ import annotations
 import os
 import time
 from pathlib import Path
-from typing import List, Optional
 
 from llmmanager import assets
 from llmmanager.brief import REVIEW_FORMAT, task_block, worker_brief
@@ -164,7 +163,7 @@ def _critic_verdict(critique: EngineResult) -> Verdict:
     return verdict
 
 
-def _stated_verdict(critique: EngineResult) -> Optional[Verdict]:
+def _stated_verdict(critique: EngineResult) -> Verdict | None:
     """The verdict the critic wrote itself (text first, then raw stdout), or None."""
     for output in (critique.text, critique.raw_stdout):
         verdict = parse_verdict(output)
@@ -175,7 +174,7 @@ def _stated_verdict(critique: EngineResult) -> Optional[Verdict]:
 
 def _feedback(report: CheckReport, verdict: Verdict) -> str:
     """What the next pass must repair: the failing check summary plus the critic's reasons."""
-    parts: List[str] = []
+    parts: list[str] = []
     if not report.ok:
         parts.append("Check results:\n%s" % report.summary())
     if not verdict.passed:
@@ -185,7 +184,7 @@ def _feedback(report: CheckReport, verdict: Verdict) -> str:
 
 def _short_failure(report: CheckReport, verdict: Verdict) -> str:
     """One line saying why a pass was not accepted."""
-    parts: List[str] = []
+    parts: list[str] = []
     if not report.ok:
         parts.append("checks failed: %s" % report.failures()[0].target)
     if not verdict.passed:

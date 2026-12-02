@@ -7,7 +7,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 from llmmanager.brief import REVIEW_FORMAT
 from llmmanager.contracts import (
@@ -52,10 +52,10 @@ def checks_bad() -> CheckReport:
 class FakeEngine:
     """Answers worker calls (DONE unless scripted) and critic calls from scripts (the last entry repeats)."""
 
-    def __init__(self, critiques: List[Any], worker: Any = None) -> None:
+    def __init__(self, critiques: list[Any], worker: Any = None) -> None:
         self.critiques = list(critiques)
         self.workers = worker if isinstance(worker, list) else [worker if worker is not None else said("DONE")]
-        self.calls: List[Dict[str, Any]] = []
+        self.calls: list[dict[str, Any]] = []
 
     def run_agent(self, **kwargs: Any) -> EngineResult:
         self.calls.append(kwargs)
@@ -65,16 +65,16 @@ class FakeEngine:
             raise outcome
         return outcome
 
-    def by_agent(self, agent: str) -> List[Dict[str, Any]]:
+    def by_agent(self, agent: str) -> list[dict[str, Any]]:
         return [call for call in self.calls if call["agent"] == agent]
 
 
 class FakeChecker:
     """Returns scripted check reports (the last entry repeats)."""
 
-    def __init__(self, reports: List[CheckReport]) -> None:
+    def __init__(self, reports: list[CheckReport]) -> None:
         self.reports = list(reports)
-        self.calls: List[Any] = []
+        self.calls: list[Any] = []
 
     def __call__(self, task: Task, workdir: Path) -> CheckReport:
         self.calls.append((task.id, workdir))
@@ -82,7 +82,7 @@ class FakeChecker:
 
 
 def make_task(**overrides: Any) -> Task:
-    values: Dict[str, Any] = dict(
+    values: dict[str, Any] = dict(
         id="t1",
         title="Write the summary",
         goal="Summarize the design in summary.md.",
@@ -237,7 +237,10 @@ class RejectedThenAcceptedTest(RefineTestCase):
     def setUp(self) -> None:
         super().setUp()
         self.engine = FakeEngine(
-            [said(fail_text("summary.md skips section 5.7", "summary.md line 3 names the wrong model")), said(PASS_TEXT)]
+            [
+                said(fail_text("summary.md skips section 5.7", "summary.md line 3 names the wrong model")),
+                said(PASS_TEXT),
+            ]
         )
         self.result = self.run_refine(self.engine)
 

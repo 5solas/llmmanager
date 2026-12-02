@@ -12,7 +12,9 @@ from llmmanager.verdict import parse_verdict
 
 PROMPT_ASSET = "prompts/review.md"
 DELIVERABLES_PASSED = "The harness checked every deliverable file. Each one exists and is not empty."
-COMMANDS_PASSED = "The harness ran every check command. Each one exited with code 0.\nDo not run the check commands again."
+COMMANDS_PASSED = (
+    "The harness ran every check command. Each one exited with code 0.\nDo not run the check commands again."
+)
 NO_COMMANDS = "This task has no check commands."
 NO_VERDICT = "review output had no VERDICT line"
 FORMAT_REMINDER = "Your previous reply did not end with the required format. Review again.\n" + REVIEW_FORMAT
@@ -34,9 +36,7 @@ def build_review_prompt(task: Task, *, check_summary: str = "") -> str:
         "format": REVIEW_FORMAT,
     }
     # One pass over the template: placeholder-like text inside a value is left as written.
-    return _PLACEHOLDER_RE.sub(
-        lambda found: values.get(found.group(1), found.group(0)), assets.read_text(PROMPT_ASSET)
-    )
+    return _PLACEHOLDER_RE.sub(lambda found: values.get(found.group(1), found.group(0)), assets.read_text(PROMPT_ASSET))
 
 
 def _engine_failure(result: EngineResult, timeout_s: int) -> str:

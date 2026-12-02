@@ -85,7 +85,7 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(verdict.reasons, ["criteria met"])
 
     def test_doubly_escaped_echo_is_not_a_verdict(self):
-        raw = 'REASONS:\\\\n- <one reason per line>\\\\nVERDICT: PASS'
+        raw = "REASONS:\\\\n- <one reason per line>\\\\nVERDICT: PASS"
         self.assertFalse(parse_verdict(raw).well_formed)
 
     def test_real_verdict_after_an_echoed_format_wins_and_has_no_placeholder_reason(self):
@@ -133,7 +133,9 @@ class VerdictTest(unittest.TestCase):
         stream = "\n".join(
             [
                 json.dumps({"type": "step_start", "part": {"id": "prt_1"}}),
-                json.dumps({"type": "text", "part": {"text": "REASONS:\n- heading: met\nVERDICT: PASS", "time": {"end": 2}}}),
+                json.dumps(
+                    {"type": "text", "part": {"text": "REASONS:\n- heading: met\nVERDICT: PASS", "time": {"end": 2}}}
+                ),
                 json.dumps({"type": "step_finish", "part": {"reason": "stop", "tokens": {"input": 10, "output": 5}}}),
             ]
         )
@@ -197,7 +199,9 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(failed.reasons, ["The page has a heading: not met"])
 
     def test_reason_that_ends_with_an_angle_bracket_term_is_real(self):
-        verdict = parse_verdict("REASONS:\n- met: the page has a title - <title>\n- met: returns List<int>\nVERDICT: PASS\n")
+        verdict = parse_verdict(
+            "REASONS:\n- met: the page has a title - <title>\n- met: returns List<int>\nVERDICT: PASS\n"
+        )
         self.assertTrue(verdict.passed)
         self.assertEqual(verdict.reasons, ["met: the page has a title - <title>", "met: returns List<int>"])
 
@@ -244,7 +248,9 @@ class MarkerTest(unittest.TestCase):
         for answer in ("dict[str, int]", "{}", "yes"):
             line = json.dumps({"type": "text", "text": "I read loader.py.\nANSWER: %s" % answer})
             self.assertEqual(parse_marker(line, "ANSWER"), answer)
-            self.assertEqual(parse_marker('{"type":"step_start"}\n' + line + '\n{"type":"step_finish"}\n', "ANSWER"), answer)
+            self.assertEqual(
+                parse_marker('{"type":"step_start"}\n' + line + '\n{"type":"step_finish"}\n', "ANSWER"), answer
+            )
 
     def test_json_tail_left_on_the_line_is_dropped(self):
         # Output whose JSON escapes were already turned into real line breaks.
@@ -267,7 +273,14 @@ class BriefTest(unittest.TestCase):
 
     def test_task_block_has_every_section(self):
         block = task_block(self.make_task())
-        for fragment in ("Add retry", "## Goal", "## Context", "src/http/retry.py", "pytest tests/http -q", "configurable"):
+        for fragment in (
+            "Add retry",
+            "## Goal",
+            "## Context",
+            "src/http/retry.py",
+            "pytest tests/http -q",
+            "configurable",
+        ):
             self.assertIn(fragment, block)
 
     def test_task_block_leaves_out_empty_sections(self):

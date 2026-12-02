@@ -12,7 +12,6 @@ generated files.
 from __future__ import annotations
 
 import os
-from typing import List
 
 from llmmanager import assets
 from llmmanager.contracts import AGENT_DOCS, AGENT_OMO, AGENT_SKILLS, KIND_DOC, KIND_OWNED, Artifact
@@ -51,7 +50,7 @@ def omo_reads(skills_dir: str) -> bool:
     return _norm(skills_dir) in {_norm(folder) for folder in OMO_READ_DIRS}
 
 
-def build(site: Site) -> List[Artifact]:
+def build(site: Site) -> list[Artifact]:
     """The shared skills (one artifact per destination) and the AGENTS.md template."""
     values = {
         "fingerprint_line": site.fingerprint_line(),
@@ -62,7 +61,7 @@ def build(site: Site) -> List[Artifact]:
     omo_copy = not omo_reads(skills_dir)
     omo_note = OMO_SKILLS_NOTE % (skills_dir, omo_skills_dir)
 
-    artifacts: List[Artifact] = []
+    artifacts: list[Artifact] = []
     for name in SKILL_NAMES:
         relname = "skills/%s/SKILL.md" % name
         content = assets.fill(assets.read_text(relname), **values)

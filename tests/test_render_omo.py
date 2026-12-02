@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import unittest
-from typing import Any, Dict, List
+from typing import Any
 
 from llmmanager.contracts import AGENT_OMO, KIND_DOC, KIND_JSON_MERGE, Artifact
 from llmmanager.render import omo
@@ -35,7 +35,7 @@ HIGH_REASONING = {
 }
 
 
-def by_relpath(artifacts: List[Artifact]) -> Dict[str, Artifact]:
+def by_relpath(artifacts: list[Artifact]) -> dict[str, Artifact]:
     return {artifact.relpath: artifact for artifact in artifacts}
 
 
@@ -55,7 +55,7 @@ def json_part(content: str) -> Any:
     return json.loads("\n".join(lines))
 
 
-def entries(managed: Dict[str, Any]) -> Dict[Any, Dict[str, Any]]:
+def entries(managed: dict[str, Any]) -> dict[Any, dict[str, Any]]:
     """Every agent and category entry, keyed by (section, name)."""
     result = {}
     for section in ("agents", "categories"):
@@ -150,9 +150,7 @@ class ManagedConfigTest(unittest.TestCase):
         self.assertEqual(managed["categories"]["deep-low"]["models"], [STRONG_REF, "vllm/small"])
 
     def test_refs_use_each_models_own_provider(self):
-        managed = config(
-            {"models": {"fast": {"provider_id": "edge", "base_url": "http://edge:9000/v1"}}}
-        ).managed
+        managed = config({"models": {"fast": {"provider_id": "edge", "base_url": "http://edge:9000/v1"}}}).managed
         self.assertEqual(managed["agents"]["librarian"]["models"], ["edge/gemma-4-26b", STRONG_REF])
 
     def test_high_reasoning_for_a_toggle_strong_model(self):
@@ -269,7 +267,9 @@ class SetupDocTest(unittest.TestCase):
             self.assertIn(text, content, text)
 
     def test_lists_the_values_needed_to_register_each_model(self):
-        site = make_site({"models": {"fast": {"provider_id": "edge", "base_url": "http://edge:9000/v1", "api_key_env": ""}}})
+        site = make_site(
+            {"models": {"fast": {"provider_id": "edge", "base_url": "http://edge:9000/v1", "api_key_env": ""}}}
+        )
         content = by_relpath(omo.build(site))["omo/SETUP.md"].content
         for alias in ("strong", "fast"):
             spec = site.model(alias)
@@ -311,7 +311,15 @@ class SetupDocTest(unittest.TestCase):
         paragraphs = [part for part in setup_doc().content.split("\n\n") if "`model` 키" in part]
         self.assertEqual(len(paragraphs), 1, paragraphs)
         note = paragraphs[0]
-        for text in ("에이전트", "카테고리", "`install`", "`models` 체인", "문서에 없습니다", "지우고", "`omo doctor --models`"):
+        for text in (
+            "에이전트",
+            "카테고리",
+            "`install`",
+            "`models` 체인",
+            "문서에 없습니다",
+            "지우고",
+            "`omo doctor --models`",
+        ):
             self.assertIn(text, note, text)
 
     def test_states_the_generic_prompt_caveat_for_unsupported_models(self):

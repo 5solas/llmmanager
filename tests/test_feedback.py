@@ -53,7 +53,9 @@ class RedactTest(TempHomeCase):
         self.assertEqual(out, "proxy http://<host>/ used")
 
     def test_urls_of_other_schemes_lose_credentials_and_host(self):
-        out = redact("--db postgres://admin:hunter2@db.internal.corp/acme --cache redis://:pw@10.1.2.3:6379/0", self.site)
+        out = redact(
+            "--db postgres://admin:hunter2@db.internal.corp/acme --cache redis://:pw@10.1.2.3:6379/0", self.site
+        )
         self.assertEqual(out, "--db postgres://<host>/acme --cache redis://<host>/0")
         out = redact("clone git+ssh://git@code.corp:2222/team/repo.git, then sftp://kim@files.corp.", self.site)
         self.assertEqual(out, "clone git+ssh://<host>/team/repo.git, then sftp://<host>.")
@@ -62,7 +64,11 @@ class RedactTest(TempHomeCase):
     def test_urls_of_mixed_schemes_in_a_list_without_spaces_all_lose_their_hosts(self):
         out = redact("try http://a.corp:1,postgres://u:p@b.corp;REDIS://c.corp:2,https://d.corp/x end", self.site)
         self.assertEqual(out, "try http://<host>,postgres://<host>;REDIS://<host>,https://<host>/x end")
-        for joined in ("amqp://u:p@a.corp-redis://b.corp/0", "amqp://a.corp.ws://b.corp", "http://a.corp+ftp://u:p@b.corp"):
+        for joined in (
+            "amqp://u:p@a.corp-redis://b.corp/0",
+            "amqp://a.corp.ws://b.corp",
+            "http://a.corp+ftp://u:p@b.corp",
+        ):
             out = redact(joined, self.site)
             for secret in ("a.corp", "b.corp", "u:p"):
                 self.assertNotIn(secret, out, msg=joined)
@@ -109,7 +115,9 @@ class RedactTest(TempHomeCase):
         self.assertEqual(out, "connection refused: <host> (<host>)")
 
     def test_model_host_is_not_replaced_inside_a_longer_word(self):
-        site = make_site({"models": {"strong": {"base_url": "http://llm:8000/v1"}, "fast": {"base_url": "http://llm:8000/v1"}}})
+        site = make_site(
+            {"models": {"strong": {"base_url": "http://llm:8000/v1"}, "fast": {"base_url": "http://llm:8000/v1"}}}
+        )
         self.assertEqual(redact("llmmanager called llm", site), "llmmanager called <host>")
 
     def test_api_key_present_in_the_environment_is_replaced(self):
@@ -184,7 +192,9 @@ class RedactTest(TempHomeCase):
     def test_quoted_authorization_header_is_replaced_up_to_its_closing_quote(self):
         out = redact("curl -H 'Authorization: ApiKey SECRETTOKEN1' -H 'Accept: a/b' x.txt", self.site)
         self.assertEqual(out, "curl -H 'Authorization: <key>' -H 'Accept: a/b' x.txt")
-        out = redact('curl -H "Authorization: Digest username=\\"kim\\", response=\\"deadbeef\\"" -o out.txt', self.site)
+        out = redact(
+            'curl -H "Authorization: Digest username=\\"kim\\", response=\\"deadbeef\\"" -o out.txt', self.site
+        )
         self.assertEqual(out, 'curl -H "Authorization: <key>" -o out.txt')
 
     def test_redacting_authorization_twice_changes_nothing_more(self):
@@ -244,8 +254,16 @@ class BuildFeedbackTest(TempHomeCase):
                 "status": "passed",
                 "strategy": "single",
                 "attempts": [
-                    {"number": 1, "model_alias": "strong", "mode": "fresh", "engine_ok": True,
-                     "checks_ok": True, "review_ok": None, "duration_s": 40.5, "failure": ""}
+                    {
+                        "number": 1,
+                        "model_alias": "strong",
+                        "mode": "fresh",
+                        "engine_ok": True,
+                        "checks_ok": True,
+                        "review_ok": None,
+                        "duration_s": 40.5,
+                        "failure": "",
+                    }
                 ],
                 "duration_s": 41.0,
                 "reason": "",
@@ -258,12 +276,26 @@ class BuildFeedbackTest(TempHomeCase):
                 "status": "failed",
                 "strategy": "refine",
                 "attempts": [
-                    {"number": 1, "model_alias": "strong", "mode": "fresh", "engine_ok": True,
-                     "checks_ok": False, "review_ok": None, "duration_s": 100.0,
-                     "failure": "[FAIL] command: pytest\nsecond failure line"},
-                    {"number": 2, "model_alias": "fast", "mode": "fix", "engine_ok": False,
-                     "checks_ok": False, "review_ok": None, "duration_s": 77.25,
-                     "failure": "agent timed out in %s\ntraceback detail" % LONG_ID},
+                    {
+                        "number": 1,
+                        "model_alias": "strong",
+                        "mode": "fresh",
+                        "engine_ok": True,
+                        "checks_ok": False,
+                        "review_ok": None,
+                        "duration_s": 100.0,
+                        "failure": "[FAIL] command: pytest\nsecond failure line",
+                    },
+                    {
+                        "number": 2,
+                        "model_alias": "fast",
+                        "mode": "fix",
+                        "engine_ok": False,
+                        "checks_ok": False,
+                        "review_ok": None,
+                        "duration_s": 77.25,
+                        "failure": "agent timed out in %s\ntraceback detail" % LONG_ID,
+                    },
                 ],
                 "duration_s": 180.0,
                 "reason": "Secret Project Titan retry logic is wrong",
@@ -387,20 +419,40 @@ class BuildFeedbackTest(TempHomeCase):
     def test_check_command_and_reviewer_finding_stay_out_of_the_default_bundle(self):
         command = (
             "check failed: command C:\\py\\python.exe -c \"import sys; print('margin for ACME is 41 percent'); "
-            "sys.exit(1)\" --token tok_live_ABCDEF --db postgres://admin:hunter2@db.internal.corp/acme"
+            'sys.exit(1)" --token tok_live_ABCDEF --db postgres://admin:hunter2@db.internal.corp/acme'
         )
         finding = "review failed: plan.md does not list the 40 people to be laid off in the Busan office"
         rows = [
-            {"task_id": "001-margin", "status": "failed", "strategy": "single", "reason": command,
-             "attempts": [{"number": 1, "model_alias": "strong", "failure": command}]},
-            {"task_id": "002-plan", "status": "failed", "strategy": "single", "reason": finding,
-             "attempts": [{"number": 1, "model_alias": "fast", "failure": finding}]},
+            {
+                "task_id": "001-margin",
+                "status": "failed",
+                "strategy": "single",
+                "reason": command,
+                "attempts": [{"number": 1, "model_alias": "strong", "failure": command}],
+            },
+            {
+                "task_id": "002-plan",
+                "status": "failed",
+                "strategy": "single",
+                "reason": finding,
+                "attempts": [{"number": 1, "model_alias": "fast", "failure": finding}],
+            },
         ]
         self.write_run("r1", rows)
         text = self.build()
         self.assertEqual(self.failures(text), ["check failed: command", "review failed"])
-        for leaked in ("ACME", "margin", "tok_live", "hunter2", "db.internal.corp", "postgres", "Busan",
-                       "40 people", "plan.md", "sys.exit"):
+        for leaked in (
+            "ACME",
+            "margin",
+            "tok_live",
+            "hunter2",
+            "db.internal.corp",
+            "postgres",
+            "Busan",
+            "40 people",
+            "plan.md",
+            "sys.exit",
+        ):
             self.assertNotIn(leaked, text)
         note = text.split("==")[0]
         self.assertNotIn("첫 줄", note)
@@ -419,8 +471,10 @@ class BuildFeedbackTest(TempHomeCase):
         cases = [
             # single
             ("agent timed out after 600s", "agent timed out"),
-            ("agent exited with code 3; check failed: deliverable docs/SECRET-plan.md",
-             "agent exited with code 3; check failed: deliverable"),
+            (
+                "agent exited with code 3; check failed: deliverable docs/SECRET-plan.md",
+                "agent exited with code 3; check failed: deliverable",
+            ),
             ("agent exited with code -9", "agent exited with code -9"),
             ("agent could not run: command not found: D:\\SECRET\\opencode", "agent could not run"),
             ("agent timed out after 600s; review failed: the SECRET part is missing", "agent timed out; review failed"),
@@ -428,8 +482,10 @@ class BuildFeedbackTest(TempHomeCase):
             # compete
             ("engine error: SECRET", "agent could not run"),
             ("agent error: SECRET", "agent could not run"),
-            ("agent exit code 2\n[PASS] deliverable: SECRET.txt\n[FAIL] command: pytest SECRET.py\nexit code 1",
-             "agent exited with code 2; check failed: command"),
+            (
+                "agent exit code 2\n[PASS] deliverable: SECRET.txt\n[FAIL] command: pytest SECRET.py\nexit code 1",
+                "agent exited with code 2; check failed: command",
+            ),
             ("[PASS] command: pytest SECRET.py\n[FAIL] deliverable: SECRET.txt\nmissing", "check failed: deliverable"),
             ("check error: SECRET", "check failed"),
             ("made no changes", "made no changes"),
@@ -508,14 +564,22 @@ class BuildFeedbackTest(TempHomeCase):
             self.assertIn("--- task-1 %s (tail) ---\n%s\n" % (rel, mark), text)
         self.assertNotIn("OLD-ATTEMPT-LOG", text)
         self.assertNotIn("BRIEF-TEXT", text)
-        self.assertEqual([line for line in text.splitlines() if line.endswith("(tail) ---")],
-                         ["--- task-1 %s (tail) ---" % rel for rel in logs])
+        self.assertEqual(
+            [line for line in text.splitlines() if line.endswith("(tail) ---")],
+            ["--- task-1 %s (tail) ---" % rel for rel in logs],
+        )
 
     def test_checkouts_of_the_work_below_a_task_folder_are_not_searched(self):
         run = self.write_run("r1", [{"task_id": "t", "status": "failed", "attempts": []}])
         self.write_task_file(run, "t", "cand-A/stderr.log", "CAND-A-STDERR")
-        for rel in ("cand-A/wt/checks.txt", "cand-A/wt/src/stderr.log", "cand-B/work/checks.txt",
-                    "cand-B/work/logs/stderr.log", "cand-C/tree/stderr.log", "cand-C/tree/src/checks.txt"):
+        for rel in (
+            "cand-A/wt/checks.txt",
+            "cand-A/wt/src/stderr.log",
+            "cand-B/work/checks.txt",
+            "cand-B/work/logs/stderr.log",
+            "cand-C/tree/stderr.log",
+            "cand-C/tree/src/checks.txt",
+        ):
             self.write_task_file(run, "t", rel, "USER-FILE")
         self.write_task_file(run, "t", "cand-C/tree/.git", "gitdir: elsewhere")
         text = self.build(include_logs=True)
@@ -579,8 +643,16 @@ class BuildFeedbackTest(TempHomeCase):
 
     def test_short_task_id_is_not_replaced_inside_longer_names(self):
         checks = "[FAIL] command: pytest tests/test_api.py\nFAILED tests/test_api.py::test_latest - AssertionError"
-        attempt = {"number": 1, "model_alias": "strong", "mode": "fresh", "engine_ok": True,
-                   "checks_ok": False, "review_ok": None, "duration_s": 1.0, "failure": checks}
+        attempt = {
+            "number": 1,
+            "model_alias": "strong",
+            "mode": "fresh",
+            "engine_ok": True,
+            "checks_ok": False,
+            "review_ok": None,
+            "duration_s": 1.0,
+            "failure": checks,
+        }
         run = self.write_run("r1", [{"task_id": "test", "status": "failed", "attempts": [attempt]}])
         self.write_log(run, "test", 1, "checks.txt", checks)
         self.write_log(run, "test", 1, "stderr.log", "open test.py, latest.txt and my-test-file: exit 1.5")
@@ -625,8 +697,16 @@ class BuildFeedbackTest(TempHomeCase):
                 "task_id": "b-second",
                 "status": "failed",
                 "attempts": [
-                    {"number": 1, "model_alias": "fast", "mode": "fresh", "engine_ok": True, "checks_ok": False,
-                     "review_ok": None, "duration_s": 2.0, "failure": "checks failed\u0085more detail"}
+                    {
+                        "number": 1,
+                        "model_alias": "fast",
+                        "mode": "fresh",
+                        "engine_ok": True,
+                        "checks_ok": False,
+                        "review_ok": None,
+                        "duration_s": 2.0,
+                        "failure": "checks failed\u0085more detail",
+                    }
                 ],
                 "reason": "reviewer said: line two end",
             },
@@ -694,8 +774,16 @@ class BuildFeedbackTest(TempHomeCase):
     def test_latest_run_is_the_one_runstate_calls_latest(self):
         from llmmanager import runstate
 
-        for run_id in ("20261130-010203", "20261130-010203-2", "20261130-010203-9", "20261130-010203-10",
-                       "20261130-010203-11", "20261129-235959-12", "manual-run", "20261130-010203-x"):
+        for run_id in (
+            "20261130-010203",
+            "20261130-010203-2",
+            "20261130-010203-9",
+            "20261130-010203-10",
+            "20261130-010203-11",
+            "20261129-235959-12",
+            "manual-run",
+            "20261130-010203-x",
+        ):
             self.write_run(run_id, [])
             self.assertIn("== run %s ==" % runstate.latest_run(self.runs).run_id, self.build(), msg=run_id)
 
@@ -711,7 +799,19 @@ class BuildFeedbackTest(TempHomeCase):
         outside = self.temp / "outside"
         outside.mkdir()
         (outside / "results.jsonl").write_text('{"task_id": "x", "status": "failed"}\n', encoding="utf-8")
-        for bad in ("", ".", "..", "../outside", "..\\outside", "r1/..", "r1/tasks", "r1\\tasks", str(outside), ".. ", "r1\0"):
+        for bad in (
+            "",
+            ".",
+            "..",
+            "../outside",
+            "..\\outside",
+            "r1/..",
+            "r1/tasks",
+            "r1\\tasks",
+            str(outside),
+            ".. ",
+            "r1\0",
+        ):
             with self.assertRaises(LlmManagerError, msg=repr(bad)) as caught:
                 self.build(run_id=bad)
             self.assertNotIn("\n", str(caught.exception))

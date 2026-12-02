@@ -7,7 +7,7 @@ name = "llmmanager"
 version = "0.1.0"
 description = "Agent configs and a task harness for weak self-hosted models"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.14"
 dependencies = []
 
 [project.scripts]
@@ -18,3 +18,15 @@ include = ["llmmanager*"]
 
 [tool.setuptools.package-data]
 llmmanager = ["assets/**/*"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "W", "I", "UP", "B"]
+# %-formatting is the house style for messages; rewriting it brings no safety.
+ignore = ["UP031"]
+
+[tool.ty.environment]
+python-version = "3.14"

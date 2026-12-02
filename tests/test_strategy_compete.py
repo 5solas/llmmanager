@@ -10,8 +10,9 @@ import tempfile
 import threading
 import time
 import unittest
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any
 from unittest import mock
 
 from llmmanager.contracts import (
@@ -49,15 +50,15 @@ class FakeEngine:
 
     def __init__(self, judge_text: str = "Pros and cons.\nWINNER: B") -> None:
         self.judge_text = judge_text
-        self.calls: List[Dict[str, Any]] = []
+        self.calls: list[dict[str, Any]] = []
         self.lock = threading.Lock()
-        self.worker_raises: Dict[str, Exception] = {}
-        self.worker_not_ok: List[str] = []
-        self.worker_cannot_start: List[str] = []
-        self.judge_raises: Optional[Exception] = None
-        self.judge_result: Optional[EngineResult] = None
-        self.on_worker: Optional[Callable[[Path], None]] = None
-        self.barrier: Optional[threading.Barrier] = None
+        self.worker_raises: dict[str, Exception] = {}
+        self.worker_not_ok: list[str] = []
+        self.worker_cannot_start: list[str] = []
+        self.judge_raises: Exception | None = None
+        self.judge_result: EngineResult | None = None
+        self.on_worker: Callable[[Path], None] | None = None
+        self.barrier: threading.Barrier | None = None
         self.active = 0
         self.max_active = 0
 
@@ -100,11 +101,11 @@ class FakeEngine:
             with self.lock:
                 self.active -= 1
 
-    def workers(self) -> List[Dict[str, Any]]:
+    def workers(self) -> list[dict[str, Any]]:
         found = [c for c in self.calls if c["agent"] == AGENT_WORKER]
         return sorted(found, key=lambda c: str(c["workdir"]))
 
-    def judges(self) -> List[Dict[str, Any]]:
+    def judges(self) -> list[dict[str, Any]]:
         return [c for c in self.calls if c["agent"] == AGENT_REVIEWER]
 
 
@@ -119,34 +120,32 @@ class FakeGitState:
     """
 
     def __init__(self) -> None:
-        self.calls: List[tuple] = []
-        self.apply_error: Optional[BaseException] = None
-        self.remove_error: Optional[Exception] = None
-        self.add_error_for: Optional[str] = None
-        self.patch_text: Dict[str, str] = {}
+        self.calls: list[tuple] = []
+        self.apply_error: BaseException | None = None
+        self.remove_error: Exception | None = None
+        self.add_error_for: str | None = None
+        self.patch_text: dict[str, str] = {}
         # Roots of the repository and of every worktree added to it.
-        self.roots: List[Path] = []
+        self.roots: list[Path] = []
         # Files of the starting commit (posix path from the repository root -> text): every worktree starts with them.
-        self.tracked: Dict[str, str] = {}
+        self.tracked: dict[str, str] = {}
         # Per worktree root: the commit it is on, and the files of that commit when it is not the starting one.
-        self.heads: Dict[Path, str] = {}
-        self.committed: Dict[Path, Dict[str, str]] = {}
+        self.heads: dict[Path, str] = {}
+        self.committed: dict[Path, dict[str, str]] = {}
         # What an interrupted earlier pass left: branches that exist, and the worktrees still registered on them.
-        self.branches: Set[str] = set()
-        self.stale_worktrees: Dict[Path, str] = {}
-        self.branch_of: Dict[Path, str] = {}  # the branch of every worktree added in this pass
+        self.branches: set[str] = set()
+        self.stale_worktrees: dict[Path, str] = {}
+        self.branch_of: dict[Path, str] = {}  # the branch of every worktree added in this pass
 
-    def named(self, name: str) -> List[tuple]:
+    def named(self, name: str) -> list[tuple]:
         return [c for c in self.calls if c[0] == name]
 
     def root_of(self, path: Path) -> Path:
         found = [root for root in self.roots if root == path or root in path.parents]
         return max(found, key=lambda root: len(root.parts)) if found else path
 
-    def files(self, root: Path) -> Dict[str, str]:
-        return {
-            p.relative_to(root).as_posix(): p.read_text(encoding="utf-8") for p in root.rglob("*") if p.is_file()
-        }
+    def files(self, root: Path) -> dict[str, str]:
+        return {p.relative_to(root).as_posix(): p.read_text(encoding="utf-8") for p in root.rglob("*") if p.is_file()}
 
     def commit(self, inside: Path) -> None:
         """What a candidate does when it runs ``git commit`` against the rules: its work is no longer uncommitted."""
@@ -185,7 +184,7 @@ class FakeGit:
             target.write_text(text, encoding="utf-8")
         return Path(path)
 
-    def save_patch(self, dest: Path, base: Optional[str] = None) -> bool:
+    def save_patch(self, dest: Path, base: str | None = None) -> bool:
         root = self.toplevel()
         self.state.calls.append(("save_patch", root, Path(dest), base))
         # Without a base, or with the commit the worktree is on now, only uncommitted work is in the patch.
@@ -239,11 +238,11 @@ class CompeteTestCase(unittest.TestCase):
         self.git_state = FakeGitState()
         self.use_git = True
         self.passing = {"A", "B", "C", "D"}
-        self.checker_raises: Dict[str, Exception] = {}
-        self.checker_calls: List[Path] = []
+        self.checker_raises: dict[str, Exception] = {}
+        self.checker_calls: list[Path] = []
         self.review_verdict = Verdict(passed=True)
-        self.review_calls: List[tuple] = []
-        self.git_for_calls: List[Path] = []
+        self.review_calls: list[tuple] = []
+        self.git_for_calls: list[Path] = []
         self.site = make_site()
 
     # ---- fakes -------------------------------------------------------------
@@ -261,7 +260,7 @@ class CompeteTestCase(unittest.TestCase):
         self.review_calls.append((model_alias, Path(workdir), Path(log_dir)))
         return self.review_verdict
 
-    def git_for(self, path: Path) -> Optional[FakeGit]:
+    def git_for(self, path: Path) -> FakeGit | None:
         self.git_for_calls.append(Path(path))
         return FakeGit(path, self.git_state) if self.use_git else None
 
@@ -278,7 +277,7 @@ class CompeteTestCase(unittest.TestCase):
         )
 
     def task(self, **changes: Any) -> Task:
-        values: Dict[str, Any] = dict(
+        values: dict[str, Any] = dict(
             id="t1",
             title="Add retry",
             goal="Add a retry helper.",
@@ -292,7 +291,7 @@ class CompeteTestCase(unittest.TestCase):
     def run_task(self, **changes: Any):
         return compete.execute(self.task(**changes), self.ctx(), self.workdir, self.task_dir)
 
-    def removed(self) -> List[Path]:
+    def removed(self) -> list[Path]:
         return sorted(c[2] for c in self.git_state.named("remove_worktree"))
 
     def comparison(self) -> str:
@@ -871,7 +870,7 @@ class GitModeTests(CompeteTestCase):
 
     def test_failing_worktree_removal_is_logged_and_does_not_change_the_result(self) -> None:
         self.git_state.remove_error = GitError("worktree is locked")
-        logged: List[str] = []
+        logged: list[str] = []
         ctx = self.ctx()
         ctx.log = logged.append
         result = compete.execute(self.task(), ctx, self.workdir, self.task_dir)
@@ -959,7 +958,7 @@ class GitModeTests(CompeteTestCase):
     def test_keyboard_interrupt_cancels_candidates_that_have_not_started(self) -> None:
         self.site = make_site({"limits": {"concurrency": 1}})
         release = threading.Event()
-        threads: List[threading.Thread] = []
+        threads: list[threading.Thread] = []
 
         def worker(workspace: Path) -> None:
             threads.append(threading.current_thread())
@@ -986,8 +985,8 @@ class GitModeTests(CompeteTestCase):
     def test_keyboard_interrupt_does_not_wait_for_running_candidates(self) -> None:
         both_inside = threading.Barrier(2)
         release = threading.Event()
-        threads: List[threading.Thread] = []
-        finished: List[str] = []
+        threads: list[threading.Thread] = []
+        finished: list[str] = []
 
         def worker(workspace: Path) -> None:
             threads.append(threading.current_thread())
@@ -1021,8 +1020,8 @@ class GitModeTests(CompeteTestCase):
             self.addCleanup(signal.signal, signal.SIGINT, previous)
         both_inside = threading.Barrier(2)
         release = threading.Event()
-        threads: List[threading.Thread] = []
-        finished: List[str] = []
+        threads: list[threading.Thread] = []
+        finished: list[str] = []
 
         def worker(workspace: Path) -> None:
             threads.append(threading.current_thread())
@@ -1064,9 +1063,9 @@ class GitModeTests(CompeteTestCase):
             self.addCleanup(signal.signal, signal.SIGINT, previous)
         both_inside = threading.Barrier(2)
         release = threading.Event()
-        threads: List[threading.Thread] = []
-        finished: List[str] = []
-        removed_at_kill: List[int] = []
+        threads: list[threading.Thread] = []
+        finished: list[str] = []
+        removed_at_kill: list[int] = []
 
         def worker(workspace: Path) -> None:
             threads.append(threading.current_thread())

@@ -106,7 +106,10 @@ class BuildReviewPromptTest(unittest.TestCase):
         task.deliverables = []
         self.assertEqual(
             self.check_results(task).splitlines(),
-            ["The harness ran every check command. Each one exited with code 0.", "Do not run the check commands again."],
+            [
+                "The harness ran every check command. Each one exited with code 0.",
+                "Do not run the check commands again.",
+            ],
         )
 
     def test_without_a_summary_and_with_nothing_to_check(self):

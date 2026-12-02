@@ -11,7 +11,6 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
-from typing import List, Optional, Tuple
 
 from llmmanager import assets
 from llmmanager.brief import REVIEW_FORMAT, task_block, worker_brief
@@ -59,7 +58,7 @@ OUTPUT_TAIL_CHARS = 2000
 WAIT_STEP_S = 0.1  # how long the wait for the lenses blocks before it can notice Ctrl-C
 
 
-def _lenses(task: Task) -> List[str]:
+def _lenses(task: Task) -> list[str]:
     names = [part.strip() for part in str(task.options.get("lenses", "")).split(",")]
     return [name for name in names if name] or list(DEFAULT_LENSES)
 
@@ -86,7 +85,7 @@ def _engine_failure(run: EngineResult) -> str:
     return "%s\nLast output:\n%s" % (what, tail) if tail else what
 
 
-def _own_verdict(run: EngineResult) -> Optional[Verdict]:
+def _own_verdict(run: EngineResult) -> Verdict | None:
     """The verdict the reviewer gave in its reply, else in the raw output; None when it gave none."""
     for output in (run.text, run.raw_stdout):
         verdict = parse_verdict(output)
@@ -97,7 +96,7 @@ def _own_verdict(run: EngineResult) -> Optional[Verdict]:
 
 def _review_lens(
     task: Task, ctx: RunContext, workdir: Path, log_dir: Path, index: int, lens: str
-) -> Tuple[str, Verdict]:
+) -> tuple[str, Verdict]:
     model = ALIASES[index % 2]
     instruction = LENS_INSTRUCTIONS.get(lens.lower(), "Review with a focus on %s." % lens)
     prompt = assets.fill(
@@ -126,14 +125,14 @@ def _review_lens(
     return model, verdict
 
 
-def run_panel(task: Task, ctx: RunContext, workdir: Path, log_dir: Path) -> Tuple[bool, List[str], str]:
+def run_panel(task: Task, ctx: RunContext, workdir: Path, log_dir: Path) -> tuple[bool, list[str], str]:
     """Run one read-only reviewer per lens at the same time; write and return the panel report."""
     lenses = _lenses(task)
     limit = max(1, min(int(ctx.site.limit("concurrency")), len(lenses)))
     # Set when a lens raised or the wait was interrupted: the lenses still in the queue must not start.
     stop = threading.Event()
 
-    def review(index: int, lens: str) -> Optional[Tuple[str, Verdict]]:
+    def review(index: int, lens: str) -> tuple[str, Verdict] | None:
         if stop.is_set():
             return None
         try:
@@ -163,7 +162,7 @@ def run_panel(task: Task, ctx: RunContext, workdir: Path, log_dir: Path) -> Tupl
             stop.set()
 
     passed = all(verdict.passed for _, verdict in outcomes)
-    reasons: List[str] = []
+    reasons: list[str] = []
     lines = ["# 패널 리뷰: %s" % (task.title or task.id), "", "종합 판정: %s" % ("통과" if passed else "실패")]
     for lens, (model, verdict) in zip(lenses, outcomes):
         lines += [
@@ -187,7 +186,7 @@ def run_panel(task: Task, ctx: RunContext, workdir: Path, log_dir: Path) -> Tupl
 
 def _run_checks(
     task: Task, ctx: RunContext, workdir: Path, attempt_dir: Path, record: AttemptRecord
-) -> Tuple[str, str]:
+) -> tuple[str, str]:
     """Machine checks for one attempt. Returns (short reason, feedback); both empty when they pass."""
     report = ctx.checker(task, workdir)
     record.checks_ok = report.ok
@@ -201,7 +200,7 @@ def _run_checks(
 
 def _run_review(
     task: Task, ctx: RunContext, workdir: Path, attempt_dir: Path, record: AttemptRecord, result: TaskResult
-) -> Tuple[str, str]:
+) -> tuple[str, str]:
     """The panel for one attempt. Returns (short reason, feedback); both empty when every lens passes."""
     passed, reasons, _ = run_panel(task, ctx, workdir, attempt_dir / "panel")
     record.review_ok = passed
@@ -229,7 +228,7 @@ def _review_only(task: Task, ctx: RunContext, workdir: Path, task_dir: Path, res
 def _work_attempts(task: Task, ctx: RunContext, workdir: Path, task_dir: Path, result: TaskResult) -> str:
     """Work, check and review until an attempt passes. Returns the last failure reason, "" on a pass."""
     feedback = ""
-    previous: Optional[str] = None
+    previous: str | None = None
     for number, model in enumerate(ctx.site.attempt_order(), 1):
         started = time.monotonic()
         mode = MODE_FRESH

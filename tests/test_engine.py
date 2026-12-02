@@ -7,9 +7,10 @@ import sys
 import tempfile
 import time
 import unittest
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Union
+from typing import Any
 from unittest import mock
 
 from llmmanager.brief import file_reference_prompt
@@ -21,20 +22,20 @@ from tests.support import make_site
 
 
 def _minimal_subprocess_run(
-    cmd: Union[Sequence[str], str],
+    cmd: Sequence[str] | str,
     *,
-    cwd: Optional[Path] = None,
-    timeout: Optional[float] = None,
-    env: Optional[Dict[str, str]] = None,
+    cwd: Path | None = None,
+    timeout: float | None = None,
+    env: dict[str, str] | None = None,
     shell: bool = False,
-    input_text: Optional[str] = None,
+    input_text: str | None = None,
 ) -> ProcResult:
     started = time.monotonic()
     merged_env = None
     if env is not None:
         merged_env = dict(os.environ)
         merged_env.update(env)
-    argv_value: Union[List[str], str] = cmd if isinstance(cmd, str) else list(cmd)
+    argv_value: list[str] | str = cmd if isinstance(cmd, str) else list(cmd)
     try:
         completed = subprocess.run(
             cmd,
@@ -50,8 +51,12 @@ def _minimal_subprocess_run(
             errors="replace",
         )
     except subprocess.TimeoutExpired as exc:
-        stdout_value = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-        stderr_value = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        stdout_value = (
+            exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+        )
+        stderr_value = (
+            exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        )
         return ProcResult(
             argv=argv_value,
             returncode=None,
@@ -214,10 +219,7 @@ class ExtractTextTest(unittest.TestCase):
 
     def test_json_lines_preserves_non_json_lines(self):
         stdout = (
-            "plain banner line\n"
-            + json.dumps({"type": "text", "text": "from json"})
-            + "\n"
-            + "trailing plain line\n"
+            "plain banner line\n" + json.dumps({"type": "text", "text": "from json"}) + "\n" + "trailing plain line\n"
         )
         self.assertEqual(
             extract_text(stdout, "json-lines"),
@@ -256,7 +258,7 @@ class ExtractTextTest(unittest.TestCase):
 
 class EngineRunAgentTest(unittest.TestCase):
     def test_file_reference_mode_writes_logs_and_passes_reference_prompt(self):
-        recorded: Dict[str, Any] = {}
+        recorded: dict[str, Any] = {}
 
         def fake_run(cmd, *, cwd=None, timeout=None, env=None, shell=False, input_text=None):
             recorded["cmd"] = list(cmd)
@@ -313,8 +315,8 @@ class EngineRunAgentTest(unittest.TestCase):
             self.assertEqual((log_dir / "stderr.log").read_text(encoding="utf-8"), "debug info\n")
 
     def test_file_reference_mode_without_log_dir_uses_temp_file_during_run(self):
-        seen_brief_content: List[str] = []
-        seen_brief_paths: List[Path] = []
+        seen_brief_content: list[str] = []
+        seen_brief_paths: list[Path] = []
 
         def fake_run(cmd, *, cwd=None, timeout=None, env=None, shell=False, input_text=None):
             prompt_arg = cmd[-1]
@@ -344,7 +346,7 @@ class EngineRunAgentTest(unittest.TestCase):
             self.assertFalse(seen_brief_paths[0].exists())
 
     def test_inline_mode_passes_brief_directly_and_sets_absolute_brief_placeholder(self):
-        recorded: Dict[str, Any] = {}
+        recorded: dict[str, Any] = {}
 
         def fake_run(cmd, *, cwd=None, timeout=None, env=None, shell=False, input_text=None):
             recorded["cmd"] = list(cmd)
@@ -381,7 +383,7 @@ class EngineRunAgentTest(unittest.TestCase):
         return make_site({"engines": {"opencode": {"prompt_mode": "inline", "output": "text"}}})
 
     def test_inline_brief_a_batch_file_cannot_receive_is_sent_as_file_reference(self):
-        calls: List[List[str]] = []
+        calls: list[list[str]] = []
 
         def shim_run(cmd, *, cwd=None, timeout=None, env=None, shell=False, input_text=None):
             calls.append(list(cmd))
@@ -443,7 +445,7 @@ class EngineRunAgentTest(unittest.TestCase):
             message.encode("ascii")
 
     def test_inline_fallback_without_log_dir_reads_the_brief_during_the_run(self):
-        seen: List[str] = []
+        seen: list[str] = []
 
         def shim_run(cmd, *, cwd=None, timeout=None, env=None, shell=False, input_text=None):
             prompt_arg = list(cmd)[-1]
@@ -474,7 +476,7 @@ class EngineRunAgentTest(unittest.TestCase):
         self.assertEqual(seen, ["Line one.\nLine two."])
 
     def test_inline_start_failure_for_another_reason_is_not_run_again(self):
-        calls: List[List[str]] = []
+        calls: list[list[str]] = []
 
         def missing_run(cmd, *, cwd=None, timeout=None, env=None, shell=False, input_text=None):
             calls.append(list(cmd))
@@ -506,7 +508,7 @@ class EngineRunAgentTest(unittest.TestCase):
         self.assertNotIn("note", command_log)
 
     def test_file_reference_start_failure_is_not_run_again(self):
-        calls: List[List[str]] = []
+        calls: list[list[str]] = []
 
         def refusing_run(cmd, *, cwd=None, timeout=None, env=None, shell=False, input_text=None):
             calls.append(list(cmd))
@@ -593,7 +595,7 @@ class EngineRunAgentTest(unittest.TestCase):
             self.assertEqual((log_dir / "stderr.log").read_text(encoding="utf-8"), "still running")
 
     def test_start_failure_returns_not_ok_with_error_without_raising(self):
-        recorded: Dict[str, Any] = {}
+        recorded: dict[str, Any] = {}
 
         def fake_run(cmd, *, cwd=None, timeout=None, env=None, shell=False, input_text=None):
             recorded["cmd"] = list(cmd)
@@ -893,7 +895,7 @@ class FakeAgentRoundTripTest(unittest.TestCase):
     def test_multi_line_brief_reaches_an_agent_installed_as_cmd_shim_in_both_prompt_modes(self):
         from llmmanager.proc import run as proc_run
 
-        brief = "검사 task: 100% of <a&b> | \"quoted\"\nSecond line.\nDONE\n"
+        brief = '검사 task: 100% of <a&b> | "quoted"\nSecond line.\nDONE\n'
         for prompt_mode in ("inline", "file-reference"):
             with self.subTest(prompt_mode=prompt_mode), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
@@ -906,9 +908,7 @@ class FakeAgentRoundTripTest(unittest.TestCase):
                     encoding="utf-8",
                 )
                 command = [SHIM_NAME] + fake_agent.command()[2:]
-                site = make_site(
-                    {"engines": {"opencode": {"command": command, "prompt_mode": prompt_mode}}}
-                )
+                site = make_site({"engines": {"opencode": {"command": command, "prompt_mode": prompt_mode}}})
                 engine = Engine(site, run=proc_run)
                 env = {
                     "PATH": str(root / "bin") + os.pathsep + os.environ.get("PATH", ""),
@@ -944,17 +944,13 @@ class FakeAgentRoundTripTest(unittest.TestCase):
                 self.assertEqual((workdir / "copied_brief.md").read_text(encoding="utf-8"), brief)
                 calls = [
                     json.loads(line)
-                    for line in Path(str(scenario_path) + ".calls.jsonl")
-                    .read_text(encoding="utf-8")
-                    .splitlines()
+                    for line in Path(str(scenario_path) + ".calls.jsonl").read_text(encoding="utf-8").splitlines()
                     if line.strip()
                 ]
                 self.assertEqual(len(calls), 1)
                 self.assertEqual(calls[0]["agent"], AGENT_WORKER)
                 self.assertEqual(calls[0]["brief"], brief)
-                self.assertEqual(
-                    calls[0]["prompt"], file_reference_prompt((log_dir / "brief.md").resolve())
-                )
+                self.assertEqual(calls[0]["prompt"], file_reference_prompt((log_dir / "brief.md").resolve()))
 
     def test_fake_agent_concurrent_invocations_do_not_collide(self):
         runner = _get_real_runner()

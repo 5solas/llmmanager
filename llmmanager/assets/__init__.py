@@ -28,7 +28,7 @@ def exists(name: str) -> bool:
     return asset_path(name).is_file()
 
 
-def list_names(prefix: str = "") -> List[str]:
+def list_names(prefix: str = "") -> list[str]:
     """All asset files under ``prefix`` (posix names, sorted), excluding Python files."""
     base = asset_path(prefix) if prefix else ROOT
     if not base.exists():

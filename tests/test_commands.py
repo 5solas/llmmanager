@@ -10,14 +10,15 @@ import os
 import sys
 import tempfile
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Tuple
+from typing import Any
 from unittest import mock
 
 from llmmanager import cli, runstate, taskfile
 from llmmanager.commands import run as run_command
 from llmmanager.commands import strategy as strategy_command
-from llmmanager.contracts import AttemptRecord, STATUS_FAILED, STATUS_PASSED, TaskResult
+from llmmanager.contracts import STATUS_FAILED, STATUS_PASSED, AttemptRecord, TaskResult
 from llmmanager.errors import LlmManagerError, TaskFileError
 from llmmanager.site import HOME_ENV
 from tests.fakes import fake_agent
@@ -41,7 +42,7 @@ def _chdir(path: Path) -> Iterator[None]:
         os.chdir(str(previous))
 
 
-def _invoke(argv: List[str], cwd: Path, env: Dict[str, str]) -> Tuple[int, str, str]:
+def _invoke(argv: list[str], cwd: Path, env: dict[str, str]) -> tuple[int, str, str]:
     stdout_buf = io.StringIO()
     stderr_buf = io.StringIO()
     with mock.patch.dict(os.environ, env, clear=False):
@@ -62,7 +63,7 @@ class CommandTests(unittest.TestCase):
         self.cwd.mkdir()
         self.env = {HOME_ENV: str(self.home)}
 
-    def _write_site(self, overrides: Dict[str, Any] = None) -> Path:
+    def _write_site(self, overrides: dict[str, Any] = None) -> Path:
         data = example_site_dict()
         data["engines"]["opencode"]["command"] = fake_agent.command(sys.executable)
         if overrides:
@@ -86,8 +87,7 @@ class CommandTests(unittest.TestCase):
         _write(
             task_pass,
             "---\nid: v-pass\n---\n# Verify Pass\n\n## Goal\nCheck out.txt.\n\n"
-            "## Deliverables\n- out.txt\n\n## Checks\n"
-            + ("%s -c \"print('ok')\"\n" % sys.executable),
+            "## Deliverables\n- out.txt\n\n## Checks\n" + ("%s -c \"print('ok')\"\n" % sys.executable),
         )
         code, out, err = _invoke(["verify", str(task_pass), "--workdir", str(work)], self.cwd, self.env)
         self.assertEqual(code, 0, err)
@@ -143,7 +143,9 @@ class CommandTests(unittest.TestCase):
                 task_id="t2",
                 status=STATUS_FAILED,
                 reason="check failed",
-                attempts=[AttemptRecord(number=1, model_alias="strong", engine_ok=True, checks_ok=False, failure="boom")],
+                attempts=[
+                    AttemptRecord(number=1, model_alias="strong", engine_ok=True, checks_ok=False, failure="boom")
+                ],
             )
         )
 
@@ -460,7 +462,7 @@ class CommandTests(unittest.TestCase):
         _write(
             task_slow,
             "---\nid: v-slow\n---\n# Slow Check\n\n## Goal\nSleep.\n\n## Checks\n"
-            + ("%s -c \"import time; time.sleep(10)\"\n" % sys.executable),
+            + ('%s -c "import time; time.sleep(10)"\n' % sys.executable),
         )
         env = dict(self.env)
         env["LLMMANAGER_SITE"] = str(env_site)

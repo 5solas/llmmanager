@@ -9,7 +9,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any
 from unittest import mock
 
 from llmmanager.checks import run_checks
@@ -31,15 +31,15 @@ def proc(returncode=0, stdout="", stderr="", timed_out=False, error="", duration
 class FakeRun:
     """Stands in for llmmanager.proc.run: records calls, answers from a table."""
 
-    def __init__(self, results: Dict[str, ProcResult] = None):
+    def __init__(self, results: dict[str, ProcResult] = None):
         self.results = results or {}
-        self.calls: List[Tuple[Any, Dict[str, Any]]] = []
+        self.calls: list[tuple[Any, dict[str, Any]]] = []
 
     def __call__(self, cmd, **kwargs):
         self.calls.append((cmd, kwargs))
         return self.results.get(cmd, proc())
 
-    def commands(self) -> List[str]:
+    def commands(self) -> list[str]:
         return [cmd for cmd, _ in self.calls]
 
 
@@ -62,7 +62,9 @@ class DeliverableTests(ChecksTestCase):
 
     def test_missing_file_fails(self):
         item = self.check_one("out/result.txt")
-        self.assertEqual((item.kind, item.target, item.ok, item.detail), ("deliverable", "out/result.txt", False, "missing"))
+        self.assertEqual(
+            (item.kind, item.target, item.ok, item.detail), ("deliverable", "out/result.txt", False, "missing")
+        )
 
     def test_empty_file_fails(self):
         (self.workdir / "empty.txt").write_text("", encoding="utf-8")
@@ -225,8 +227,7 @@ class SummaryBudgetTests(ChecksTestCase):
         summary = report.summary()
         self.assertTrue(
             summary.startswith(
-                "[FAIL] deliverable: gone.txt\nmissing\n"
-                "[FAIL] command: pytest -q\nexit code 1\n...(truncated)...\n"
+                "[FAIL] deliverable: gone.txt\nmissing\n[FAIL] command: pytest -q\nexit code 1\n...(truncated)...\n"
             ),
             summary[:200],
         )
@@ -270,9 +271,7 @@ class SummaryBudgetTests(ChecksTestCase):
         run = FakeRun({"pytest -q": proc(returncode=1, stdout="a" * 3000 + "b" * 4000)})
         report = run_checks(make_task(checks=["pytest -q"]), self.workdir, timeout_s=5, run=run)
         self.assertEqual(report.items[0].detail, "exit code 1\n...(truncated)...\n" + "b" * 4000)
-        self.assertEqual(
-            report.summary(), "[FAIL] command: pytest -q\nexit code 1\n...(truncated)...\n" + "b" * 4000
-        )
+        self.assertEqual(report.summary(), "[FAIL] command: pytest -q\nexit code 1\n...(truncated)...\n" + "b" * 4000)
 
 
 class DefaultRunTests(ChecksTestCase):

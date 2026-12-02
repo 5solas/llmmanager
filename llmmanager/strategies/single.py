@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import Optional
 
 from llmmanager import brief
 from llmmanager.contracts import (
@@ -33,7 +32,7 @@ def execute(task: Task, ctx: RunContext, workdir: Path, task_dir: Path) -> TaskR
     result = TaskResult(task_id=task.id, status=STATUS_FAILED, strategy=STRATEGY_SINGLE)
     try:
         feedback = ""
-        previous_model: Optional[str] = None
+        previous_model: str | None = None
         for number, model in enumerate(ctx.site.attempt_order(), start=1):
             mode = _attempt_mode(ctx, workdir, task_dir, number, model, previous_model)
             record = AttemptRecord(number=number, model_alias=model, mode=mode)
@@ -59,7 +58,7 @@ def execute(task: Task, ctx: RunContext, workdir: Path, task_dir: Path) -> TaskR
 
 
 def _attempt_mode(
-    ctx: RunContext, workdir: Path, task_dir: Path, number: int, model: str, previous_model: Optional[str]
+    ctx: RunContext, workdir: Path, task_dir: Path, number: int, model: str, previous_model: str | None
 ) -> str:
     """Decide fresh or fix. A model switch in a git folder saves the old attempt as a patch and removes it."""
     if previous_model is None:

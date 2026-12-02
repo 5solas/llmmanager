@@ -19,7 +19,6 @@ import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
 
 from llmmanager import assets, brief, verdict
 from llmmanager.contracts import (
@@ -68,16 +67,16 @@ class _Candidate:
     model: str
     hint: str
     workspace: Path  # where the candidate works and is checked
-    worktree: Optional[Path] = None  # git mode: the root of the candidate's worktree
-    git: Optional[GitWorkspaceProtocol] = None  # git mode: the workspace of that worktree
+    worktree: Path | None = None  # git mode: the root of the candidate's worktree
+    git: GitWorkspaceProtocol | None = None  # git mode: the workspace of that worktree
     base: str = ""  # git mode: the commit the worktree started from
     engine_ok: bool = False
-    checks_ok: Optional[bool] = None  # None: not run
+    checks_ok: bool | None = None  # None: not run
     checks_text: str = ""
-    review_ok: Optional[bool] = None
+    review_ok: bool | None = None
     failure: str = ""
     duration_s: float = 0.0
-    patch: Optional[Path] = None  # git mode: the saved changes, None when there are none
+    patch: Path | None = None  # git mode: the saved changes, None when there are none
     changed: bool = False  # it produced something that can be applied
 
 
@@ -86,7 +85,7 @@ def execute(task: Task, ctx: RunContext, workdir: Path, task_dir: Path) -> TaskR
     started = time.monotonic()
     result = TaskResult(task_id=task.id, status=STATUS_FAILED, strategy=STRATEGY_COMPETE)
     result.extra.update(winner="", winner_model="")
-    candidates: List[_Candidate] = []
+    candidates: list[_Candidate] = []
     try:
         _compete(task, ctx, Path(workdir), Path(task_dir), candidates, result)
     except Exception as exc:
@@ -110,7 +109,7 @@ def execute(task: Task, ctx: RunContext, workdir: Path, task_dir: Path) -> TaskR
 
 
 def _compete(
-    task: Task, ctx: RunContext, workdir: Path, task_dir: Path, candidates: List[_Candidate], result: TaskResult
+    task: Task, ctx: RunContext, workdir: Path, task_dir: Path, candidates: list[_Candidate], result: TaskResult
 ) -> None:
     count = int(task.options.get("candidates", 2))  # taskfile.validate_task has rejected bad values
     if not workdir.is_dir():
@@ -121,14 +120,14 @@ def _compete(
     below_root = Path()  # the work folder, relative to the root of its repository
     if git is not None:
         below_root = workdir.resolve().relative_to(Path(git.toplevel()).resolve())
-    worktrees: List[Path] = []
-    winner: Optional[_Candidate] = None
+    worktrees: list[Path] = []
+    winner: _Candidate | None = None
     try:
         for index in range(count):
             letter = string.ascii_uppercase[index]
             folder = task_dir / ("cand-%s" % letter)
-            worktree: Optional[Path] = None
-            cand_git: Optional[GitWorkspaceProtocol] = None
+            worktree: Path | None = None
+            cand_git: GitWorkspaceProtocol | None = None
             base = ""
             if git is not None:
                 branch = "%s%s-%s-%s" % (BRANCH_PREFIX, ctx.run_id, task.id, letter)
@@ -323,14 +322,14 @@ def _summary(c: _Candidate) -> str:
 
 
 def _judge(
-    task: Task, ctx: RunContext, task_dir: Path, passing: List[_Candidate]
-) -> Tuple[Optional[_Candidate], str, str]:
+    task: Task, ctx: RunContext, task_dir: Path, passing: list[_Candidate]
+) -> tuple[_Candidate | None, str, str]:
     """Ask the judge to compare.
 
     Returns (the picked candidate or None, the text for ``comparison.md``, why the judgment failed or "").
     """
     sections = ["## Candidate %s\nFolder: %s\n\n%s" % (c.letter, c.workspace, _summary(c)) for c in passing]
-    values: Dict[str, str] = {
+    values: dict[str, str] = {
         "letters": ", ".join(c.letter for c in passing),
         "task": brief.task_block(task),
         "candidates": "\n\n".join(sections),
@@ -389,7 +388,7 @@ def _failure_cause(run: EngineResult) -> str:
     return "종료 코드 %s" % run.returncode
 
 
-def _apply(winner: _Candidate, git: Optional[GitWorkspaceProtocol], workdir: Path) -> None:
+def _apply(winner: _Candidate, git: GitWorkspaceProtocol | None, workdir: Path) -> None:
     """Bring the winner's work into the work folder."""
     if git is not None:
         if winner.patch is not None:
@@ -405,9 +404,9 @@ def _apply(winner: _Candidate, git: Optional[GitWorkspaceProtocol], workdir: Pat
 def _comparison_text(
     task: Task,
     ctx: RunContext,
-    candidates: List[_Candidate],
+    candidates: list[_Candidate],
     judge_text: str,
-    picked: Optional[_Candidate],
+    picked: _Candidate | None,
     human: bool,
     judge_state: str,
 ) -> str:

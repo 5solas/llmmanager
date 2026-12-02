@@ -14,7 +14,6 @@ import os
 import pkgutil
 import sys
 from pathlib import Path
-from typing import List, Optional
 
 from llmmanager import __version__
 from llmmanager.errors import LlmManagerError, SiteError
@@ -38,7 +37,7 @@ def add_site_argument(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def find_site_path(args: argparse.Namespace) -> Optional[Path]:
+def find_site_path(args: argparse.Namespace) -> Path | None:
     """The site file a command reads, or None when ``--site`` was not given and no site file is found.
 
     ``--site F`` is used as given. Without it: ``site.json`` in the current
@@ -64,8 +63,7 @@ def site_from_args(args: argparse.Namespace) -> Site:
     if path is None:
         raise SiteError(
             "site file not found: %s (also looked for %s; copy site.example.json to site.json there "
-            "and fill it in, or pass --site F, or set %s)"
-            % (DEFAULT_SITE_PATH, TOOL_DIR / DEFAULT_SITE_PATH, SITE_ENV)
+            "and fill it in, or pass --site F, or set %s)" % (DEFAULT_SITE_PATH, TOOL_DIR / DEFAULT_SITE_PATH, SITE_ENV)
         )
     return load_site(path)
 
@@ -97,11 +95,11 @@ def _safe_streams() -> None:
         if reconfigure is not None:
             try:
                 reconfigure(errors="replace")
-            except (ValueError, OSError):
+            except ValueError, OSError:
                 pass
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     _safe_streams()
     parser = build_parser()
     args = parser.parse_args(argv)

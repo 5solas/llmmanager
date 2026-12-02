@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, List, Sequence
+from collections.abc import Sequence
 
 from llmmanager.contracts import (
     AGENT_DOCS,
@@ -30,7 +30,7 @@ _VERIFIED = "문서로 확인됨"
 _UNVERIFIED_KEY = "키 이름을 문서로 확인하지 못했습니다. `hermes config check`로 확인하세요."
 
 
-def _to_check(artifact: Artifact) -> List[HermesSetting]:
+def _to_check(artifact: Artifact) -> list[HermesSetting]:
     """Hermes settings to check on site: an unconfirmed key name, or a note (an empty note means verified)."""
     if artifact.kind != KIND_HERMES_SET:
         return []
@@ -41,7 +41,7 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())
 
 
-def _table(artifacts: Sequence[Artifact]) -> List[str]:
+def _table(artifacts: Sequence[Artifact]) -> list[str]:
     lines = ["| 파일 | 설치 위치 | 처리 방식 | 확인 상태 |", "|---|---|---|---|"]
     for artifact in artifacts:
         installed = artifact.kind != KIND_DOC and artifact.dest
@@ -57,10 +57,10 @@ def _table(artifacts: Sequence[Artifact]) -> List[str]:
     return lines
 
 
-def _site_checks(artifacts: Sequence[Artifact]) -> List[str]:
+def _site_checks(artifacts: Sequence[Artifact]) -> list[str]:
     """One list item per distinct note, each followed by the files (and Hermes keys) it applies to."""
     # note -> file -> the Hermes keys the note is about (none when it is about the whole file)
-    notes: Dict[str, Dict[str, List[str]]] = {}
+    notes: dict[str, dict[str, list[str]]] = {}
     for artifact in artifacts:
         note = _one_line(artifact.note)
         if note:
@@ -68,7 +68,7 @@ def _site_checks(artifacts: Sequence[Artifact]) -> List[str]:
         for setting in _to_check(artifact):
             note = _one_line(setting.note) or _UNVERIFIED_KEY
             notes.setdefault(note, {}).setdefault(artifact.relpath, []).append(setting.key)
-    lines: List[str] = []
+    lines: list[str] = []
     for note, files in notes.items():
         lines.append("- %s" % note)
         for relpath, keys in files.items():
@@ -79,7 +79,7 @@ def _site_checks(artifacts: Sequence[Artifact]) -> List[str]:
     return lines
 
 
-def _before_use() -> List[str]:
+def _before_use() -> list[str]:
     """The step that makes ``python -m llmmanager`` and the site file usable from a project folder."""
     return [
         "## 에이전트를 쓰기 전에: 프로젝트 폴더에서 실행되게 하기",
@@ -95,7 +95,8 @@ def _before_use() -> List[str]:
         "```",
         "",
         "- `setuptools`가 필요합니다. 인터넷이나 사내 패키지 저장소에 연결되지 않으면 pip이 `setuptools`를 받지 못해 실패할 수 있습니다. 그러면 아래 대안을 씁니다.",
-        "- `-e`를 빼지 않습니다. 빼면 패키지가 다른 곳에 복사되어 도구 폴더의 `%s`을 찾지 못합니다." % DEFAULT_SITE_PATH,
+        "- `-e`를 빼지 않습니다. 빼면 패키지가 다른 곳에 복사되어 도구 폴더의 `%s`을 찾지 못합니다."
+        % DEFAULT_SITE_PATH,
         "",
         "### 대안: PYTHONPATH를 영구히 설정",
         "",
@@ -139,7 +140,7 @@ def build(site: Site, artifacts: Sequence[Artifact]) -> Artifact:
         site.opencode_model_ref(site.role_model("execute")),
     )
     checks = _site_checks(artifacts)
-    lines: List[str] = [
+    lines: list[str] = [
         "<!-- %s -->" % site.fingerprint_line(),
         "# llmmanager 설치 안내",
         "",

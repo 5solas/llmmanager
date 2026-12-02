@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from llmmanager import __version__, jsonc
 from llmmanager.contracts import (
@@ -13,13 +14,13 @@ from llmmanager.contracts import (
     AGENT_OMO,
     AGENT_OPENCODE,
     AGENT_SKILLS,
-    Artifact,
-    HermesSetting,
     INSTALLABLE_AGENTS,
     KIND_DOC,
     KIND_HERMES_SET,
     KIND_JSON_MERGE,
     KIND_OWNED,
+    Artifact,
+    HermesSetting,
     ProcResult,
     RunCommand,
 )
@@ -46,7 +47,7 @@ ACTION_SKIP = "skip"
 MAX_CHECK_LINES = 15
 MAX_CHECK_CHARS = 1000
 
-_AGENT_DIR_KEYS: Dict[str, Optional[str]] = {
+_AGENT_DIR_KEYS: dict[str, str | None] = {
     AGENT_OPENCODE: "opencode_dir",
     AGENT_HERMES: "hermes_dir",
     AGENT_OMO: "omo_dir",
@@ -60,14 +61,14 @@ class InstallAction:
 
     kind: str
     agent: str
-    dest: Optional[Path] = None
+    dest: Path | None = None
     relpath: str = ""
     status: str = ""
     content: str = ""
     managed: Any = None
-    settings: List[HermesSetting] = field(default_factory=list)
-    unset_keys: List[str] = field(default_factory=list)
-    changes: List[str] = field(default_factory=list)
+    settings: list[HermesSetting] = field(default_factory=list)
+    unset_keys: list[str] = field(default_factory=list)
+    changes: list[str] = field(default_factory=list)
     reason: str = ""
     user_modified: bool = False
 
@@ -77,15 +78,15 @@ class InstallPlan:
     """Dry-runnable plan describing every change an install will perform."""
 
     site: Site
-    actions: List[InstallAction]
-    unchanged: List[Path]
+    actions: list[InstallAction]
+    unchanged: list[Path]
     manifest: Manifest
     state_dir: Path
     backups_dir: Path
     hermes_dir: Path
-    active_agents: Set[str] = field(default_factory=set)
-    stale_manifest_owned: List[str] = field(default_factory=list)
-    env: Optional[Dict[str, str]] = None
+    active_agents: set[str] = field(default_factory=set)
+    stale_manifest_owned: list[str] = field(default_factory=list)
+    env: dict[str, str] | None = None
 
     @property
     def has_changes(self) -> bool:
@@ -102,7 +103,7 @@ class InstallPlan:
 
     def describe(self) -> str:
         """Format a plain-English ASCII summary suitable for ``--dry-run``."""
-        lines: List[str] = []
+        lines: list[str] = []
         for action in self.actions:
             target = str(action.dest) if action.dest is not None else action.relpath
             if action.kind == ACTION_WRITE:
@@ -138,15 +139,15 @@ class InstallPlan:
 class InstallResult:
     """Outcome of applying an :class:`InstallPlan`."""
 
-    applied: List[InstallAction] = field(default_factory=list)
-    skipped: List[Tuple[str, str]] = field(default_factory=list)
-    unchanged: List[Path] = field(default_factory=list)
-    user_modified_replaced: List[Path] = field(default_factory=list)
-    hermes_results: List[SetResult] = field(default_factory=list)
-    hermes_unset_results: List[SetResult] = field(default_factory=list)
-    checks: Dict[str, str] = field(default_factory=dict)
-    backup_dir: Optional[Path] = None
-    manifest_path: Optional[Path] = None
+    applied: list[InstallAction] = field(default_factory=list)
+    skipped: list[tuple[str, str]] = field(default_factory=list)
+    unchanged: list[Path] = field(default_factory=list)
+    user_modified_replaced: list[Path] = field(default_factory=list)
+    hermes_results: list[SetResult] = field(default_factory=list)
+    hermes_unset_results: list[SetResult] = field(default_factory=list)
+    checks: dict[str, str] = field(default_factory=dict)
+    backup_dir: Path | None = None
+    manifest_path: Path | None = None
 
     @property
     def nothing_installed(self) -> bool:
@@ -157,7 +158,7 @@ class InstallResult:
 
     def format_summary(self) -> str:
         """Format a plain-English ASCII summary of the install outcome."""
-        lines: List[str] = []
+        lines: list[str] = []
         if self.nothing_installed:
             lines.append("Nothing installed (NOT installed; all targets were skipped).")
         elif not self.applied and not self.hermes_results:
@@ -210,27 +211,25 @@ class InstallResult:
         return "\n".join(lines) + "\n"
 
 
-def _validate_only(only: Optional[Sequence[str]]) -> Optional[Set[str]]:
+def _validate_only(only: Sequence[str] | None) -> set[str] | None:
     if only is None:
         return None
-    selected: Set[str] = set()
+    selected: set[str] = set()
     for name in only:
         if name not in INSTALLABLE_AGENTS:
-            raise InstallError(
-                "unknown agent in --only: %r (valid: %s)" % (name, ", ".join(INSTALLABLE_AGENTS))
-            )
+            raise InstallError("unknown agent in --only: %r (valid: %s)" % (name, ", ".join(INSTALLABLE_AGENTS)))
         selected.add(name)
     return selected
 
 
-def _agent_tool_dir(site: Site, agent: str, env: Optional[Mapping[str, str]]) -> Optional[Path]:
+def _agent_tool_dir(site: Site, agent: str, env: Mapping[str, str] | None) -> Path | None:
     path_key = _AGENT_DIR_KEYS.get(agent)
     if path_key is None:
         return None
     return site.path(path_key, env)
 
 
-def _other_extension_sibling(dest: Path) -> Optional[Path]:
+def _other_extension_sibling(dest: Path) -> Path | None:
     """Return the existing file that differs from ``dest`` only by ``.json`` versus ``.jsonc``."""
     other_suffix = {".json": ".jsonc", ".jsonc": ".json"}.get(dest.suffix.lower())
     if other_suffix is None:
@@ -282,8 +281,8 @@ def plan_install(
     site: Site,
     artifacts: Sequence[Artifact],
     *,
-    only: Optional[Sequence[str]] = None,
-    env: Optional[Mapping[str, str]] = None,
+    only: Sequence[str] | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> InstallPlan:
     """Inspect existing files and the manifest to build an idempotent install plan."""
     selected_agents = _validate_only(only)
@@ -293,13 +292,13 @@ def plan_install(
     backups_dir = state_dir / "backups"
     current_manifest = Manifest.load(manifest_path)
 
-    actions: List[InstallAction] = []
-    unchanged: List[Path] = []
-    active_agents: Set[str] = set()
-    absent_agents: Set[str] = set()
-    shipped_owned: Set[str] = set()
+    actions: list[InstallAction] = []
+    unchanged: list[Path] = []
+    active_agents: set[str] = set()
+    absent_agents: set[str] = set()
+    shipped_owned: set[str] = set()
     opencode_config = site.path("opencode_config", env).resolve()
-    generated_hermes_keys: Set[str] = {
+    generated_hermes_keys: set[str] = {
         setting.key
         for artifact in artifacts
         if artifact.kind == KIND_HERMES_SET
@@ -499,8 +498,10 @@ def plan_install(
                 or not json_equal(current_manifest.hermes_keys[setting.key], setting.value)
             ]
             # Keys an earlier install set and no artifact generates any more are removed, once.
-            dropped_keys = [] if hermes_drop_planned else sorted(
-                key for key in current_manifest.hermes_keys if key not in generated_hermes_keys
+            dropped_keys = (
+                []
+                if hermes_drop_planned
+                else sorted(key for key in current_manifest.hermes_keys if key not in generated_hermes_keys)
             )
             hermes_drop_planned = True
             if not pending_settings and not dropped_keys:
@@ -530,7 +531,7 @@ def plan_install(
                 )
             )
 
-    stale_manifest_owned: List[str] = []
+    stale_manifest_owned: list[str] = []
     for dest_key, previous_hash in sorted(current_manifest.owned_files.items()):
         if dest_key in shipped_owned:
             continue
@@ -569,7 +570,7 @@ def plan_install(
     )
 
 
-def _resolve_runner(run: Optional[RunCommand]) -> RunCommand:
+def _resolve_runner(run: RunCommand | None) -> RunCommand:
     if run is not None:
         return run
     from llmmanager.proc import run as default_run
@@ -577,18 +578,18 @@ def _resolve_runner(run: Optional[RunCommand]) -> RunCommand:
     return default_run
 
 
-def _hermes_env(plan: InstallPlan) -> Dict[str, str]:
+def _hermes_env(plan: InstallPlan) -> dict[str, str]:
     merged = dict(plan.env) if plan.env is not None else {}
     merged["HERMES_HOME"] = str(plan.hermes_dir)
     return merged
 
 
-def apply_install(plan: InstallPlan, *, run: Optional[RunCommand] = None) -> InstallResult:
+def apply_install(plan: InstallPlan, *, run: RunCommand | None = None) -> InstallResult:
     """Back up affected files, apply planned install actions, run tool checks, and save the manifest."""
     result = InstallResult(unchanged=list(plan.unchanged))
-    runnable: List[InstallAction] = []
-    hermes_available: Optional[bool] = None
-    runner: Optional[RunCommand] = run
+    runnable: list[InstallAction] = []
+    hermes_available: bool | None = None
+    runner: RunCommand | None = run
     hermes_env = _hermes_env(plan)
 
     for action in plan.actions:
@@ -626,7 +627,7 @@ def apply_install(plan: InstallPlan, *, run: Optional[RunCommand] = None) -> Ins
         result.manifest_path = plan.manifest.path if plan.manifest.path.exists() else None
         return result
 
-    files_to_backup: List[Path] = []
+    files_to_backup: list[Path] = []
     for action in runnable:
         if action.dest is not None:
             files_to_backup.append(action.dest)
@@ -635,8 +636,8 @@ def apply_install(plan: InstallPlan, *, run: Optional[RunCommand] = None) -> Ins
     result.backup_dir = create_backup(files_to_backup, plan.backups_dir, label="install")
 
     updated_manifest = copy.deepcopy(plan.manifest)
-    applied_agents: Set[str] = set()
-    touched_files: List[Path] = []
+    applied_agents: set[str] = set()
+    touched_files: list[Path] = []
 
     try:
         for action in runnable:

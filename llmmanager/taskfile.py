@@ -14,7 +14,7 @@ from __future__ import annotations
 import dataclasses
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from llmmanager.contracts import STRATEGIES, STRATEGY_SINGLE, Task
 from llmmanager.errors import TaskFileError
@@ -89,14 +89,14 @@ def _uncode(text: str) -> str:
     return text
 
 
-def _line_kinds(lines: List[str]) -> List[str]:
+def _line_kinds(lines: list[str]) -> list[str]:
     """For each line: ``_FENCE`` when it opens or closes a code fence, ``_CODE`` inside one, else ``_TEXT``.
 
     A fence opens on three or more backticks or tildes followed by a label without that character, so
     code written on one line (```` ```pytest -q``` ````) opens nothing. It closes on a line that holds
     only the same character, at least as many times.
     """
-    kinds: List[str] = []
+    kinds: list[str] = []
     opened = ""  # the marker of the fence the line is in; "" outside a fence
     for line in lines:
         found = _FENCE_RE.match(line)
@@ -112,14 +112,14 @@ def _line_kinds(lines: List[str]) -> List[str]:
     return kinds
 
 
-def _closed_kinds(lines: List[str]) -> Tuple[List[str], Optional[int]]:
+def _closed_kinds(lines: list[str]) -> tuple[list[str], int | None]:
     """``_line_kinds`` with the marker of each fence that never closes read as text.
 
     Also the index of the first such marker, or None when every fence closes. Left alone, a fence
     that never closes takes the rest of the file, headings included.
     """
     plain = list(lines)  # the lines, with each marker that is to be read as text blanked
-    unclosed: Optional[int] = None
+    unclosed: int | None = None
     while True:
         kinds = _line_kinds(plain)
         fences = [index for index, kind in enumerate(kinds) if kind == _FENCE]
@@ -130,7 +130,7 @@ def _closed_kinds(lines: List[str]) -> Tuple[List[str], Optional[int]]:
         plain[fences[-1]] = ""
 
 
-def _split_frontmatter(lines: List[str], problems: List[str]) -> Tuple[Dict[str, str], List[str]]:
+def _split_frontmatter(lines: list[str], problems: list[str]) -> tuple[dict[str, str], list[str]]:
     start = 0
     while start < len(lines) and not lines[start].strip():
         start += 1
@@ -143,7 +143,7 @@ def _split_frontmatter(lines: List[str], problems: List[str]) -> Tuple[Dict[str,
     else:
         problems.append("the frontmatter opened with --- is not closed by a second --- line")
         return {}, lines[first:]
-    meta: Dict[str, str] = {}
+    meta: dict[str, str] = {}
     for line in lines[first:end]:
         entry = line.strip()
         if not entry or entry.startswith("#"):
@@ -159,11 +159,11 @@ def _split_frontmatter(lines: List[str], problems: List[str]) -> Tuple[Dict[str,
     return meta, lines[end + 1 :]
 
 
-def _split_body(lines: List[str], kinds: List[str]) -> Tuple[str, Dict[str, List[str]]]:
+def _split_body(lines: list[str], kinds: list[str]) -> tuple[str, dict[str, list[str]]]:
     """The title and the lines of each known section. Headings inside a code fence are text."""
     title = ""
-    sections: Dict[str, List[str]] = {}
-    current: Optional[List[str]] = None  # None: before the first section, or in an unknown one
+    sections: dict[str, list[str]] = {}
+    current: list[str] | None = None  # None: before the first section, or in an unknown one
     in_section = False
     for line, kind in zip(lines, kinds):
         if kind == _TEXT:
@@ -192,9 +192,9 @@ def _escape(text: str) -> str:
     return "\n".join(lines)
 
 
-def _unescape(lines: List[str]) -> str:
+def _unescape(lines: list[str]) -> str:
     """Section lines as free text; the reverse of ``_escape``."""
-    text: List[str] = []
+    text: list[str] = []
     for line, kind in zip(lines, _line_kinds(lines)):
         if kind == _TEXT and line.startswith("\\") and _ESCAPE_RE.match(line):
             line = line[1:]
@@ -202,9 +202,9 @@ def _unescape(lines: List[str]) -> str:
     return "\n".join(text).strip()
 
 
-def _items(lines: List[str]) -> List[str]:
+def _items(lines: list[str]) -> list[str]:
     """Bullet items. An indented line without a bullet continues the item above it."""
-    items: List[str] = []
+    items: list[str] = []
     for line, kind in zip(lines, _line_kinds(lines)):
         text = line.strip()
         if not text or kind == _FENCE:
@@ -219,8 +219,8 @@ def _items(lines: List[str]) -> List[str]:
     return [item for item in items if item]  # a bullet with nothing after it is not an item
 
 
-def _commands(lines: List[str]) -> List[str]:
-    commands: List[str] = []
+def _commands(lines: list[str]) -> list[str]:
+    commands: list[str] = []
     for line, kind in zip(lines, _line_kinds(lines)):
         text = line.strip()
         if kind == _FENCE:
@@ -235,15 +235,15 @@ def _commands(lines: List[str]) -> List[str]:
     return commands
 
 
-def _depends(value: str) -> List[str]:
+def _depends(value: str) -> list[str]:
     if value.startswith("[") and value.endswith("]"):
         value = value[1:-1]
     return [item for item in (_unquote(part) for part in value.split(",")) if item]
 
 
-def validate_task(task: Task) -> List[str]:
+def validate_task(task: Task) -> list[str]:
     """Problems that make a task unusable; empty when the task is valid."""
-    problems: List[str] = []
+    problems: list[str] = []
     if not _is_id(task.id):
         problems.append(
             "id %r must use only letters, digits, '.', '_' and '-' (set 'id:' in the frontmatter)" % task.id
@@ -259,7 +259,7 @@ def validate_task(task: Task) -> List[str]:
         problems.append("there are no Checks, so Criteria is required")
     if task.strategy not in STRATEGIES:
         problems.append("strategy %r is not one of %s" % (task.strategy, ", ".join(STRATEGIES)))
-    options: Dict[str, Any] = task.options
+    options: dict[str, Any] = task.options
     for key in COUNT_OPTIONS:
         if key not in options:
             continue
@@ -278,9 +278,9 @@ def validate_task(task: Task) -> List[str]:
     return problems
 
 
-def _read(text: str, path: Optional[Path]) -> Tuple[Task, List[str]]:
+def _read(text: str, path: Path | None) -> tuple[Task, list[str]]:
     """The task written in the text, and every problem with it."""
-    problems: List[str] = []
+    problems: list[str] = []
     lines = _newlines(text.lstrip("﻿")).split("\n")
     meta, body = _split_frontmatter(lines, problems)
     # A fence that never closes is reported once and read as text, so the sections after it are
@@ -311,7 +311,7 @@ def _read(text: str, path: Optional[Path]) -> Tuple[Task, List[str]]:
     return task, problems + validate_task(task)
 
 
-def parse_task(text: str, path: Optional[Path] = None) -> Task:
+def parse_task(text: str, path: Path | None = None) -> Task:
     """Parse task file text. Raises TaskFileError naming the file and every problem."""
     path = Path(path) if path is not None else None
     task, problems = _read(text, path)

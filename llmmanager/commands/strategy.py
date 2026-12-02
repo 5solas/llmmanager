@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import re
 from pathlib import Path
-from typing import List, Set, Tuple
 
 from llmmanager import runner, runstate, strategies, taskfile, wiring
 from llmmanager.cli import EXIT_FAILED, EXIT_OK, add_site_argument, site_from_args
@@ -34,15 +33,15 @@ class _SingleTaskQueue:
 
     def __init__(self, task: Task) -> None:
         self._task = task
-        self.errors: List[Tuple[Path, str]] = []
+        self.errors: list[tuple[Path, str]] = []
 
-    def ready_in_order(self) -> List[Task]:
+    def ready_in_order(self) -> list[Task]:
         return [self._task]
 
-    def done_ids(self) -> Set[str]:
+    def done_ids(self) -> set[str]:
         return set()
 
-    def unmet_dependencies(self, task: Task, satisfied: Set[str]) -> List[str]:
+    def unmet_dependencies(self, task: Task, satisfied: set[str]) -> list[str]:
         return []
 
     def move(self, task: Task, state: str) -> Path:

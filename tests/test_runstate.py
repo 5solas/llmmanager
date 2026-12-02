@@ -61,7 +61,7 @@ class FolderTests(TempDirCase):
     def test_write_text_returns_the_path_and_writes_lf_utf8(self):
         path = self.run.write_text("report.md", "# 보고서\n둘째 줄\n")
         self.assertEqual(path, self.run.path / "report.md")
-        self.assertEqual(path.read_bytes(), "# 보고서\n둘째 줄\n".encode("utf-8"))
+        self.assertEqual(path.read_bytes(), "# 보고서\n둘째 줄\n".encode())
 
     def test_write_text_creates_missing_folders(self):
         path = self.run.write_text("tasks/t1/brief.md", "x")
@@ -202,7 +202,7 @@ class ResultsTests(TempDirCase):
 
     def test_a_line_cut_off_inside_a_multibyte_character_is_skipped(self):
         self.run.append_result(TaskResult(task_id="t1", status=STATUS_PASSED, reason="통과"))
-        fragment = '{"task_id": "t2", "reason": "테스트 실패'.encode("utf-8")[:-1]
+        fragment = '{"task_id": "t2", "reason": "테스트 실패'.encode()[:-1]
         with open(str(self.run.path / "results.jsonl"), "ab") as handle:
             handle.write(fragment)
         rows = self.run.read_results()
@@ -212,7 +212,7 @@ class ResultsTests(TempDirCase):
     def test_a_damaged_line_does_not_hide_the_lines_after_it(self):
         self.run.append_result(TaskResult(task_id="t1", status=STATUS_PASSED))
         with open(str(self.run.path / "results.jsonl"), "ab") as handle:
-            handle.write('{"task_id": "t2", "reason": "실패'.encode("utf-8")[:-1] + b"\n")
+            handle.write('{"task_id": "t2", "reason": "실패'.encode()[:-1] + b"\n")
         self.run.append_result(TaskResult(task_id="t3", status=STATUS_FAILED, reason="실패"))
         self.assertEqual([row["task_id"] for row in self.run.read_results()], ["t1", "t3"])
 

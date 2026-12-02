@@ -7,7 +7,7 @@ import logging
 import re
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from llmmanager.brief import file_reference_prompt
 from llmmanager.contracts import EngineResult, ProcResult, RunCommand
@@ -32,14 +32,14 @@ def _write_utf8(path: Path, text: str) -> None:
         handle.write(text)
 
 
-def _engine_config(site: Site, engine_name: str) -> Dict[str, Any]:
+def _engine_config(site: Site, engine_name: str) -> dict[str, Any]:
     config = site.engines.get(engine_name)
     if not isinstance(config, dict):
         raise EngineError("unknown engine in site configuration: %r" % (engine_name,))
     return config
 
 
-def _collect_text_fields(node: Any, collected: List[str]) -> None:
+def _collect_text_fields(node: Any, collected: list[str]) -> None:
     if isinstance(node, dict):
         for key, value in node.items():
             if key in ("text", "content") and isinstance(value, str):
@@ -67,7 +67,7 @@ def build_command(
     prompt_text: str,
     brief_path: Path,
     engine_name: str = "opencode",
-) -> List[str]:
+) -> list[str]:
     """Build the engine argv list by substituting command template placeholders."""
     engine_config = _engine_config(site, engine_name)
     command_template = engine_config.get("command")
@@ -85,10 +85,7 @@ def build_command(
         "prompt": prompt_text,
         "brief": str(brief_path),
     }
-    return [
-        _PLACEHOLDER_RE.sub(lambda match: replacements[match.group(1)], token)
-        for token in command_template
-    ]
+    return [_PLACEHOLDER_RE.sub(lambda match: replacements[match.group(1)], token) for token in command_template]
 
 
 def extract_text(stdout: str, output_mode: str) -> str:
@@ -97,7 +94,7 @@ def extract_text(stdout: str, output_mode: str) -> str:
     if output_mode == "text":
         return _sanitize_utf8(raw_stdout.strip())
     if output_mode == "json-lines":
-        collected: List[str] = []
+        collected: list[str] = []
         # Split on LF/CRLF only; str.splitlines() also breaks on U+2028/U+2029/U+0085,
         # which are valid unescaped characters inside JSON strings.
         for raw_line in raw_stdout.split("\n"):
@@ -122,7 +119,7 @@ class Engine:
     def __init__(
         self,
         site: Site,
-        run: Optional[RunCommand] = None,
+        run: RunCommand | None = None,
         engine_name: str = "opencode",
     ) -> None:
         """Create an engine bound to a site configuration and command runner."""
@@ -147,7 +144,7 @@ class Engine:
         prompt: str,
         workdir_path: Path,
         timeout_s: int,
-        log_dir_path: Optional[Path],
+        log_dir_path: Path | None,
         brief_path: Path,
         variant: str,
         prompt_mode: str,
@@ -155,7 +152,7 @@ class Engine:
     ) -> EngineResult:
         runner = self._resolve_runner()
 
-        def start(prompt_text: str, note: str = "") -> Tuple[List[str], ProcResult]:
+        def start(prompt_text: str, note: str = "") -> tuple[list[str], ProcResult]:
             argv = build_command(
                 self.site,
                 agent=agent,
@@ -166,7 +163,7 @@ class Engine:
                 engine_name=self.engine_name,
             )
             if log_dir_path is not None:
-                command_payload: Dict[str, Any] = {
+                command_payload: dict[str, Any] = {
                     "argv": argv,
                     "cwd": str(workdir_path),
                     "timeout": timeout_s,
@@ -240,7 +237,7 @@ class Engine:
         prompt: str,
         workdir: Path,
         timeout_s: int,
-        log_dir: Optional[Path] = None,
+        log_dir: Path | None = None,
         variant: str = "",
     ) -> EngineResult:
         """Execute one agent session and return its parsed and raw outcome."""

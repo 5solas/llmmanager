@@ -6,8 +6,8 @@ import argparse
 import contextlib
 import os
 import sys
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Iterator, List, Optional
 
 from llmmanager import preflight, report, runner, runstate, strategies, wiring
 from llmmanager.cli import EXIT_FAILED, EXIT_OK, EXIT_USAGE, add_site_argument, site_from_args
@@ -32,7 +32,7 @@ def _try_lock(descriptor: int) -> bool:
             import fcntl
 
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except (BlockingIOError, PermissionError):
+    except BlockingIOError, PermissionError:
         return False
     return True
 
@@ -113,7 +113,7 @@ def _run(args: argparse.Namespace) -> int:
         print("no ready tasks in %s" % queue.dir("ready"))
         return EXIT_OK
 
-    only_ids: Optional[List[str]] = args.only if args.only else None
+    only_ids: list[str] | None = args.only if args.only else None
     selected = [task for task in ready_tasks if task.id in only_ids] if only_ids else ready_tasks
     workdirs = [strategies.task_workdir(task, cwd).resolve() for task in selected]
 

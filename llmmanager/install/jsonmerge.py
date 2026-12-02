@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from llmmanager.errors import InstallError
 
@@ -24,7 +24,7 @@ def json_equal(left: Any, right: Any) -> bool:
     return type(left) is type(right) and left == right
 
 
-def _contains_item(items: List[Any], candidate: Any) -> bool:
+def _contains_item(items: list[Any], candidate: Any) -> bool:
     return any(json_equal(existing_item, candidate) for existing_item in items)
 
 
@@ -35,8 +35,8 @@ def _short_value(value: Any) -> str:
     return text
 
 
-def _merge_lists(current_list: List[Any], managed_list: List[Any], previous_list: List[Any]) -> List[Any]:
-    kept: List[Any] = []
+def _merge_lists(current_list: list[Any], managed_list: list[Any], previous_list: list[Any]) -> list[Any]:
+    kept: list[Any] = []
     for item in current_list:
         if not _contains_item(previous_list, item) and not _contains_item(managed_list, item):
             kept.append(copy.deepcopy(item))
@@ -47,12 +47,12 @@ def _merge_lists(current_list: List[Any], managed_list: List[Any], previous_list
 
 
 def _merge_dicts(
-    current: Dict[str, Any],
-    managed: Dict[str, Any],
-    previous: Optional[Dict[str, Any]],
+    current: dict[str, Any],
+    managed: dict[str, Any],
+    previous: dict[str, Any] | None,
     prefix: str,
-    changes: List[str],
-) -> Dict[str, Any]:
+    changes: list[str],
+) -> dict[str, Any]:
     result = copy.deepcopy(current)
     previous_dict = previous if isinstance(previous, dict) else {}
 
@@ -117,19 +117,21 @@ def _merge_dicts(
                 changes.append("added %s = %s" % (path, _short_value(managed_value)))
             elif not json_equal(current_value, managed_value):
                 result[key] = copy.deepcopy(managed_value)
-                changes.append("replaced %s: %s -> %s" % (path, _short_value(current_value), _short_value(managed_value)))
+                changes.append(
+                    "replaced %s: %s -> %s" % (path, _short_value(current_value), _short_value(managed_value))
+                )
 
     return result
 
 
 def merge_managed(
     existing: Any,
-    managed: Dict[str, Any],
-    previous: Optional[Dict[str, Any]],
-) -> Tuple[Dict[str, Any], List[str]]:
+    managed: dict[str, Any],
+    previous: dict[str, Any] | None,
+) -> tuple[dict[str, Any], list[str]]:
     """Merge ``managed`` keys into ``existing`` preserving user keys and list items."""
     if existing is None:
-        base: Dict[str, Any] = {}
+        base: dict[str, Any] = {}
     elif isinstance(existing, dict):
         base = existing
     else:
@@ -137,6 +139,6 @@ def merge_managed(
     if not isinstance(managed, dict):
         raise InstallError("managed JSON subtree must be an object")
 
-    changes: List[str] = []
+    changes: list[str] = []
     merged = _merge_dicts(base, managed, previous, "", changes)
     return merged, changes

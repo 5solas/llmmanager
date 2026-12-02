@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import unittest
-from typing import Any, Dict, List, Tuple
+from typing import Any
 
 from llmmanager import __version__
 from llmmanager.contracts import (
@@ -88,7 +88,7 @@ ALLOWED_LEAVES = {
 AUXILIARY_TASKS = {"vision", "web_extract", "session_search", "title_generation", "compression"}
 
 
-def by_relpath(artifacts: List[Artifact]) -> Dict[str, Artifact]:
+def by_relpath(artifacts: list[Artifact]) -> dict[str, Artifact]:
     return {artifact.relpath: artifact for artifact in artifacts}
 
 
@@ -96,7 +96,7 @@ def config_artifact(site) -> Artifact:
     return by_relpath(hermes.build(site))["hermes/config.yaml"]
 
 
-def settings_map(site) -> Dict[str, HermesSetting]:
+def settings_map(site) -> dict[str, HermesSetting]:
     settings = config_artifact(site).managed
     keys = [setting.key for setting in settings]
     assert len(keys) == len(set(keys)), "duplicate setting keys: %r" % (keys,)
@@ -108,14 +108,14 @@ def provider_site(provider_id: str):
     return make_site({"models": {"fast": dict(TWO_PROVIDERS["models"]["fast"], provider_id=provider_id)}})
 
 
-def parse_generated_yaml(text: str) -> Dict[Tuple[str, ...], Any]:
+def parse_generated_yaml(text: str) -> dict[tuple[str, ...], Any]:
     """Read the generated YAML subset (nested maps, JSON scalars, block lists) into key paths.
 
     A mapping key is a plain word or a double-quoted string, as a YAML reader takes it.
     """
-    values: Dict[Tuple[str, ...], Any] = {}
-    opened: List[Tuple[str, ...]] = []
-    path: Tuple[str, ...] = ()
+    values: dict[tuple[str, ...], Any] = {}
+    opened: list[tuple[str, ...]] = []
+    path: tuple[str, ...] = ()
     for line in text.splitlines():
         body = line.strip()
         if not body or body.startswith("#"):
@@ -359,11 +359,11 @@ class ProviderIdCharacterTests(unittest.TestCase):
         "api_mode": "chat_completions",
     }
 
-    def provider_settings(self, provider_id: str) -> List[HermesSetting]:
+    def provider_settings(self, provider_id: str) -> list[HermesSetting]:
         settings = config_artifact(provider_site(provider_id)).managed
         return [setting for setting in settings if setting.key.startswith("providers.")]
 
-    def yaml_providers(self, provider_id: str) -> Dict[Tuple[str, ...], Any]:
+    def yaml_providers(self, provider_id: str) -> dict[tuple[str, ...], Any]:
         parsed = parse_generated_yaml(config_artifact(provider_site(provider_id)).content)
         return {path: value for path, value in parsed.items() if path[0] == "providers"}
 
@@ -451,7 +451,7 @@ class YamlContentTests(unittest.TestCase):
         top_level = [line[:-1] for line in content.splitlines() if re.match(r"^[a-z_]+:$", line)]
         self.assertEqual(top_level, ["model", "providers", "auxiliary", "compression", "delegation", "agent", "skills"])
         self.assertIn('\n  provider: "custom"\n', content)
-        self.assertIn('\n  corp-fast:\n', content)
+        self.assertIn("\n  corp-fast:\n", content)
         self.assertIn('\n  vision:\n    model: "%s"\n' % STRONG_ID, content)
         self.assertIn("\n  enabled: true\n", content)
         self.assertIn("\n  threshold: 0.75\n", content)
@@ -468,7 +468,8 @@ class YamlContentTests(unittest.TestCase):
             matches = [
                 index
                 for index, line in enumerate(lines)
-                if line.startswith(indent + "# ") and setting.note in line
+                if line.startswith(indent + "# ")
+                and setting.note in line
                 and lines[index + 1].startswith(indent + leaf + ":")
             ]
             self.assertTrue(matches, setting.key)
@@ -480,14 +481,15 @@ class YamlContentTests(unittest.TestCase):
             leaf = setting.key.split(".")[-1]
             indent = "  " * (setting.key.count("."))
             index = next(
-                i for i, line in enumerate(lines)
+                i
+                for i, line in enumerate(lines)
                 if line.startswith(indent + leaf + ":") and self._path_at(lines, i) == setting.key
             )
             marked = lines[index - 1].startswith(indent + "# UNVERIFIED")
             self.assertEqual(marked, not setting.verified, setting.key)
 
     @staticmethod
-    def _path_at(lines: List[str], index: int) -> str:
+    def _path_at(lines: list[str], index: int) -> str:
         parts = [lines[index].strip().split(":")[0]]
         depth = (len(lines[index]) - len(lines[index].lstrip(" "))) // 2
         for line in reversed(lines[:index]):

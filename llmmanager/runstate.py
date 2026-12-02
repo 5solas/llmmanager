@@ -17,7 +17,6 @@ import os
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional, Tuple
 
 from llmmanager.contracts import TaskResult
 from llmmanager.errors import LlmManagerError
@@ -29,7 +28,7 @@ ADHOC_DIR = "adhoc"
 _NUMBERED_ID = re.compile(r"^(\d{8}-\d{6})-(\d+)$")
 
 
-def new_run_id(now: Optional[datetime] = None) -> str:
+def new_run_id(now: datetime | None = None) -> str:
     """A run id made from the time: ``YYYYMMDD-HHMMSS``."""
     return (now or datetime.now()).strftime("%Y%m%d-%H%M%S")
 
@@ -85,7 +84,7 @@ class RunDir:
         with open(str(self.path / RESULTS_FILE), "a", encoding="utf-8", newline="\n") as handle:
             handle.write(line + "\n")
 
-    def read_results(self) -> List[dict]:
+    def read_results(self) -> list[dict]:
         """Every recorded task result, oldest first. A line cut off by an interruption is skipped."""
         file = self.path / RESULTS_FILE
         try:
@@ -94,7 +93,7 @@ class RunDir:
             return []
         except OSError as exc:
             raise LlmManagerError("cannot read run results file %s: %s" % (file, exc.strerror or exc))
-        rows: List[dict] = []
+        rows: list[dict] = []
         # Records end with "\n" only: text inside a record may hold U+2028 and other
         # characters that str.splitlines() treats as line ends. Each line is decoded on
         # its own, so a line cut inside a multibyte character does not hide the others.
@@ -116,7 +115,7 @@ class RunDir:
         return path
 
 
-def new_run_dir(runs_root: Path, now: Optional[datetime] = None, adhoc: bool = False) -> RunDir:
+def new_run_dir(runs_root: Path, now: datetime | None = None, adhoc: bool = False) -> RunDir:
     """Create a fresh run folder; ``-2``, ``-3`` ... is added to the id when that folder exists."""
     root = Path(runs_root) / ADHOC_DIR if adhoc else Path(runs_root)
     try:
@@ -138,13 +137,13 @@ def new_run_dir(runs_root: Path, now: Optional[datetime] = None, adhoc: bool = F
             return run
 
 
-def _run_order(run_id: str) -> Tuple[str, int]:
+def _run_order(run_id: str) -> tuple[str, int]:
     """Sort key that puts ``<id>-10`` after ``<id>-2`` and before the next second."""
     numbered = _NUMBERED_ID.match(run_id)
     return (numbered.group(1), int(numbered.group(2))) if numbered else (run_id, 1)
 
 
-def list_runs(runs_root: Path) -> List[str]:
+def list_runs(runs_root: Path) -> list[str]:
     """Run ids under ``runs_root``, oldest first, without the adhoc folder; ``[]`` when the folder is missing."""
     root = Path(runs_root)
     if not root.is_dir():
@@ -153,7 +152,7 @@ def list_runs(runs_root: Path) -> List[str]:
     return sorted(run_ids, key=_run_order)
 
 
-def latest_run(runs_root: Path) -> Optional[RunDir]:
+def latest_run(runs_root: Path) -> RunDir | None:
     """The run with the newest id, or None when there are no runs."""
     run_ids = list_runs(runs_root)
     return RunDir(runs_root, run_ids[-1]) if run_ids else None

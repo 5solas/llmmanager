@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, List, Optional, Sequence, Tuple, Union
+from typing import Any
 
 from llmmanager.contracts import HermesSetting, ProcResult
 from llmmanager.errors import InstallError
@@ -66,7 +67,7 @@ class TestBackup(unittest.TestCase):
             backups_root = root / "backups"
             existing = root / "home" / "cfg" / "config.jsonc"
             existing.parent.mkdir(parents=True)
-            original_bytes = b"// user comment\r\n{\"keep\": true}\r\n"
+            original_bytes = b'// user comment\r\n{"keep": true}\r\n'
             existing.write_bytes(original_bytes)
 
             will_be_deleted = root / "home" / "cfg" / "old.md"
@@ -252,16 +253,16 @@ class TestJsonMerge(unittest.TestCase):
 
 class TestHermesSet(unittest.TestCase):
     def test_format_and_apply_with_refused_key(self) -> None:
-        calls: List[List[str]] = []
+        calls: list[list[str]] = []
 
         def fake_run(
-            cmd: Union[Sequence[str], str],
+            cmd: Sequence[str] | str,
             *,
-            cwd: Optional[Path] = None,
-            timeout: Optional[float] = None,
-            env: Optional[Any] = None,
+            cwd: Path | None = None,
+            timeout: float | None = None,
+            env: Any | None = None,
             shell: bool = False,
-            input_text: Optional[str] = None,
+            input_text: str | None = None,
         ) -> ProcResult:
             argv = list(cmd) if not isinstance(cmd, str) else [cmd]
             calls.append(argv)
@@ -299,7 +300,7 @@ class TestHermesSet(unittest.TestCase):
         )
 
     def test_unset_keys_runs_one_call_per_key_and_tells_refused_from_not_run(self) -> None:
-        calls: List[List[str]] = []
+        calls: list[list[str]] = []
 
         def fake_run(cmd, *, env=None, **kwargs) -> ProcResult:
             argv = list(cmd)
@@ -330,7 +331,7 @@ class TestHermesSet(unittest.TestCase):
         self.assertFalse(hermesset.is_available(missing_run))
 
     def test_is_available_relies_on_proc_error_and_forwards_env(self) -> None:
-        seen_envs: List[Any] = []
+        seen_envs: list[Any] = []
 
         def nonzero_but_present(cmd, *, env=None, **kwargs) -> ProcResult:
             seen_envs.append(env)

@@ -12,7 +12,6 @@ import time
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Set
 
 from llmmanager import assets
 from llmmanager.contracts import (
@@ -94,7 +93,7 @@ def _write(path: Path, text: str) -> None:
         handle.write(text)
 
 
-def _answer_md(task: Task, samples: List[_Sample], tally: Dict[str, int], winner: str) -> str:
+def _answer_md(task: Task, samples: list[_Sample], tally: dict[str, int], winner: str) -> str:
     lines = ["# 투표 결과: %s" % (task.title or task.id), "", "## 질문", "", task.goal.strip(), "", "## 결정", ""]
     if winner:
         lines.append("%s (표본 %d개 중 %d개 일치)" % (winner, len(samples), tally[winner]))
@@ -149,8 +148,8 @@ def execute(task: Task, ctx: RunContext, workdir: Path, task_dir: Path) -> TaskR
     timeout_s = ctx.site.limit("review_timeout_s")
     workers = min(count, ctx.site.limit("concurrency"))
     pool = ThreadPoolExecutor(max_workers=workers)
-    futures: List[Future] = []
-    running: Set[Future] = set()
+    futures: list[Future] = []
+    running: set[Future] = set()
     try:
         # This thread hands a sample to the pool only when a worker is free, so nothing waits
         # in the pool's queue. KeyboardInterrupt is raised in this thread: once Ctrl+C is
@@ -170,7 +169,7 @@ def execute(task: Task, ctx: RunContext, workdir: Path, task_dir: Path) -> TaskR
     pool.shutdown()
     samples = [future.result() for future in futures]
 
-    groups: Dict[str, List[_Sample]] = {}  # normalized answer -> the samples that gave it
+    groups: dict[str, list[_Sample]] = {}  # normalized answer -> the samples that gave it
     for sample in samples:
         if sample.answer:
             groups.setdefault(normalize_answer(sample.answer), []).append(sample)
@@ -206,7 +205,7 @@ def execute(task: Task, ctx: RunContext, workdir: Path, task_dir: Path) -> TaskR
         result.extra["needs_human"] = True
     elif task.checks or task.deliverables:
         # Agreement adopts the answer; the task's own gates still decide whether it is done.
-        checks_ok: Optional[bool] = None
+        checks_ok: bool | None = None
         try:
             report = ctx.checker(task, workdir)
         except Exception as exc:

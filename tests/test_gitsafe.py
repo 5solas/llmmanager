@@ -9,7 +9,6 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
 from unittest import mock
 
 from llmmanager import gitsafe
@@ -28,9 +27,9 @@ def _write_text(path: Path, text: str) -> None:
 
 def _run_git(
     repo_path: Path,
-    args: List[str],
+    args: list[str],
     *,
-    env: Optional[Dict[str, str]] = None,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["git"] + args,
@@ -67,7 +66,7 @@ class GitSafeTests(unittest.TestCase):
             )
         self._temp_dir.cleanup()
 
-    def _init_repo(self, path: Path, configure_identity: bool = True) -> Tuple[str, str]:
+    def _init_repo(self, path: Path, configure_identity: bool = True) -> tuple[str, str]:
         _run_git(path, ["init"])
         if configure_identity:
             _run_git(path, ["config", "user.name", "Test User"])
@@ -117,7 +116,9 @@ class GitSafeTests(unittest.TestCase):
         self.assertEqual(sub_workspace.toplevel(), self.repo_path.resolve())
 
     def test_git_for_returns_none_when_git_missing(self) -> None:
-        missing = ProcResult(argv=["git"], returncode=None, stdout="", stderr="", duration_s=0.0, error="command not found: git")
+        missing = ProcResult(
+            argv=["git"], returncode=None, stdout="", stderr="", duration_s=0.0, error="command not found: git"
+        )
         with mock.patch("llmmanager.gitsafe.proc.run", return_value=missing):
             self.assertIsNone(git_for(self.repo_path))
             self.assertEqual(explain_unusable(self.repo_path), "")
@@ -840,7 +841,7 @@ class GitSafeTests(unittest.TestCase):
         _run_git(self.repo_path, ["config", "column.ui", "always"])
         workspace = GitWorkspace(self.repo_path)
 
-        created_branches: List[str] = []
+        created_branches: list[str] = []
         for name in ("run0", "run1", "run2"):
             branch_name = workspace.start_run_branch(name)
             _write_text(self.repo_path / "hello.txt", "branch %s\n" % name)

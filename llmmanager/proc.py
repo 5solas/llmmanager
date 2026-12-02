@@ -12,8 +12,8 @@ import tempfile
 import threading
 import time
 import weakref
+from collections.abc import Iterator, Sequence
 from pathlib import Path
-from typing import Dict, Iterator, Optional, Sequence, Set, Union
 
 from llmmanager.contracts import ProcResult
 
@@ -22,8 +22,8 @@ _POLL_S = 0.2  # how often a waiting ``run`` looks for an interrupt or a stop re
 _STOP_WAIT_S = 30  # how long ``kill_all`` waits for the commands it stopped to be gone
 
 _registry = threading.Condition()  # guards the two sets below; notified when a command is gone
-_busy: Set[threading.Thread] = set()  # threads inside ``run`` with a command that may be running
-_stopped: "weakref.WeakSet[threading.Thread]" = weakref.WeakSet()  # threads ``kill_all`` has stopped
+_busy: set[threading.Thread] = set()  # threads inside ``run`` with a command that may be running
+_stopped: weakref.WeakSet[threading.Thread] = weakref.WeakSet()  # threads ``kill_all`` has stopped
 
 # Characters cmd.exe gives no meaning to: an argument made only of these needs no quotes.
 _CMD_PLAIN = frozenset(string.ascii_letters + string.digits + "#$*+-./:?@\\_")
@@ -66,7 +66,7 @@ class _Job:
             api.TerminateJobObject.restype = wintypes.BOOL
             api.CloseHandle.argtypes = [wintypes.HANDLE]
             api.CloseHandle.restype = wintypes.BOOL
-        except (ImportError, OSError, AttributeError):
+        except ImportError, OSError, AttributeError:
             return  # no Job Objects here: the timeout falls back to taskkill alone
         job = api.CreateJobObjectW(None, None)
         if not job:
@@ -106,7 +106,7 @@ def _kill_tree(child: subprocess.Popen, job: _Job) -> None:
                 stderr=subprocess.DEVNULL,
                 timeout=_KILL_WAIT_S,
             )
-        except (OSError, subprocess.SubprocessError):
+        except OSError, subprocess.SubprocessError:
             pass
         job.terminate()
     else:
@@ -180,7 +180,7 @@ def kill_all() -> None:
             _registry.wait(_POLL_S)  # in short steps, so that another Ctrl+C is seen here
 
 
-def _resolve(name: str, env: Dict[str, str]) -> str:
+def _resolve(name: str, env: dict[str, str]) -> str:
     """The file to start for ``name``: an explicit path as given, a bare name looked up on PATH.
 
     Windows itself only finds ``name.exe``; tools installed as ``.cmd``/``.bat`` shims
@@ -240,13 +240,13 @@ def _read(stream) -> str:
 
 
 def run(
-    cmd: Union[Sequence[str], str],
+    cmd: Sequence[str] | str,
     *,
-    cwd: Optional[Path] = None,
-    timeout: Optional[float] = None,
-    env: Optional[Dict[str, str]] = None,
+    cwd: Path | None = None,
+    timeout: float | None = None,
+    env: dict[str, str] | None = None,
     shell: bool = False,
-    input_text: Optional[str] = None,
+    input_text: str | None = None,
 ) -> ProcResult:
     """Run a command until it ends or the timeout kills it; a command that cannot start is reported, not raised.
 
@@ -288,7 +288,7 @@ def run(
                 del merged[old]
         merged[key] = value
 
-    command: Union[Sequence[str], str] = argv
+    command: Sequence[str] | str = argv
     executable = None
     if not shell and not isinstance(argv, str):
         program = _resolve(argv[0], merged)

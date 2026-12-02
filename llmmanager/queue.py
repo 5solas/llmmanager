@@ -7,8 +7,8 @@ Files are moved between ``draft``, ``ready``, ``done`` and ``failed``. Only
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from llmmanager.contracts import Task
 from llmmanager.errors import LlmManagerError
@@ -28,9 +28,9 @@ def _reason(exc: OSError) -> str:
 class Queue:
     """Task files under ``root``, grouped into state folders."""
 
-    def __init__(self, root: Path, loader: Optional[Callable[[Path], Task]] = None) -> None:
+    def __init__(self, root: Path, loader: Callable[[Path], Task] | None = None) -> None:
         self.root = Path(root)
-        self.errors: List[Tuple[Path, str]] = []  # files rejected by the last list_tasks/ready_in_order
+        self.errors: list[tuple[Path, str]] = []  # files rejected by the last list_tasks/ready_in_order
         self._loader = loader
 
     def ensure_dirs(self) -> None:
@@ -50,20 +50,20 @@ class Queue:
             raise ValueError("unknown queue state %r (expected one of %s)" % (state, ", ".join(STATES)))
         return self.root / state
 
-    def list_tasks(self, state: str) -> List[Task]:
+    def list_tasks(self, state: str) -> list[Task]:
         """Tasks in ``state`` by file name. Rejected files are skipped and listed in ``self.errors``."""
         tasks, self.errors = self._read(state)
         return tasks
 
-    def ready_in_order(self) -> List[Task]:
+    def ready_in_order(self) -> list[Task]:
         """Ready tasks, each after the ready tasks it depends on, otherwise in file-name order.
 
         Of the files that share an id only the first by file name is returned; the others go to ``self.errors``.
         """
         pending = self._first_of_each_id(self.list_tasks("ready"))
         ready_ids = {task.id for task in pending}
-        placed: Set[str] = set()
-        ordered: List[Task] = []
+        placed: set[str] = set()
+        ordered: list[Task] = []
         while pending:
             for index, task in enumerate(pending):
                 if all(dep in placed or dep not in ready_ids for dep in task.depends):
@@ -76,11 +76,11 @@ class Queue:
             placed.add(task.id)
         return ordered
 
-    def done_ids(self) -> Set[str]:
+    def done_ids(self) -> set[str]:
         """Ids of the tasks in ``done``. Leaves ``self.errors`` as it is."""
         return {task.id for task in self._read("done")[0]}
 
-    def unmet_dependencies(self, task: Task, satisfied: Set[str]) -> List[str]:
+    def unmet_dependencies(self, task: Task, satisfied: set[str]) -> list[str]:
         """The dependencies of ``task`` that are not in ``satisfied``."""
         return [dep for dep in task.depends if dep not in satisfied]
 
@@ -108,10 +108,10 @@ class Queue:
         task.path = target
         return target
 
-    def _read(self, state: str) -> Tuple[List[Task], List[Tuple[Path, str]]]:
+    def _read(self, state: str) -> tuple[list[Task], list[tuple[Path, str]]]:
         folder = self.dir(state)
-        tasks: List[Task] = []
-        errors: List[Tuple[Path, str]] = []
+        tasks: list[Task] = []
+        errors: list[tuple[Path, str]] = []
         if not folder.is_dir():
             return tasks, errors
         for path in sorted(folder.glob("*.md"), key=lambda p: p.name):
@@ -127,10 +127,10 @@ class Queue:
             tasks.append(task)
         return tasks, errors
 
-    def _first_of_each_id(self, tasks: List[Task]) -> List[Task]:
+    def _first_of_each_id(self, tasks: list[Task]) -> list[Task]:
         # Two files under one id would share a run folder and one line in the report.
-        first: Dict[str, Task] = {}
-        kept: List[Task] = []
+        first: dict[str, Task] = {}
+        kept: list[Task] = []
         for task in tasks:
             owner = first.setdefault(task.id, task)
             if owner is task:
@@ -139,8 +139,7 @@ class Queue:
                 self.errors.append(
                     (
                         task.path,
-                        "duplicate id %r, already used by %s; give this file its own id"
-                        % (task.id, owner.path.name),
+                        "duplicate id %r, already used by %s; give this file its own id" % (task.id, owner.path.name),
                     )
                 )
         self.errors.sort(key=lambda error: error[0].name)

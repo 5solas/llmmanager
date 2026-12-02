@@ -27,9 +27,10 @@ The queue and run folders are expected to be excluded from git by the caller
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any
 
 from llmmanager.contracts import (
     STATUS_ERROR,
@@ -59,8 +60,8 @@ _STATUSES = (STATUS_PASSED, STATUS_FAILED, STATUS_SKIPPED, STATUS_ERROR)
 class RunOptions:
     """How one `run` invocation is limited."""
 
-    base: Optional[str] = None  # where the run branch starts; None: the current commit
-    only_ids: Optional[List[str]] = None
+    base: str | None = None  # where the run branch starts; None: the current commit
+    only_ids: list[str] | None = None
     stop_on_failure: bool = False
     default_workdir: Path = Path(".")
 
@@ -70,7 +71,7 @@ class _Folder:
     """One repository, or one work folder outside git. ``git`` is set only when it is on the run branch."""
 
     root: Path  # the repository root, or the work folder itself when it is not in a repository
-    git: Optional[GitWorkspaceProtocol] = None
+    git: GitWorkspaceProtocol | None = None
     branch: str = ""
     blocked: str = ""  # non-empty: the reason every further task here is skipped
 
@@ -89,7 +90,7 @@ def _git_unusable(exc: BaseException) -> str:
 
 
 def _roll_back(
-    git: GitWorkspaceProtocol, folder: _Folder, patch: Path, ctx: RunContext, base: Optional[str] = None
+    git: GitWorkspaceProtocol, folder: _Folder, patch: Path, ctx: RunContext, base: str | None = None
 ) -> None:
     """Save the changes as a patch, then discard them. Never raises a git failure.
 
@@ -112,7 +113,7 @@ def _roll_back(
 
 
 def _roll_back_interrupted(
-    git: GitWorkspaceProtocol, folder: _Folder, patch: Path, ctx: RunContext, base: Optional[str] = None
+    git: GitWorkspaceProtocol, folder: _Folder, patch: Path, ctx: RunContext, base: str | None = None
 ) -> None:
     """Roll back the task that was interrupted.
 
@@ -142,8 +143,8 @@ def _start_repository(
     ctx: RunContext,
     git: GitWorkspaceProtocol,
     folder: _Folder,
-    base: Optional[str],
-    state: Dict[str, Any],
+    base: str | None,
+    state: dict[str, Any],
     recorder: Any,
 ) -> None:
     """Check a repository and put it on the run branch, the first time it is used."""
@@ -193,9 +194,9 @@ def _start_repository(
 def _open_repository(
     ctx: RunContext,
     git: GitWorkspaceProtocol,
-    base: Optional[str],
-    repos: Dict[Path, _Folder],
-    state: Dict[str, Any],
+    base: str | None,
+    repos: dict[Path, _Folder],
+    state: dict[str, Any],
     recorder: Any,
 ) -> _Folder:
     """The entry of the repository ``git`` works on. It is checked and started the first time it is used."""
@@ -213,9 +214,9 @@ def _open_repository(
 def _open_folder(
     ctx: RunContext,
     workdir: Path,
-    base: Optional[str],
-    repos: Dict[Path, _Folder],
-    state: Dict[str, Any],
+    base: str | None,
+    repos: dict[Path, _Folder],
+    state: dict[str, Any],
     recorder: Any,
 ) -> _Folder:
     """The entry ``workdir`` belongs to.
@@ -233,7 +234,7 @@ def _open_folder(
 
 
 def _recover(
-    ctx: RunContext, base: Optional[str], repos: Dict[Path, _Folder], state: Dict[str, Any], recorder: Any
+    ctx: RunContext, base: str | None, repos: dict[Path, _Folder], state: dict[str, Any], recorder: Any
 ) -> None:
     """Take back the repositories that a killed process of this run left on the run branch.
 
@@ -317,13 +318,13 @@ def _move(queue: Any, task: Task, state: str, result: TaskResult) -> None:
         result.reason = "; ".join(part for part in (result.reason, note) if part)
 
 
-def _finish(ctx: RunContext, repos: Dict[Path, _Folder], state: Dict[str, Any]) -> List[Dict[str, str]]:
+def _finish(ctx: RunContext, repos: dict[Path, _Folder], state: dict[str, Any]) -> list[dict[str, str]]:
     """Return every started repository to its original branch and drop its saved original from ``state``.
 
     Returns the ones that stay on the run branch: not rolled back, the checkout failed, or the
     repository was on the run branch before this process started it and its origin is not known.
     """
-    left: List[Dict[str, str]] = []
+    left: list[dict[str, str]] = []
     for folder in repos.values():
         if folder.git is None:
             continue
@@ -355,20 +356,20 @@ def _finish(ctx: RunContext, repos: Dict[Path, _Folder], state: Dict[str, Any]) 
     return left
 
 
-def _previous_state(recorder: Any) -> Dict[str, Any]:
+def _previous_state(recorder: Any) -> dict[str, Any]:
     """What an earlier invocation of this run saved; {} for a new run or a recorder that cannot load."""
     load = getattr(recorder, "load_state", None)
     state = load() if load is not None else {}
     return state if isinstance(state, dict) else {}
 
 
-def _counts(recorder: Any, results: List[TaskResult]) -> Dict[str, int]:
+def _counts(recorder: Any, results: list[TaskResult]) -> dict[str, int]:
     """Tasks per status over the whole run: the last result line of each task id counts (decision D5)."""
     read = getattr(recorder, "read_results", None)
     if read is None:
         statuses = [result.status for result in results]
     else:
-        latest: Dict[str, Any] = {}
+        latest: dict[str, Any] = {}
         for row in read():
             latest[str(row.get("task_id"))] = row.get("status")
         statuses = list(latest.values())
@@ -381,8 +382,8 @@ def run_queue(
     recorder: Any,
     options: RunOptions,
     *,
-    get_strategy: Optional[Callable[[str], Any]] = None,
-) -> List[TaskResult]:
+    get_strategy: Callable[[str], Any] | None = None,
+) -> list[TaskResult]:
     """Run the ready tasks in order and return one result per task."""
     if get_strategy is None:
         from llmmanager.strategies import get_strategy
@@ -402,14 +403,14 @@ def run_queue(
     previous = _previous_state(recorder)
     task_ids = list(previous["tasks"]) if isinstance(previous.get("tasks"), list) else []
     task_ids += [task.id for task in tasks if task.id not in task_ids]
-    state: Dict[str, Any] = {"status": "running", "run_id": ctx.run_id, "tasks": task_ids}
+    state: dict[str, Any] = {"status": "running", "run_id": ctx.run_id, "tasks": task_ids}
     if isinstance(previous.get(ORIGINAL_REFS), dict) and previous[ORIGINAL_REFS]:
         state[ORIGINAL_REFS] = dict(previous[ORIGINAL_REFS])
     recorder.save_state(state)
 
-    results: List[TaskResult] = []
-    folders: Dict[Path, _Folder] = {}  # by work folder; the work folders of one repository share an entry
-    repos: Dict[Path, _Folder] = {}  # by repository root
+    results: list[TaskResult] = []
+    folders: dict[Path, _Folder] = {}  # by work folder; the work folders of one repository share an entry
+    repos: dict[Path, _Folder] = {}  # by repository root
     stopped = False
     completed = False
     try:

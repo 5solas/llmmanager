@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import re
 import unittest
-from typing import Dict, List, Tuple
 
 from llmmanager import assets
 from llmmanager.contracts import AGENT_DOCS, AGENT_OMO, AGENT_SKILLS, KIND_DOC, KIND_OWNED
@@ -62,13 +61,13 @@ RUN_FOLDERS = {
 }
 
 
-def split_frontmatter(text: str) -> Tuple[Dict[str, str], List[str]]:
+def split_frontmatter(text: str) -> tuple[dict[str, str], list[str]]:
     """Tiny line-based reader: returns the frontmatter fields and the body lines."""
     lines = text.split("\n")
     if lines[0] != "---":
         raise AssertionError("file does not start with frontmatter: %r" % lines[0])
     end = lines.index("---", 1)
-    fields: Dict[str, str] = {}
+    fields: dict[str, str] = {}
     for line in lines[1:end]:
         key, sep, value = line.partition(": ")
         if not sep or key != key.strip() or not key:
@@ -80,8 +79,8 @@ def split_frontmatter(text: str) -> Tuple[Dict[str, str], List[str]]:
     return fields, body
 
 
-def fenced_blocks(body: List[str]) -> List[List[str]]:
-    blocks: List[List[str]] = []
+def fenced_blocks(body: list[str]) -> list[list[str]]:
+    blocks: list[list[str]] = []
     current = None
     for line in body:
         if line.startswith("```"):
@@ -95,9 +94,9 @@ def fenced_blocks(body: List[str]) -> List[List[str]]:
     return blocks
 
 
-def numbered_steps(body: List[str]) -> List[Tuple[int, str]]:
+def numbered_steps(body: list[str]) -> list[tuple[int, str]]:
     """The number and the lowercased text of every numbered step line, in file order."""
-    steps: List[Tuple[int, str]] = []
+    steps: list[tuple[int, str]] = []
     for line in body:
         match = re.match(r"^(\d+)\. (.*)$", line)
         if match:
@@ -105,7 +104,7 @@ def numbered_steps(body: List[str]) -> List[Tuple[int, str]]:
     return steps
 
 
-def step_number(steps: List[Tuple[int, str]], pattern: str, after: int = 0) -> int:
+def step_number(steps: list[tuple[int, str]], pattern: str, after: int = 0) -> int:
     """The number of the first step past ``after`` whose text matches the regex ``pattern``."""
     for number, text in steps:
         if number > after and re.search(pattern, text):
@@ -125,7 +124,7 @@ class SharedRenderTest(unittest.TestCase):
     def skill_artifacts(self):
         return [a for a in self.artifacts if a.relpath.endswith("/SKILL.md")]
 
-    def steps(self, name: str) -> List[Tuple[int, str]]:
+    def steps(self, name: str) -> list[tuple[int, str]]:
         _fields, body = split_frontmatter(self.skill(name).content)
         return numbered_steps(body)
 
@@ -269,7 +268,7 @@ class SharedRenderTest(unittest.TestCase):
             for heading in headings:
                 self.assertIn(heading, ["## Goal", "## Context", "## Deliverables", "## Checks", "## Criteria"], name)
 
-    def tool_steps(self, name: str) -> List[str]:
+    def tool_steps(self, name: str) -> list[str]:
         """The numbered steps of the "Use the tool" section, after the step that shows the command."""
         _fields, body = split_frontmatter(self.skill(name).content)
         section = body[body.index("## 1. Use the tool") : body.index("## 2. Without the tool")]
@@ -380,8 +379,7 @@ class SharedRenderTest(unittest.TestCase):
     def test_split_requires_a_check_command_or_criteria_for_each_task(self) -> None:
         steps = self.steps("llmm-split")
         requiring = [
-            text for _number, text in steps
-            if "each task" in text and "check command" in text and "criteria" in text
+            text for _number, text in steps if "each task" in text and "check command" in text and "criteria" in text
         ]
         self.assertEqual(len(requiring), 1, steps)
         # The format rule that makes the step checkable in the file itself.

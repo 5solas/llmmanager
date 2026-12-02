@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import argparse
 import sys
-from typing import Callable, List, Mapping, Optional, Sequence, TextIO
+from collections.abc import Callable, Mapping, Sequence
+from typing import TextIO
 
 from llmmanager.cli import EXIT_FAILED, EXIT_OK, add_site_argument, site_from_args
 from llmmanager.contracts import Artifact, RunCommand
@@ -13,7 +14,7 @@ from llmmanager.install import apply_install, plan_install
 from llmmanager.site import Site
 
 
-def _parse_only(raw: Optional[str]) -> Optional[List[str]]:
+def _parse_only(raw: str | None) -> list[str] | None:
     if raw is None:
         return None
     items = [part.strip() for part in raw.split(",") if part.strip()]
@@ -26,11 +27,11 @@ def execute_install(
     site: Site,
     *,
     dry_run: bool = False,
-    only: Optional[Sequence[str]] = None,
-    renderer: Optional[Callable[[Site], List[Artifact]]] = None,
-    run: Optional[RunCommand] = None,
-    env: Optional[Mapping[str, str]] = None,
-    out: Optional[TextIO] = None,
+    only: Sequence[str] | None = None,
+    renderer: Callable[[Site], list[Artifact]] | None = None,
+    run: RunCommand | None = None,
+    env: Mapping[str, str] | None = None,
+    out: TextIO | None = None,
 ) -> int:
     """Render artifacts, build an install plan, and apply it unless ``dry_run`` is set."""
     stream = sys.stdout if out is None else out

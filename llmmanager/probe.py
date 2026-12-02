@@ -3,22 +3,21 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any
 
 from llmmanager import httpapi
-from llmmanager.site import ModelSpec, Site, THINKING_NONE, THINKING_OFF, THINKING_TOGGLE
+from llmmanager.site import THINKING_NONE, THINKING_OFF, THINKING_TOGGLE, ModelSpec, Site
 
 STATUS_OK = "ok"
 STATUS_FAIL = "fail"
 STATUS_WARN = "warn"
 STATUS_SKIP = "skip"
 
-_TOOL_PARSE_SUGGESTION = (
-    "enable server-side tool-call parsing (vLLM: --enable-auto-tool-choice --tool-call-parser ...)"
-)
+_TOOL_PARSE_SUGGESTION = "enable server-side tool-call parsing (vLLM: --enable-auto-tool-choice --tool-call-parser ...)"
 _PROBE_TOOL_NAME = "add_numbers"
-_PROBE_TOOLS: List[Dict[str, Any]] = [
+_PROBE_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
@@ -36,9 +35,7 @@ _PROBE_TOOLS: List[Dict[str, Any]] = [
     }
 ]
 # Valid 1x1 white RGB PNG used for multimodal image_url probing.
-_TINY_PNG_BASE64 = (
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC"
-)
+_TINY_PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC"
 
 
 @dataclass
@@ -54,14 +51,16 @@ class ProbeCheck:
 def _auth_or_connection_suggestion(spec: ModelSpec, error: httpapi.HttpError) -> str:
     if error.status in (401, 403) or error.message.startswith("invalid API key"):
         if spec.api_key_env:
-            return "check environment variable %s (must hold a valid API key without trailing newlines)" % spec.api_key_env
+            return (
+                "check environment variable %s (must hold a valid API key without trailing newlines)" % spec.api_key_env
+            )
         return "configure api_key_env for models.%s" % spec.alias
     if error.status is None:
         return "check models.%s.base_url (%s) and server availability" % (spec.alias, spec.base_url)
     return ""
 
 
-def _extract_message(response: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _extract_message(response: dict[str, Any]) -> dict[str, Any] | None:
     choices = response.get("choices")
     if not isinstance(choices, list) or not choices:
         return None
@@ -72,14 +71,14 @@ def _extract_message(response: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return message if isinstance(message, dict) else None
 
 
-def _extract_content(message: Optional[Dict[str, Any]]) -> str:
+def _extract_content(message: dict[str, Any] | None) -> str:
     if not message:
         return ""
     content = message.get("content")
     if isinstance(content, str):
         return content.strip()
     if isinstance(content, list):
-        parts: List[str] = []
+        parts: list[str] = []
         for item in content:
             if isinstance(item, dict) and isinstance(item.get("text"), str):
                 parts.append(item["text"])
@@ -87,7 +86,7 @@ def _extract_content(message: Optional[Dict[str, Any]]) -> str:
     return ""
 
 
-def _extract_reasoning(message: Optional[Dict[str, Any]]) -> str:
+def _extract_reasoning(message: dict[str, Any] | None) -> str:
     if not message:
         return ""
     for field_name in ("reasoning", "reasoning_content"):
@@ -109,7 +108,7 @@ def _check_models(spec: ModelSpec, timeout: int) -> ProbeCheck:
         )
 
     available_ids = [entry["id"] for entry in entries if isinstance(entry.get("id"), str)]
-    matched: Optional[Dict[str, Any]] = None
+    matched: dict[str, Any] | None = None
     for entry in entries:
         if entry.get("id") == spec.model_id:
             matched = entry
@@ -142,8 +141,7 @@ def _check_models(spec: ModelSpec, timeout: int) -> ProbeCheck:
         return ProbeCheck(
             name="models",
             status=STATUS_OK,
-            detail="model %s found (max_model_len=%d, site context=%d)"
-            % (spec.model_id, server_context, spec.context),
+            detail="model %s found (max_model_len=%d, site context=%d)" % (spec.model_id, server_context, spec.context),
         )
 
     return ProbeCheck(
@@ -298,8 +296,7 @@ def _check_thinking(spec: ModelSpec, timeout: int) -> ProbeCheck:
             name="thinking",
             status=STATUS_WARN,
             detail=detail,
-            suggestion="check server reasoning parser / chat_template_kwargs or adjust models.%s.thinking"
-            % spec.alias,
+            suggestion="check server reasoning parser / chat_template_kwargs or adjust models.%s.thinking" % spec.alias,
         )
 
     if spec.thinking == THINKING_OFF:
@@ -380,10 +377,10 @@ def probe_model(
     spec: ModelSpec,
     *,
     timeout: int = 60,
-    progress: Optional[Callable[[str], None]] = None,
-) -> List[ProbeCheck]:
+    progress: Callable[[str], None] | None = None,
+) -> list[ProbeCheck]:
     """Run all endpoint probe checks in order for one model without stopping on failure."""
-    checks: List[ProbeCheck] = []
+    checks: list[ProbeCheck] = []
     for check_fn in (_check_models, _check_chat, _check_tools, _check_thinking, _check_image):
         result = check_fn(spec, timeout)
         checks.append(result)
@@ -396,10 +393,10 @@ def probe_site(
     site: Site,
     *,
     timeout: int = 60,
-    progress: Optional[Callable[[str], None]] = None,
-) -> Dict[str, List[ProbeCheck]]:
+    progress: Callable[[str], None] | None = None,
+) -> dict[str, list[ProbeCheck]]:
     """Run endpoint probe checks for every model configured in ``site``."""
-    results: Dict[str, List[ProbeCheck]] = {}
+    results: dict[str, list[ProbeCheck]] = {}
     for alias, spec in site.models.items():
         if progress is not None:
             progress("probing %s (%s)..." % (alias, spec.model_id))
@@ -407,7 +404,7 @@ def probe_site(
     return results
 
 
-def has_failures(results: Dict[str, List[ProbeCheck]]) -> bool:
+def has_failures(results: dict[str, list[ProbeCheck]]) -> bool:
     """Return True when any probe check across any model has status ``fail``."""
     for checks in results.values():
         for check in checks:
@@ -421,9 +418,9 @@ def _ascii_cell(text: str) -> str:
     return single_line.encode("ascii", errors="replace").decode("ascii")
 
 
-def format_report(results: Dict[str, List[ProbeCheck]]) -> str:
+def format_report(results: dict[str, list[ProbeCheck]]) -> str:
     """Render probe results as a plain ASCII table per model."""
-    sections: List[str] = []
+    sections: list[str] = []
     headers = ("check", "status", "detail", "suggestion")
     for alias, checks in results.items():
         rows = [

@@ -22,10 +22,7 @@ def _run(args) -> int:
     site = site_from_args(args)
     results = probe_site(site, timeout=args.timeout, progress=_emit_progress)
     if args.as_json:
-        payload = {
-            alias: [asdict(check) for check in checks]
-            for alias, checks in results.items()
-        }
+        payload = {alias: [asdict(check) for check in checks] for alias, checks in results.items()}
         print(json.dumps(payload, indent=2))
     else:
         print(format_report(results))

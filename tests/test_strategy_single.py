@@ -5,7 +5,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from llmmanager.contracts import (
     AGENT_WORKER,
@@ -35,15 +35,15 @@ FAILING = CheckReport(
 )
 
 
-def _next(items: List[Any], index: int) -> Any:
+def _next(items: list[Any], index: int) -> Any:
     """The scripted item for call ``index``; the last one repeats."""
     return items[min(index, len(items) - 1)]
 
 
 class FakeEngine:
-    def __init__(self, results: Optional[List[Any]] = None) -> None:
+    def __init__(self, results: list[Any] | None = None) -> None:
         self.results = results or [EngineResult(ok=True, text="DONE", returncode=0)]
-        self.calls: List[Dict[str, Any]] = []
+        self.calls: list[dict[str, Any]] = []
 
     def run_agent(self, **kwargs: Any) -> EngineResult:
         self.calls.append(kwargs)
@@ -54,9 +54,9 @@ class FakeEngine:
 
 
 class FakeChecker:
-    def __init__(self, reports: Optional[List[Any]] = None) -> None:
+    def __init__(self, reports: list[Any] | None = None) -> None:
         self.reports = reports or [PASSING]
-        self.calls: List[Any] = []
+        self.calls: list[Any] = []
 
     def __call__(self, task: Task, workdir: Path) -> CheckReport:
         self.calls.append((task, workdir))
@@ -67,9 +67,9 @@ class FakeChecker:
 
 
 class FakeReviewer:
-    def __init__(self, verdicts: Optional[List[Verdict]] = None) -> None:
+    def __init__(self, verdicts: list[Verdict] | None = None) -> None:
         self.verdicts = verdicts or [Verdict(passed=True)]
-        self.calls: List[Any] = []
+        self.calls: list[Any] = []
 
     def __call__(self, task: Task, model_alias: str, workdir: Path, log_dir: Path) -> Verdict:
         self.calls.append((task, model_alias, workdir, log_dir))
@@ -77,8 +77,8 @@ class FakeReviewer:
 
 
 class FakeGit:
-    def __init__(self, discard_error: Optional[Exception] = None) -> None:
-        self.calls: List[Any] = []
+    def __init__(self, discard_error: Exception | None = None) -> None:
+        self.calls: list[Any] = []
         self.discard_error = discard_error
 
     def save_patch(self, dest: Path) -> bool:
@@ -102,11 +102,11 @@ class SingleStrategyTest(unittest.TestCase):
         self.engine = FakeEngine()
         self.checker = FakeChecker()
         self.reviewer = FakeReviewer()
-        self.git: Optional[FakeGit] = None
-        self.git_for_calls: List[Path] = []
+        self.git: FakeGit | None = None
+        self.git_for_calls: list[Path] = []
 
-    def context(self, site_overrides: Optional[Dict[str, Any]] = None) -> RunContext:
-        def git_for(workdir: Path) -> Optional[FakeGit]:
+    def context(self, site_overrides: dict[str, Any] | None = None) -> RunContext:
+        def git_for(workdir: Path) -> FakeGit | None:
             self.git_for_calls.append(workdir)
             return self.git
 
@@ -121,7 +121,7 @@ class SingleStrategyTest(unittest.TestCase):
             log=lambda message: None,
         )
 
-    def run_task(self, task: Optional[Task] = None, site_overrides: Optional[Dict[str, Any]] = None):
+    def run_task(self, task: Task | None = None, site_overrides: dict[str, Any] | None = None):
         task = task or Task(id="t1", title="Add retry", goal="Add a retry to the client.")
         return single.execute(task, self.context(site_overrides), self.workdir, self.task_dir)
 
@@ -184,9 +184,7 @@ class SingleStrategyTest(unittest.TestCase):
         result = self.run_task(task)
 
         self.assertEqual(result.status, STATUS_PASSED)
-        self.assertEqual(
-            self.reviewer.calls, [(task, "fast", self.workdir, self.task_dir / "attempt-1" / "review")]
-        )
+        self.assertEqual(self.reviewer.calls, [(task, "fast", self.workdir, self.task_dir / "attempt-1" / "review")])
         self.assertIs(result.attempts[0].review_ok, True)
 
     def test_reviewer_model_comes_from_the_review_role(self) -> None:
@@ -233,9 +231,7 @@ class SingleStrategyTest(unittest.TestCase):
 
         self.assertEqual(result.status, STATUS_PASSED)
         self.assertEqual(self.git_for_calls, [self.workdir])
-        self.assertEqual(
-            self.git.calls, [("save_patch", self.task_dir / "attempt-1.patch"), ("discard_changes",)]
-        )
+        self.assertEqual(self.git.calls, [("save_patch", self.task_dir / "attempt-1.patch"), ("discard_changes",)])
         self.assertEqual([a.mode for a in result.attempts], [MODE_FRESH, MODE_FRESH])
         self.assertEqual([a.model_alias for a in result.attempts], ["strong", "fast"])
         second = self.engine.calls[1]
@@ -308,14 +304,14 @@ class SingleStrategyTest(unittest.TestCase):
         self.assertIn("- second reason", self.engine.calls[1]["prompt"])
 
     def test_multi_line_check_target_gives_a_one_line_failure_and_reason(self) -> None:
-        report = CheckReport([CheckItem("command", "python -c \"import a\nimport b\"", False, "exit code 1")])
+        report = CheckReport([CheckItem("command", 'python -c "import a\nimport b"', False, "exit code 1")])
         self.checker.reports = [report]
         self.engine.results = [EngineResult(ok=False, text="", raw_stdout="noise", returncode=4)]
 
         result = self.run_task()
 
         self.assertEqual(result.status, STATUS_FAILED)
-        expected = "agent exited with code 4; check failed: command python -c \"import a"
+        expected = 'agent exited with code 4; check failed: command python -c "import a'
         self.assertEqual(result.reason, expected)
         self.assertEqual([a.failure for a in result.attempts], [expected] * 3)
         self.assertIn(report.summary(), self.engine.calls[1]["prompt"])
@@ -493,9 +489,7 @@ class StrategyLookupTest(unittest.TestCase):
         absolute = Path(tempfile.gettempdir()).resolve() / "elsewhere"
 
         self.assertEqual(task_workdir(Task(id="t", title="t", goal="g"), default), default)
-        self.assertEqual(
-            task_workdir(Task(id="t", title="t", goal="g", workdir=Path("sub")), default), default / "sub"
-        )
+        self.assertEqual(task_workdir(Task(id="t", title="t", goal="g", workdir=Path("sub")), default), default / "sub")
         self.assertEqual(task_workdir(Task(id="t", title="t", goal="g", workdir=absolute), default), absolute)
 
 

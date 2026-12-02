@@ -229,11 +229,9 @@ class WriteOutTest(unittest.TestCase):
         self.assertTrue((out / "INSTALL.md").is_file())
 
     def test_files_have_lf_newlines_and_utf8(self):
-        artifact = Artifact(
-            agent=AGENT_DOCS, relpath="docs/guide.md", content="첫 줄\r\n둘째 줄\n", kind=KIND_DOC
-        )
+        artifact = Artifact(agent=AGENT_DOCS, relpath="docs/guide.md", content="첫 줄\r\n둘째 줄\n", kind=KIND_DOC)
         (path,) = self.render.write_out([artifact], self.tmp)
-        self.assertEqual(path.read_bytes(), "첫 줄\n둘째 줄\n".encode("utf-8"))
+        self.assertEqual(path.read_bytes(), "첫 줄\n둘째 줄\n".encode())
 
     def test_rendered_install_md_has_no_carriage_returns_on_disk(self):
         artifacts = self.render.render_all(make_site(), FAKE_BUILDERS)
@@ -421,9 +419,7 @@ class InstallDocTest(unittest.TestCase):
         items = site_check_items(self.text)
         self.assertEqual(len(items), 4)
         places = dict(items)
-        self.assertEqual(
-            places["permissions key spelling was read from one page only"], ["`opencode/opencode.jsonc`"]
-        )
+        self.assertEqual(places["permissions key spelling was read from one page only"], ["`opencode/opencode.jsonc`"])
         self.assertEqual(places["the gateway must be running"], ["`hermes/cron-examples.md`"])
         (delegation,) = places["key read from a summary only"]
         self.assertIn("`hermes/config.yaml`", delegation)
@@ -469,8 +465,12 @@ class InstallDocTest(unittest.TestCase):
             HermesSetting("skills.external_dirs", ["~/.agents/skills"], verified=False),
         ]
         artifact = Artifact(
-            agent=AGENT_HERMES, relpath="hermes/config.yaml", content="# yaml\n", kind=KIND_HERMES_SET,
-            dest="~/.hermes/config.yaml", managed=settings,
+            agent=AGENT_HERMES,
+            relpath="hermes/config.yaml",
+            content="# yaml\n",
+            kind=KIND_HERMES_SET,
+            dest="~/.hermes/config.yaml",
+            managed=settings,
         )
         items = site_check_items(installdoc.build(self.site, [artifact]).content)
         self.assertEqual(len(items), 2)
@@ -494,8 +494,12 @@ class InstallDocTest(unittest.TestCase):
             HermesSetting("compression.enabled", True, note="  "),
         ]
         artifact = Artifact(
-            agent=AGENT_HERMES, relpath="hermes/config.yaml", content="# yaml\n", kind=KIND_HERMES_SET,
-            dest="~/.hermes/config.yaml", managed=settings,
+            agent=AGENT_HERMES,
+            relpath="hermes/config.yaml",
+            content="# yaml\n",
+            kind=KIND_HERMES_SET,
+            dest="~/.hermes/config.yaml",
+            managed=settings,
         )
         text = installdoc.build(self.site, [artifact]).content
         ((listed, where),) = site_check_items(text)
@@ -510,8 +514,13 @@ class InstallDocTest(unittest.TestCase):
         from llmmanager.render import installdoc
 
         artifact = Artifact(
-            agent=AGENT_OMO, relpath="omo/omo.jsonc", content="{}\n", kind=KIND_JSON_MERGE,
-            dest="~/.omo/omo.jsonc", managed={}, note="first line\nsecond line",
+            agent=AGENT_OMO,
+            relpath="omo/omo.jsonc",
+            content="{}\n",
+            kind=KIND_JSON_MERGE,
+            dest="~/.omo/omo.jsonc",
+            managed={},
+            note="first line\nsecond line",
         )
         text = installdoc.build(self.site, [artifact]).content
         self.assertIn("first line second line", text)

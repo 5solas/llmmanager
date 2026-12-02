@@ -10,14 +10,14 @@ import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from llmmanager.errors import LlmManagerError
 from llmmanager.site import ModelSpec
 
 _DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
-_ERRNO_MESSAGES: Dict[int, str] = {
+_ERRNO_MESSAGES: dict[int, str] = {
     errno.ECONNREFUSED: "connection refused",
     errno.ECONNRESET: "connection reset by peer",
     errno.ECONNABORTED: "connection aborted",
@@ -37,7 +37,7 @@ _ERRNO_MESSAGES: Dict[int, str] = {
 class HttpError(LlmManagerError):
     """Raised when an HTTP request fails, times out, or returns non-JSON."""
 
-    def __init__(self, status: Optional[int], message: str) -> None:
+    def __init__(self, status: int | None, message: str) -> None:
         self.status = status
         self.message = message
         text = "HTTP %d: %s" % (status, message) if status is not None else message
@@ -117,7 +117,7 @@ def _request_json(
     api_key: str = "",
     timeout: float = 30,
 ) -> Any:
-    headers: Dict[str, str] = {"Accept": "application/json"}
+    headers: dict[str, str] = {"Accept": "application/json"}
     if api_key:
         if "\r" in api_key or "\n" in api_key:
             raise HttpError(None, "invalid API key: contains newline or carriage return")
@@ -126,7 +126,7 @@ def _request_json(
         except UnicodeEncodeError:
             raise HttpError(None, "invalid API key: contains non-Latin-1 characters")
         headers["Authorization"] = "Bearer %s" % api_key
-    body_bytes: Optional[bytes] = None
+    body_bytes: bytes | None = None
     if payload is not None:
         headers["Content-Type"] = "application/json"
         body_bytes = json.dumps(payload).encode("utf-8")
@@ -155,7 +155,7 @@ def _request_json(
         if isinstance(exc.reason, (TimeoutError, socket.timeout)):
             raise HttpError(None, "request timed out after %ss" % timeout)
         raise HttpError(None, "connection failed: %s" % _format_error_reason(exc.reason))
-    except (TimeoutError, socket.timeout):
+    except TimeoutError:
         raise HttpError(None, "request timed out after %ss" % timeout)
     except (ValueError, UnicodeError) as exc:
         raise HttpError(None, "invalid request URL or header: %s" % _ascii_one_line(str(exc)))
@@ -180,7 +180,7 @@ def post_json(url: str, payload: Any, *, api_key: str = "", timeout: float = 60)
     return _request_json("POST", url, payload=payload, api_key=api_key, timeout=timeout)
 
 
-def list_models(spec: ModelSpec, *, timeout: float = 30) -> List[Dict[str, Any]]:
+def list_models(spec: ModelSpec, *, timeout: float = 30) -> list[dict[str, Any]]:
     """Return the ``data`` model list from ``GET {base_url}/models``."""
     url = "%s/models" % spec.base_url.rstrip("/")
     body = get_json(url, api_key=spec.api_key(), timeout=timeout)
@@ -191,15 +191,15 @@ def list_models(spec: ModelSpec, *, timeout: float = 30) -> List[Dict[str, Any]]
 
 def chat(
     spec: ModelSpec,
-    messages: List[Dict[str, Any]],
+    messages: list[dict[str, Any]],
     *,
-    tools: Optional[List[Dict[str, Any]]] = None,
-    extra: Optional[Dict[str, Any]] = None,
+    tools: list[dict[str, Any]] | None = None,
+    extra: dict[str, Any] | None = None,
     max_tokens: int = 256,
     timeout: float = 120,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Send a chat completion request to ``POST {base_url}/chat/completions``."""
-    payload: Dict[str, Any] = {
+    payload: dict[str, Any] = {
         "model": spec.model_id,
         "messages": messages,
         "max_tokens": max_tokens,

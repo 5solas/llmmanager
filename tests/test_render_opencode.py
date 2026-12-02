@@ -6,7 +6,7 @@ import fnmatch
 import json
 import os
 import unittest
-from typing import Any, Dict, List, Tuple
+from typing import Any
 
 from llmmanager.brief import REVIEW_FORMAT
 from llmmanager.contracts import AGENT_OPENCODE, KIND_JSON_MERGE, KIND_OWNED
@@ -34,17 +34,17 @@ TWO_PROVIDERS = {
 }
 
 
-def by_relpath(site) -> Dict[str, Any]:
+def by_relpath(site) -> dict[str, Any]:
     return {artifact.relpath: artifact for artifact in build(site)}
 
 
-def config_of(site) -> Dict[str, Any]:
+def config_of(site) -> dict[str, Any]:
     return by_relpath(site)["opencode/opencode.jsonc"].managed
 
 
-def models_of(site) -> Dict[str, Any]:
+def models_of(site) -> dict[str, Any]:
     """Model entries of every provider, keyed by alias."""
-    found: Dict[str, Any] = {}
+    found: dict[str, Any] = {}
     for provider in config_of(site)["providers"].values():
         found.update(provider["models"])
     return found
@@ -56,14 +56,14 @@ def _value(text: str) -> Any:
     return int(text) if text.isdigit() else text
 
 
-def parse_frontmatter(text: str) -> Tuple[Dict[str, Any], str]:
+def parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     """Line-based reader for the simple YAML these files use: scalars and one list of flat maps."""
     lines = text.split("\n")
     if lines[0] != "---":
         raise AssertionError("file does not start with frontmatter: %r" % lines[0])
     end = lines.index("---", 1)
-    data: Dict[str, Any] = {}
-    items: List[Dict[str, Any]] = []
+    data: dict[str, Any] = {}
+    items: list[dict[str, Any]] = []
     for line in lines[1:end]:
         if line.startswith("#"):
             continue
@@ -170,9 +170,7 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(set(provider), {"name", "package", "settings", "models"})
             self.assertLessEqual(set(provider["settings"]), {"baseURL", "apiKey"})
             for model in provider["models"].values():
-                self.assertLessEqual(
-                    set(model), {"modelID", "name", "capabilities", "limit", "body", "variants"}
-                )
+                self.assertLessEqual(set(model), {"modelID", "name", "capabilities", "limit", "body", "variants"})
                 self.assertEqual(set(model["capabilities"]), {"tools", "input", "output"})
                 self.assertEqual(set(model["limit"]), {"context", "output"})
                 for variant in model.get("variants", []):
@@ -188,9 +186,7 @@ class ConfigTests(unittest.TestCase):
         corp = providers["corp"]
         self.assertEqual(corp["name"], "corp")
         self.assertEqual(corp["package"], "@opencode/ai/providers/openai-compatible")
-        self.assertEqual(
-            corp["settings"], {"baseURL": "http://CHANGE-ME:8000/v1", "apiKey": "{env:CORP_LLM_API_KEY}"}
-        )
+        self.assertEqual(corp["settings"], {"baseURL": "http://CHANGE-ME:8000/v1", "apiKey": "{env:CORP_LLM_API_KEY}"})
         self.assertEqual(list(corp["models"]), ["strong", "fast"])
 
     def test_two_providers(self):
@@ -416,7 +412,13 @@ class AgentFileTests(unittest.TestCase):
         return meta["model"]
 
     def test_reviewer_model_is_the_one_the_harness_picks_to_review_the_execute_model(self):
-        for roles in ({}, {"execute": "fast"}, {"execute": "fast", "plan": "fast"}, {"review": "strong"}, {"review": "fast"}):
+        for roles in (
+            {},
+            {"execute": "fast"},
+            {"execute": "fast", "plan": "fast"},
+            {"review": "strong"},
+            {"review": "fast"},
+        ):
             site = make_site({"roles": roles})
             expected = site.opencode_model_ref(site.role_model("review", worked_by=site.role_model("execute")))
             self.assertEqual(self.reviewer_model({"roles": roles}), expected, roles)
@@ -494,7 +496,7 @@ class AgentFileTests(unittest.TestCase):
         self.assertEqual(meta["permissions"][-1], {"action": "edit", "resource": "*work/q/draft/*", "effect": "allow"})
         self.assertIn("work/q/draft", body)
 
-    def planner_rules(self, queue_dir: str) -> List[Dict[str, Any]]:
+    def planner_rules(self, queue_dir: str) -> list[dict[str, Any]]:
         site = make_site({"queue_dir": queue_dir})
         meta, _ = parse_frontmatter(by_relpath(site)["opencode/agents/llmm-planner.md"].content)
         return meta["permissions"]
@@ -503,7 +505,9 @@ class AgentFileTests(unittest.TestCase):
         # The harness expands "~" and names the draft folder to the planner as an absolute path.
         for queue_dir in ("~/llmm/queue", "~\\llmm\\queue\\", "~/llmm/queue/"):
             rules = self.planner_rules(queue_dir)
-            self.assertEqual(rules[-1], {"action": "edit", "resource": "*/llmm/queue/draft/*", "effect": "allow"}, queue_dir)
+            self.assertEqual(
+                rules[-1], {"action": "edit", "resource": "*/llmm/queue/draft/*", "effect": "allow"}, queue_dir
+            )
             for home in ("/home/kim", "C:/Users/kim"):
                 if "\\" in queue_dir and os.sep != "\\":
                     # Only Windows reads a backslash as a separator: elsewhere the harness takes

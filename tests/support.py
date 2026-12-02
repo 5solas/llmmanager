@@ -5,20 +5,20 @@ from __future__ import annotations
 import copy
 import json
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
 from llmmanager.site import Site, site_from_dict
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
-def example_site_dict() -> Dict[str, Any]:
+def example_site_dict() -> dict[str, Any]:
     """The contents of site.example.json as a fresh dict."""
     text = (REPO_ROOT / "site.example.json").read_text(encoding="utf-8")
     return json.loads(text)
 
 
-def make_site(overrides: Optional[Dict[str, Any]] = None) -> Site:
+def make_site(overrides: dict[str, Any] | None = None) -> Site:
     """A valid Site built from the example file, with shallow per-section overrides.
 
     ``overrides`` maps a top-level key to a value; dict values are merged one

@@ -13,7 +13,6 @@ import os
 import platform
 import re
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 from llmmanager import __version__
@@ -68,9 +67,7 @@ _BEARER_RE = re.compile(r"\b(bearer)[ \t]+[A-Za-z0-9._~+/=-]+", re.IGNORECASE)
 # ("http://a:1,postgres://u:p@b") is matched, and masked, on its own. A next URL is seen at
 # "http(s)://" anywhere and at any scheme after a list separator; whatever else runs into
 # the next "://" is masked with the authority.
-_URL_RE = re.compile(
-    r"(://)((?:(?!://|https?://|(?<=[,;|])[A-Za-z][A-Za-z0-9+.-]*://)[^/\s\"'<>])+)", re.IGNORECASE
-)
+_URL_RE = re.compile(r"(://)((?:(?!://|https?://|(?<=[,;|])[A-Za-z][A-Za-z0-9+.-]*://)[^/\s\"'<>])+)", re.IGNORECASE)
 _ATTEMPT_DIR_RE = re.compile(r"attempt-(\d+)$")
 _RUN_ID_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 _NUMBERED_RUN_ID_RE = re.compile(r"(\d{8}-\d{6})-(\d+)")  # a run id repeated within one second
@@ -100,7 +97,7 @@ _FAILURE_CATEGORIES = tuple(
 )
 
 
-def _model_hosts(site) -> List[str]:
+def _model_hosts(site) -> list[str]:
     hosts = set()
     for spec in site.models.values():
         try:
@@ -111,7 +108,7 @@ def _model_hosts(site) -> List[str]:
     return sorted(hosts, key=len, reverse=True)
 
 
-def _home_forms() -> List[str]:
+def _home_forms() -> list[str]:
     """The spellings of the home folder that can appear in logs, longest first."""
     forms = set()
     for home in (home_dir(), Path.home()):
@@ -148,7 +145,7 @@ def redact(text: str, site) -> str:
     return text
 
 
-def _site_lines(site) -> List[str]:
+def _site_lines(site) -> list[str]:
     lines = ["site version: %s" % site.version]
     for alias in ALIASES:
         spec = site.model(alias)
@@ -167,13 +164,13 @@ def _site_lines(site) -> List[str]:
     return lines
 
 
-def _read_rows(path: Path) -> List[dict]:
+def _read_rows(path: Path) -> list[dict]:
     """The JSON objects of ``results.jsonl``; a missing file or a broken line gives no row."""
     try:
         data = path.read_bytes()
     except OSError:
         return []
-    rows: List[dict] = []
+    rows: list[dict] = []
     # Records end with "\n" only: str.splitlines() would also cut at U+2028, U+0085 and
     # other characters that are written unescaped inside a record.
     for line in data.split(b"\n"):
@@ -189,12 +186,12 @@ def _read_rows(path: Path) -> List[dict]:
 def _state_status(path: Path) -> str:
     try:
         state = json.loads(path.read_text(encoding="utf-8", errors="replace"))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return "unknown"
     return str(state.get("status", "unknown")) if isinstance(state, dict) else "unknown"
 
 
-def _hide_ids(text: str, names: Dict[str, str], run_id: str) -> str:
+def _hide_ids(text: str, names: dict[str, str], run_id: str) -> str:
     """Replace task ids in free text with their ``task-N`` names.
 
     An id is replaced only where it stands as a whole name (a word, a path part,
@@ -207,12 +204,17 @@ def _hide_ids(text: str, names: Dict[str, str], run_id: str) -> str:
         return text
     any_id = "(?:%s)" % "|".join(re.escape(task_id) for task_id in ids)
     pattern = r"(?<!%s)%s(?=\.md\b|\.*(?!%s))|(?<=%s-)%s(?=-[A-Z](?!%s))" % (
-        _NAME_CHAR, any_id, _NAME_CHAR, re.escape(run_id), any_id, _NAME_CHAR
+        _NAME_CHAR,
+        any_id,
+        _NAME_CHAR,
+        re.escape(run_id),
+        any_id,
+        _NAME_CHAR,
     )
     return re.sub(pattern, lambda found: names[found.group(0)], text)
 
 
-def _mask(text: str, site, names: Dict[str, str], run_id: str) -> str:
+def _mask(text: str, site, names: dict[str, str], run_id: str) -> str:
     """Redact, then hide task ids; in this order, so an id inside a key cannot keep the key from matching."""
     return _hide_ids(redact(text, site), names, run_id)
 
@@ -260,7 +262,7 @@ def _failure_category(failure: str) -> str:
     return "; ".join([first] + later)
 
 
-def _safe_row(site, row: dict, names: Dict[str, str], run_id: str, include_logs: bool) -> dict:
+def _safe_row(site, row: dict, names: dict[str, str], run_id: str, include_logs: bool) -> dict:
     """One result line without the task id, title, reason, branch or strategy extras.
 
     Of a failure only its category is kept; with ``include_logs`` its first line, masked.
@@ -286,12 +288,12 @@ def _safe_row(site, row: dict, names: Dict[str, str], run_id: str, include_logs:
     }
 
 
-def _attempt_number(name: str) -> Optional[int]:
+def _attempt_number(name: str) -> int | None:
     found = _ATTEMPT_DIR_RE.match(name)
     return int(found.group(1)) if found else None
 
 
-def _log_files(task_dir: Path) -> List[Path]:
+def _log_files(task_dir: Path) -> list[Path]:
     """Every ``checks.txt`` and ``stderr.log`` below a task folder, in path order.
 
     Strategies lay the folder out differently (``attempt-<n>/``, ``cand-<L>/``,
@@ -299,15 +301,13 @@ def _log_files(task_dir: Path) -> List[Path]:
     ``attempt-<n>`` folders only the last is entered. A checkout of the work is
     never entered: the files in it are the user's, not logs.
     """
-    found: List[Path] = []
+    found: list[Path] = []
     for root, dirs, files in os.walk(str(task_dir)):
         if ".git" in dirs or ".git" in files:
             del dirs[:]
             continue
         last = max((number for number in map(_attempt_number, dirs) if number is not None), default=None)
-        dirs[:] = sorted(
-            name for name in dirs if name not in _WORK_DIRS and _attempt_number(name) in (None, last)
-        )
+        dirs[:] = sorted(name for name in dirs if name not in _WORK_DIRS and _attempt_number(name) in (None, last))
         found += [Path(root) / name for name in _LOG_NAMES if name in files]
     return found
 
@@ -319,9 +319,9 @@ def _tail(text: str, max_chars: int) -> str:
     return "...(truncated)...\n" + text[len(text) - max(max_chars, 0) :]
 
 
-def _failed_log_lines(site, run_dir: Path, task_id: str, names: Dict[str, str], max_log_chars: int) -> List[str]:
+def _failed_log_lines(site, run_dir: Path, task_id: str, names: dict[str, str], max_log_chars: int) -> list[str]:
     task_dir = run_dir / "tasks" / task_id
-    lines: List[str] = []
+    lines: list[str] = []
     for path in _log_files(task_dir) if task_id else []:
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
@@ -336,7 +336,7 @@ def _failed_log_lines(site, run_dir: Path, task_id: str, names: Dict[str, str], 
     return lines
 
 
-def _run_order(run_id: str) -> Tuple[str, int]:
+def _run_order(run_id: str) -> tuple[str, int]:
     """Sort key of a run id, the same order as ``runstate.list_runs``.
 
     A run started in the same second as another gets ``-2``, ``-3`` ... after
@@ -346,12 +346,10 @@ def _run_order(run_id: str) -> Tuple[str, int]:
     return (numbered.group(1), int(numbered.group(2))) if numbered else (run_id, 1)
 
 
-def _run_lines(site, runs_root: Path, run_id: Optional[str], max_log_chars: int, include_logs: bool) -> List[str]:
+def _run_lines(site, runs_root: Path, run_id: str | None, max_log_chars: int, include_logs: bool) -> list[str]:
     if run_id is None:
         entries = runs_root.iterdir() if runs_root.is_dir() else []
-        run_ids = sorted(
-            (entry.name for entry in entries if entry.is_dir() and entry.name != _ADHOC), key=_run_order
-        )
+        run_ids = sorted((entry.name for entry in entries if entry.is_dir() and entry.name != _ADHOC), key=_run_order)
         if not run_ids:
             return ["== run ==", "(no runs found)"]
         run_id = run_ids[-1]
@@ -365,14 +363,16 @@ def _run_lines(site, runs_root: Path, run_id: Optional[str], max_log_chars: int,
         raise LlmManagerError("run not found: %s (run ids are the folder names under %s)" % (run_id, runs_root))
 
     rows = _read_rows(run_dir / "results.jsonl")
-    names: Dict[str, str] = {}
-    latest: Dict[str, dict] = {}  # a resumed run's later line replaces the earlier one
+    names: dict[str, str] = {}
+    latest: dict[str, dict] = {}  # a resumed run's later line replaces the earlier one
     for row in rows:
         task_id = str(row.get("task_id", ""))
         names.setdefault(task_id, "task-%d" % (len(names) + 1))
         latest[task_id] = row
 
-    counts = ["%s=%d" % (status, sum(1 for row in latest.values() if row.get("status") == status)) for status in _STATUSES]
+    counts = [
+        "%s=%d" % (status, sum(1 for row in latest.values() if row.get("status") == status)) for status in _STATUSES
+    ]
     lines = [
         "== run %s ==" % run_id,
         "state: %s" % _state_status(run_dir / "state.json"),
@@ -390,10 +390,10 @@ def build_feedback(
     site,
     *,
     runs_root: Path,
-    run_id: Optional[str] = None,
-    tool_versions: Optional[Dict[str, str]] = None,
+    run_id: str | None = None,
+    tool_versions: dict[str, str] | None = None,
     probe_text: str = "",
-    check_outputs: Optional[Dict[str, str]] = None,
+    check_outputs: dict[str, str] | None = None,
     max_log_chars: int = 2000,
     include_logs: bool = False,
 ) -> str:

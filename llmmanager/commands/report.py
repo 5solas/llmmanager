@@ -5,13 +5,12 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
-from typing import Optional
 
 from llmmanager import report, runstate, wiring
 from llmmanager.cli import EXIT_OK, add_site_argument, site_from_args
 
 
-def _select_run(runs_dir: Path, run_id: Optional[str]) -> Optional[runstate.RunDir]:
+def _select_run(runs_dir: Path, run_id: str | None) -> runstate.RunDir | None:
     if run_id is not None:
         return wiring.find_run(runs_dir, run_id)
     return runstate.latest_run(runs_dir)

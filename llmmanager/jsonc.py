@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
-from typing import Any, List, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 
 def _strip_comments(text: str) -> str:
     """Remove // and /* */ comments outside JSON string literals."""
-    output: List[str] = []
+    output: list[str] = []
     index = 0
     length = len(text)
     in_string = False
@@ -64,7 +65,7 @@ def _strip_comments(text: str) -> str:
 
 def _strip_trailing_commas(text: str) -> str:
     """Remove trailing commas before '}' or ']' outside JSON string literals."""
-    output: List[str] = []
+    output: list[str] = []
     index = 0
     length = len(text)
     in_string = False
@@ -120,7 +121,7 @@ def loads(text: str) -> Any:
 def dumps(obj: Any, header_lines: Sequence[str] = ()) -> str:
     """Format an object as indented JSON preceded by optional '// ' header comment lines."""
     body = json.dumps(obj, indent=2, ensure_ascii=False)
-    prefix_lines: List[str] = []
+    prefix_lines: list[str] = []
     for raw_line in header_lines:
         split_lines = str(raw_line).splitlines() or [""]
         for line in split_lines:
@@ -130,10 +131,10 @@ def dumps(obj: Any, header_lines: Sequence[str] = ()) -> str:
     return body + "\n"
 
 
-def extract_header_lines(text: str) -> List[str]:
+def extract_header_lines(text: str) -> list[str]:
     """Extract leading '//' comment lines from JSONC text without their '// ' prefix."""
     cleaned = text[1:] if text.startswith("\ufeff") else text
-    headers: List[str] = []
+    headers: list[str] = []
     for line in cleaned.splitlines():
         if line.startswith("// "):
             headers.append(line[3:])

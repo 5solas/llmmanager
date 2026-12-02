@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import argparse
 import sys
-from typing import Mapping, Optional, TextIO
+from collections.abc import Mapping
+from typing import TextIO
 
 from llmmanager.cli import EXIT_OK, add_site_argument, site_from_args
 from llmmanager.errors import InstallError
@@ -31,9 +32,9 @@ def execute_restore(
     site: Site,
     *,
     list_only: bool = False,
-    backup_name: Optional[str] = None,
-    env: Optional[Mapping[str, str]] = None,
-    out: Optional[TextIO] = None,
+    backup_name: str | None = None,
+    env: Mapping[str, str] | None = None,
+    out: TextIO | None = None,
 ) -> int:
     """List available backups or restore the named (or latest) backup, saving the current files first."""
     stream = sys.stdout if out is None else out

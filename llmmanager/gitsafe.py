@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import os
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
 
 from llmmanager import proc
 from llmmanager.contracts import ProcResult
@@ -22,7 +22,7 @@ GIT_TIMEOUT_S = 600
 _KEY_ACCEPTED = "llmmanager-accepted"  # the last commit llmmanager itself accepted on the run branch
 _KEY_ORIGINAL = "llmmanager-original"  # "branch <name>" or "commit <hash>": where the run started
 
-_BASE_GIT_OPTIONS: Tuple[str, ...] = (
+_BASE_GIT_OPTIONS: tuple[str, ...] = (
     "-c",
     "core.quotepath=off",
     "-c",
@@ -40,7 +40,7 @@ _BASE_GIT_OPTIONS: Tuple[str, ...] = (
 )
 
 
-def _git_env(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+def _git_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     """The settings every git command gets on top of the current environment."""
     env = {"LC_MESSAGES": "C", "LANGUAGE": "C", "GIT_TERMINAL_PROMPT": "0"}
     if extra:
@@ -48,7 +48,7 @@ def _git_env(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     return env
 
 
-def _git(args: Sequence[str], cwd: Path, env: Optional[Dict[str, str]] = None) -> ProcResult:
+def _git(args: Sequence[str], cwd: Path, env: dict[str, str] | None = None) -> ProcResult:
     """Run one git command with the time limit.
 
     It goes through ``proc.run``: at the limit the whole process tree is killed (the hook, not
@@ -70,7 +70,7 @@ def _refusal(result: ProcResult, fallback: str) -> str:
     return "git refused repository: %s" % (" ".join(detail.splitlines()[0].split()) if detail else fallback)
 
 
-def _inspect_repo(workdir: Path) -> Tuple[Optional[Path], str, bool]:
+def _inspect_repo(workdir: Path) -> tuple[Path | None, str, bool]:
     """Inspect ``workdir`` and return ``(toplevel, unusable_reason, is_fatal_refusal)``."""
     if not workdir.is_dir():
         return None, "", False
@@ -117,18 +117,18 @@ class GitWorkspace:
 
     def __init__(self, workdir: Path) -> None:
         self.workdir = Path(workdir)
-        self._toplevel: Optional[Path] = None
-        self._original_ref: Optional[str] = None
+        self._toplevel: Path | None = None
+        self._original_ref: str | None = None
         self._original_is_branch: bool = False
         self._started_branch: str = ""
-        self._worktree_branches: Dict[Path, str] = {}
+        self._worktree_branches: dict[Path, str] = {}
 
     def _run(
         self,
         args: Sequence[str],
         *,
         check: bool = True,
-        env: Optional[Dict[str, str]] = None,
+        env: dict[str, str] | None = None,
     ) -> ProcResult:
         """Run git at ``toplevel()``. A command that cannot start or hits the time limit always raises."""
         process = _git(args, self.toplevel(), env)
@@ -198,9 +198,7 @@ class GitWorkspace:
         if not tracked:
             return
         holders = [
-            path
-            for path in relative_paths
-            if any(name == path or name.startswith(path + "/") for name in tracked)
+            path for path in relative_paths if any(name == path or name.startswith(path + "/") for name in tracked)
         ]
         remedy = " ".join('"%s"' % path if " " in path else path for path in holders or relative_paths)
         raise GitError(
@@ -215,7 +213,7 @@ class GitWorkspace:
         Raises ``GitError``, before anything is written, when git tracks a file at or below one of them.
         """
         root = self.toplevel()
-        inside: List[Tuple[str, bool]] = []  # (path relative to the root, is a folder)
+        inside: list[tuple[str, bool]] = []  # (path relative to the root, is a folder)
         normalized_root = os.path.normcase(str(root))
         for item in paths:
             resolved = Path(item).resolve()
@@ -243,7 +241,7 @@ class GitWorkspace:
             existing_text = exclude_path.read_text(encoding="utf-8", errors="replace")
         existing_entries = set(line.strip() for line in existing_text.splitlines() if line.strip())
 
-        new_entries: List[str] = []
+        new_entries: list[str] = []
         for posix_rel, is_folder in inside:
             entry = "/" + posix_rel + ("/" if is_folder else "")
             if entry not in existing_entries:
@@ -262,7 +260,7 @@ class GitWorkspace:
         process = self._run(["status", "--porcelain", "--untracked-files=all"])
         return process.stdout.strip() == ""
 
-    def _symbolic_branch(self) -> Optional[str]:
+    def _symbolic_branch(self) -> str | None:
         symbolic = self._run(["symbolic-ref", "-q", "HEAD"], check=False)
         if symbolic.returncode == 0:
             ref = symbolic.stdout.strip()
@@ -286,20 +284,18 @@ class GitWorkspace:
     def _require_run_branch(self, action: str) -> str:
         branch = self.current_branch()
         if not branch.startswith(RUN_BRANCH_PREFIX):
-            raise GitError(
-                "refusing to %s on branch %r (must start with %r)" % (action, branch, RUN_BRANCH_PREFIX)
-            )
+            raise GitError("refusing to %s on branch %r (must start with %r)" % (action, branch, RUN_BRANCH_PREFIX))
         return branch
 
     def _config_value(self, key: str) -> str:
         process = self._run(["config", "--get", key], check=False)
         return process.stdout.strip() if process.returncode == 0 else ""
 
-    def _untracked_nested_repos(self, env: Optional[Dict[str, str]] = None) -> List[str]:
+    def _untracked_nested_repos(self, env: dict[str, str] | None = None) -> list[str]:
         process = self._run(["ls-files", "--others", "--exclude-standard", "-z"], env=env)
         return [entry[:-1] for entry in process.stdout.split("\0") if entry.endswith("/")]
 
-    def _stage_all(self, env: Optional[Dict[str, str]] = None) -> None:
+    def _stage_all(self, env: dict[str, str] | None = None) -> None:
         # Exclude untracked nested git repositories so empty nested repos do not abort staging
         # and committed nested repos are not added as bare 160000 gitlinks.
         nested = self._untracked_nested_repos(env=env)
@@ -308,7 +304,7 @@ class GitWorkspace:
             command.append(":(exclude,literal)" + nested_path)
         self._run(command, env=env)
 
-    def start_run_branch(self, run_id: str, base: Optional[str] = None) -> str:
+    def start_run_branch(self, run_id: str, base: str | None = None) -> str:
         """Create or resume ``llmmanager/<run_id>`` and remember the starting branch or commit."""
         if not run_id:
             raise GitError("run_id must not be empty")
@@ -377,7 +373,7 @@ class GitWorkspace:
         staged = self._run(["diff", "--cached", "--name-only"])
         commit = ""
         if staged.stdout.strip():
-            command: List[str] = []
+            command: list[str] = []
             if not self._config_value("user.email"):
                 command.extend(["-c", "user.name=llmmanager", "-c", "user.email=llmmanager@localhost"])
             command.extend(["commit", "-m", message])
@@ -388,7 +384,7 @@ class GitWorkspace:
             self._set_note(branch, _KEY_ACCEPTED, commit or self.head_commit())
         return commit
 
-    def save_patch(self, dest: Path, base: Optional[str] = None) -> bool:
+    def save_patch(self, dest: Path, base: str | None = None) -> bool:
         """Write changes relative to ``base`` as a patch without touching the real index.
 
         Without ``base`` the patch is relative to the last accepted commit of the run branch (so it
@@ -455,7 +451,7 @@ class GitWorkspace:
             except GitError:
                 pass  # the run is back where it started; a note left behind only names that place again
 
-    def unmerged_run_branches(self) -> List[str]:
+    def unmerged_run_branches(self) -> list[str]:
         """List local ``llmmanager/*`` branches not merged into HEAD, excluding the current branch."""
         current = self.current_branch()
         process = self._run(
@@ -469,11 +465,7 @@ class GitWorkspace:
                 "--format=%(refname:short)",
             ]
         )
-        return [
-            line.strip()
-            for line in process.stdout.splitlines()
-            if line.strip() and line.strip() != current
-        ]
+        return [line.strip() for line in process.stdout.splitlines() if line.strip() and line.strip() != current]
 
     def add_worktree(self, path: Path, branch: str) -> Path:
         """Create a worktree at ``path`` on a new branch ``branch`` from the current commit."""
@@ -483,10 +475,10 @@ class GitWorkspace:
         self._worktree_branches[target] = branch
         return target
 
-    def _find_worktree_branch(self, target: Path) -> Optional[str]:
+    def _find_worktree_branch(self, target: Path) -> str | None:
         process = self._run(["worktree", "list", "--porcelain"])
         normalized_target = os.path.normcase(str(target))
-        current_path: Optional[str] = None
+        current_path: str | None = None
         for line in process.stdout.splitlines():
             if not line.strip():
                 current_path = None
@@ -503,7 +495,7 @@ class GitWorkspace:
         target = Path(path).resolve()
         tracked_branch = self._worktree_branches.pop(target, None)
         branch = tracked_branch if tracked_branch is not None else self._find_worktree_branch(target)
-        remove_error: Optional[GitError] = None
+        remove_error: GitError | None = None
         try:
             self._run(["worktree", "remove", "--force", str(target)])
         except GitError as exc:
@@ -528,7 +520,7 @@ class GitWorkspace:
         self._run(["apply", "--whitespace=nowarn", str(patch_path)])
 
 
-def git_for(workdir: Path) -> Optional[GitWorkspace]:
+def git_for(workdir: Path) -> GitWorkspace | None:
     """Return a ``GitWorkspace`` for ``workdir``, or None if git is missing, not a repo, or has no commits."""
     workspace = GitWorkspace(Path(workdir))
     return workspace if workspace.is_repo() else None

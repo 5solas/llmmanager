@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Mapping, Optional
 
 from llmmanager.site import FINGERPRINT_MARKER
 
@@ -20,7 +20,7 @@ class PreflightResult:
     message: str
 
 
-def check_installed(site, env: Optional[Mapping[str, str]] = None) -> PreflightResult:
+def check_installed(site, env: Mapping[str, str] | None = None) -> PreflightResult:
     """Compare the fingerprint stamped into the installed OpenCode config with the site file's."""
     path = site.path("opencode_config", env)
     try:

@@ -9,9 +9,10 @@ Python 3.9 compatible: annotations are strings (``from __future__``).
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence, Union
+from typing import Any, Protocol
 
 # --------------------------------------------------------------------------
 # Processes
@@ -22,8 +23,8 @@ from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence, Unio
 class ProcResult:
     """Outcome of one external command."""
 
-    argv: Union[List[str], str]
-    returncode: Optional[int]  # None when it timed out or could not start
+    argv: list[str] | str
+    returncode: int | None  # None when it timed out or could not start
     stdout: str
     stderr: str
     duration_s: float
@@ -40,13 +41,13 @@ class RunCommand(Protocol):
 
     def __call__(
         self,
-        cmd: Union[Sequence[str], str],
+        cmd: Sequence[str] | str,
         *,
-        cwd: Optional[Path] = None,
-        timeout: Optional[float] = None,
-        env: Optional[Dict[str, str]] = None,
+        cwd: Path | None = None,
+        timeout: float | None = None,
+        env: dict[str, str] | None = None,
         shell: bool = False,
-        input_text: Optional[str] = None,
+        input_text: str | None = None,
     ) -> ProcResult: ...
 
 
@@ -126,14 +127,14 @@ class Task:
     title: str
     goal: str
     context: str = ""
-    deliverables: List[str] = field(default_factory=list)
-    checks: List[str] = field(default_factory=list)
-    criteria: List[str] = field(default_factory=list)
-    depends: List[str] = field(default_factory=list)
-    workdir: Optional[Path] = None  # None: the directory `run` was started in
+    deliverables: list[str] = field(default_factory=list)
+    checks: list[str] = field(default_factory=list)
+    criteria: list[str] = field(default_factory=list)
+    depends: list[str] = field(default_factory=list)
+    workdir: Path | None = None  # None: the directory `run` was started in
     strategy: str = STRATEGY_SINGLE
-    options: Dict[str, str] = field(default_factory=dict)  # candidates, rounds, samples, pick
-    path: Optional[Path] = None  # file it was parsed from
+    options: dict[str, str] = field(default_factory=dict)  # candidates, rounds, samples, pick
+    path: Path | None = None  # file it was parsed from
     raw: str = ""
 
 
@@ -148,13 +149,13 @@ class CheckItem:
 
 @dataclass
 class CheckReport:
-    items: List[CheckItem] = field(default_factory=list)
+    items: list[CheckItem] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
         return all(item.ok for item in self.items)
 
-    def failures(self) -> List[CheckItem]:
+    def failures(self) -> list[CheckItem]:
         return [item for item in self.items if not item.ok]
 
     def summary(self, max_chars: int = 4000) -> str:
@@ -166,7 +167,7 @@ class CheckReport:
         """
         failing = [item for item in self.items if not item.ok and item.detail]
         budget = max(200, max_chars // len(failing)) if failing else 0
-        lines: List[str] = []
+        lines: list[str] = []
         for item in self.items:
             mark = "PASS" if item.ok else "FAIL"
             lines.append("[%s] %s: %s" % (mark, item.kind, item.target))
@@ -193,10 +194,10 @@ class EngineResult:
     text: str  # best-effort final assistant text
     raw_stdout: str = ""
     raw_stderr: str = ""
-    returncode: Optional[int] = None
+    returncode: int | None = None
     timed_out: bool = False
     duration_s: float = 0.0
-    argv: List[str] = field(default_factory=list)
+    argv: list[str] = field(default_factory=list)
     error: str = ""
 
 
@@ -217,7 +218,7 @@ class EngineProtocol(Protocol):
         prompt: str,  # full brief text
         workdir: Path,
         timeout_s: int,
-        log_dir: Optional[Path] = None,
+        log_dir: Path | None = None,
         variant: str = "",
     ) -> EngineResult: ...
 
@@ -225,7 +226,7 @@ class EngineProtocol(Protocol):
 @dataclass
 class Verdict:
     passed: bool
-    reasons: List[str] = field(default_factory=list)
+    reasons: list[str] = field(default_factory=list)
     raw: str = ""
     well_formed: bool = True  # False: no VERDICT line was found
 
@@ -266,7 +267,7 @@ class GitWorkspaceProtocol(Protocol):
 
     def current_branch(self) -> str: ...
 
-    def start_run_branch(self, run_id: str, base: Optional[str] = None) -> str:
+    def start_run_branch(self, run_id: str, base: str | None = None) -> str:
         """Create and check out ``llmmanager/<run_id>``; remember the original branch. Returns the branch name."""
         ...
 
@@ -283,7 +284,7 @@ class GitWorkspaceProtocol(Protocol):
         """Stage everything and commit. Returns the commit hash, or "" when there was nothing to commit."""
         ...
 
-    def save_patch(self, dest: Path, base: Optional[str] = None) -> bool:
+    def save_patch(self, dest: Path, base: str | None = None) -> bool:
         """Write changes as a patch. False (and no file) when there are none.
 
         Without ``base``: uncommitted changes, tracked and untracked.
@@ -301,7 +302,7 @@ class GitWorkspaceProtocol(Protocol):
         """Check out the branch that was current before ``start_run_branch``."""
         ...
 
-    def unmerged_run_branches(self) -> List[str]: ...
+    def unmerged_run_branches(self) -> list[str]: ...
 
     def add_worktree(self, path: Path, branch: str) -> Path:
         """Create a worktree at ``path`` on a new branch ``branch`` starting from the current commit."""
@@ -333,8 +334,8 @@ class AttemptRecord:
     model_alias: str
     mode: str = MODE_FRESH
     engine_ok: bool = False
-    checks_ok: Optional[bool] = None  # None: not run
-    review_ok: Optional[bool] = None  # None: not run
+    checks_ok: bool | None = None  # None: not run
+    review_ok: bool | None = None  # None: not run
     duration_s: float = 0.0
     failure: str = ""  # short reason when the attempt did not pass
 
@@ -344,15 +345,15 @@ class TaskResult:
     task_id: str
     status: str
     strategy: str = STRATEGY_SINGLE
-    attempts: List[AttemptRecord] = field(default_factory=list)
+    attempts: list[AttemptRecord] = field(default_factory=list)
     duration_s: float = 0.0
     reason: str = ""
     workdir: str = ""  # the work folder the task ran in
     branch: str = ""
     commit: str = ""
-    extra: Dict[str, Any] = field(default_factory=dict)  # strategy-specific (comparison path, vote tally ...)
+    extra: dict[str, Any] = field(default_factory=dict)  # strategy-specific (comparison path, vote tally ...)
 
-    def to_json(self) -> Dict[str, Any]:
+    def to_json(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -372,7 +373,7 @@ class RunContext:
     run_dir: Path
     checker: Callable[[Task, Path], CheckReport]
     reviewer: Callable[[Task, str, Path, Path], Verdict]
-    git_for: Callable[[Path], Optional[GitWorkspaceProtocol]]
+    git_for: Callable[[Path], GitWorkspaceProtocol | None]
     log: Callable[[str], None] = print
 
 

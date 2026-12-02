@@ -40,15 +40,16 @@ import os
 import re
 import sys
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any
 
 SCENARIO_ENV = "FAKE_AGENT_SCENARIO"
 _FILE_REFERENCE_RE = re.compile(r"Read the file\s+(.+?)\s+completely\b")
 
 
-def command(python: str = sys.executable) -> List[str]:
+def command(python: str = sys.executable) -> list[str]:
     """Return an engine command template invoking this fake agent script."""
     script_path = str(Path(__file__).resolve())
     return [
@@ -88,7 +89,7 @@ def _file_lock(lock_path: Path, timeout_s: float = 10.0) -> Iterator[None]:
             os.close(file_descriptor)
             acquired = True
             break
-        except (FileExistsError, PermissionError):
+        except FileExistsError, PermissionError:
             # On Windows, unlinking a lock file leaves a brief delete-pending
             # window where another process's O_CREAT|O_EXCL raises PermissionError.
             if time.monotonic() >= deadline:
@@ -104,7 +105,7 @@ def _file_lock(lock_path: Path, timeout_s: float = 10.0) -> Iterator[None]:
                 pass
 
 
-def _parse_cli_args(raw_args: List[str]) -> Dict[str, Any]:
+def _parse_cli_args(raw_args: list[str]) -> dict[str, Any]:
     args = list(raw_args)
     index = 0
     if index < len(args) and args[index] == "run":
@@ -114,7 +115,7 @@ def _parse_cli_args(raw_args: List[str]) -> Dict[str, Any]:
     model = ""
     output_format = "json"
     auto = False
-    positionals: List[str] = []
+    positionals: list[str] = []
 
     while index < len(args):
         token = args[index]
@@ -156,7 +157,7 @@ def _parse_cli_args(raw_args: List[str]) -> Dict[str, Any]:
     }
 
 
-def _extract_brief(prompt: str) -> Tuple[Optional[str], str]:
+def _extract_brief(prompt: str) -> tuple[str | None, str]:
     match = _FILE_REFERENCE_RE.search(prompt)
     if match:
         candidate = Path(match.group(1).strip())
@@ -190,7 +191,7 @@ def _next_step_index(scenario_path: Path, lock_path: Path) -> int:
         return current
 
 
-def _record_call(scenario_path: Path, lock_path: Path, record: Dict[str, Any]) -> None:
+def _record_call(scenario_path: Path, lock_path: Path, record: dict[str, Any]) -> None:
     calls_path = Path(str(scenario_path) + ".calls.jsonl")
     line = json.dumps(record, ensure_ascii=False) + "\n"
     with _file_lock(lock_path):
@@ -206,7 +207,7 @@ def _configure_stdio() -> None:
                 pass
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     """Run one scripted step of the fake agent and return its exit code."""
     _configure_stdio()
     raw_argv = sys.argv if argv is None else argv
@@ -250,9 +251,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     expected_agent = step.get("expect_agent")
     if expected_agent is not None and parsed["agent"] != expected_agent:
-        sys.stderr.write(
-            "fake_agent: expected agent %r, got %r\n" % (expected_agent, parsed["agent"])
-        )
+        sys.stderr.write("fake_agent: expected agent %r, got %r\n" % (expected_agent, parsed["agent"]))
         return 1
 
     sleep_seconds = step.get("sleep")

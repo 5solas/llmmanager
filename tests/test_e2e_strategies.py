@@ -11,8 +11,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any
 from unittest import mock
 
 from llmmanager import cli
@@ -43,7 +44,7 @@ def _git(repo: Path, *args: str) -> str:
     return proc.stdout
 
 
-def _init_repo(path: Path) -> Tuple[str, str]:
+def _init_repo(path: Path) -> tuple[str, str]:
     path.mkdir(parents=True, exist_ok=True)
     _git(path, "init", "-q")
     _git(path, "config", "user.name", "Test User")
@@ -67,7 +68,7 @@ def _chdir(path: Path) -> Iterator[None]:
         os.chdir(str(previous))
 
 
-def _read_calls(scenario_path: Path) -> List[Dict[str, Any]]:
+def _read_calls(scenario_path: Path) -> list[dict[str, Any]]:
     calls_file = Path(str(scenario_path) + ".calls.jsonl")
     if not calls_file.is_file():
         return []
@@ -85,7 +86,7 @@ class E2EStrategyTests(unittest.TestCase):
         self.harness_dir.mkdir()
         self.env = {HOME_ENV: str(self.home)}
 
-    def _setup_site(self, limits: Optional[Dict[str, Any]] = None) -> Path:
+    def _setup_site(self, limits: dict[str, Any] | None = None) -> Path:
         data = example_site_dict()
         data["engines"]["opencode"]["command"] = fake_agent.command(sys.executable)
         if limits:
@@ -96,10 +97,10 @@ class E2EStrategyTests(unittest.TestCase):
 
     def _run_cli(
         self,
-        argv: List[str],
-        scenario: List[Dict[str, Any]],
-        cwd: Optional[Path] = None,
-    ) -> Tuple[int, str, str, Path]:
+        argv: list[str],
+        scenario: list[dict[str, Any]],
+        cwd: Path | None = None,
+    ) -> tuple[int, str, str, Path]:
         scenario_path = self.root / ("scenario_%d.json" % len(list(self.root.glob("scenario_*.json"))))
         _write(scenario_path, json.dumps(scenario))
         env = dict(self.env)
@@ -272,7 +273,9 @@ class E2EStrategyTests(unittest.TestCase):
         # Only the run branch remains under llmmanager/* (candidate branches deleted), holding B's change.
         branch_line = [line for line in out.splitlines() if line.startswith("branch: ")][0]
         run_branch = branch_line.split("branch: ", 1)[1].strip()
-        remaining = [b.strip().lstrip("* ") for b in _git(repo, "branch", "--list", "llmmanager/*").splitlines() if b.strip()]
+        remaining = [
+            b.strip().lstrip("* ") for b in _git(repo, "branch", "--list", "llmmanager/*").splitlines() if b.strip()
+        ]
         self.assertEqual(remaining, [run_branch])
         self.assertEqual(_git(repo, "show", "%s:helper.txt" % run_branch).strip(), "sol-B")
 

@@ -5,9 +5,9 @@ Drafts are never executed: a human reads them and moves them to ``ready``.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
 
 from llmmanager import assets
 from llmmanager.contracts import AGENT_PLANNER, EngineProtocol, EngineResult, Task
@@ -21,8 +21,8 @@ PROMPT_ASSET = "prompts/plan.md"
 class PlanOutcome:
     """What one planner session wrote into the draft folder."""
 
-    created: List[Path]  # new or rewritten task files that parse
-    invalid: List[Tuple[Path, str]]  # new or rewritten files that do not, with the error text
+    created: list[Path]  # new or rewritten task files that parse
+    invalid: list[tuple[Path, str]]  # new or rewritten files that do not, with the error text
     engine_ok: bool
     message: str
 
@@ -38,11 +38,11 @@ def build_plan_prompt(request_text: str, draft_dir: Path, workdir: Path) -> str:
     )
 
 
-def _draft_files(draft: Path) -> List[Path]:
+def _draft_files(draft: Path) -> list[Path]:
     return sorted((path for path in draft.glob("*.md") if path.is_file()), key=lambda path: path.name)
 
 
-def _stamp(path: Path) -> Optional[Tuple[int, bytes]]:
+def _stamp(path: Path) -> tuple[int, bytes] | None:
     """Modification time and content of a draft; writing the file again changes at least one of them."""
     try:
         return path.stat().st_mtime_ns, path.read_bytes()
@@ -66,7 +66,7 @@ def plan_request(
     *,
     workdir: Path,
     log_dir: Path,
-    parse: Optional[Callable[[str, Path], Task]] = None,
+    parse: Callable[[str, Path], Task] | None = None,
 ) -> PlanOutcome:
     """Run the planner on ``request_text`` and check the task files it wrote into ``queue_root/draft``."""
     if parse is None:
@@ -76,7 +76,7 @@ def plan_request(
     queue = Queue(Path(queue_root))
     queue.ensure_dirs()  # a queue folder that cannot be created is a QueueError before the planner runs
     draft = queue.dir("draft")
-    before: Dict[str, Optional[Tuple[int, bytes]]] = {path.name: _stamp(path) for path in _draft_files(draft)}
+    before: dict[str, tuple[int, bytes] | None] = {path.name: _stamp(path) for path in _draft_files(draft)}
 
     alias = site.role_model("plan")
     timeout_s = site.limit("plan_timeout_s")
@@ -90,9 +90,9 @@ def plan_request(
         variant="think" if site.model(alias).thinking == THINKING_TOGGLE else "",
     )
 
-    created: List[Path] = []
-    invalid: List[Tuple[Path, str]] = []
-    rewritten: List[str] = []  # names that were in draft before and that the planner wrote again
+    created: list[Path] = []
+    invalid: list[tuple[Path, str]] = []
+    rewritten: list[str] = []  # names that were in draft before and that the planner wrote again
     for path in _draft_files(draft):
         if path.name in before:
             if _stamp(path) == before[path.name]:
@@ -105,7 +105,7 @@ def plan_request(
         else:
             created.append(path)
 
-    parts: List[str] = [] if result.ok else [_engine_failure(result, timeout_s)]
+    parts: list[str] = [] if result.ok else [_engine_failure(result, timeout_s)]
     if created or invalid:
         parts.append(
             "%d %s task file(s) in %s: %d valid, %d invalid"

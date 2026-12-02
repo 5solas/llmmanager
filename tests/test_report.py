@@ -168,7 +168,7 @@ class BuildReportTests(ReportCase):
     def test_results_cut_off_inside_a_multibyte_character_still_report_the_rest(self):
         self.run.append_result(TaskResult(task_id="t1", status=STATUS_FAILED, reason="테스트 실패"))
         with open(str(self.run.path / "results.jsonl"), "ab") as handle:
-            handle.write('{"task_id": "t2", "reason": "테스트 실패'.encode("utf-8")[:-1])
+            handle.write('{"task_id": "t2", "reason": "테스트 실패'.encode()[:-1])
         text = report.build_report(self.run)
         self.assertIn("- 전체: 1", text)
         self.assertIn("### t1 (실패)", text)
@@ -307,7 +307,9 @@ class MergeBranchTests(ReportCase):
         (repo / "web" / "src").mkdir(parents=True)
         (repo / "api").mkdir()
         for task_id, workdir in (("t1", repo / "api"), ("t2", repo / "web" / "src"), ("t3", repo)):
-            self.run.append_result(TaskResult(task_id=task_id, status=STATUS_PASSED, workdir=str(workdir), branch=BRANCH))
+            self.run.append_result(
+                TaskResult(task_id=task_id, status=STATUS_PASSED, workdir=str(workdir), branch=BRANCH)
+            )
         self.assertEqual(
             [line for line in self.section().splitlines() if line],
             ["- 저장소 `%s`: 브랜치 `%s`" % (repo, BRANCH)],
@@ -329,7 +331,9 @@ class MergeBranchTests(ReportCase):
 
     def test_the_last_result_of_a_task_decides_its_branch(self):
         repo = self.repository("one")
-        self.run.append_result(TaskResult(task_id="t1", status=STATUS_PASSED, workdir=str(repo), branch="llmmanager/old"))
+        self.run.append_result(
+            TaskResult(task_id="t1", status=STATUS_PASSED, workdir=str(repo), branch="llmmanager/old")
+        )
         self.run.append_result(TaskResult(task_id="t1", status=STATUS_PASSED, workdir=str(repo), branch=BRANCH))
         self.assertNotIn("llmmanager/old", self.section())
         self.assertIn(BRANCH, self.section())

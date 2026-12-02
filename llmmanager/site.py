@@ -12,9 +12,10 @@ import hashlib
 import json
 import os
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any
 
 from llmmanager.errors import SiteError
 
@@ -40,7 +41,7 @@ FINGERPRINT_MARKER = "llmmanager-fingerprint:"
 # Provider ids become config keys ("providers.<id>.base_url"), so no dots or spaces.
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
-DEFAULT_ROLES: Dict[str, str] = {
+DEFAULT_ROLES: dict[str, str] = {
     "plan": ALIAS_STRONG,
     "execute": ALIAS_STRONG,
     "review": ROLE_OPPOSITE,
@@ -51,7 +52,7 @@ DEFAULT_ROLES: Dict[str, str] = {
     "delegate": ALIAS_STRONG,
 }
 
-DEFAULT_LIMITS: Dict[str, Any] = {
+DEFAULT_LIMITS: dict[str, Any] = {
     "max_attempts": 3,
     "attempt_order": [ALIAS_STRONG, ALIAS_STRONG, ALIAS_FAST],
     "execute_timeout_s": 1800,
@@ -64,7 +65,7 @@ DEFAULT_LIMITS: Dict[str, Any] = {
     "hermes_delegation_max_iterations": 60,
 }
 
-DEFAULT_ENGINES: Dict[str, Any] = {
+DEFAULT_ENGINES: dict[str, Any] = {
     "opencode": {
         # {agent} {model} {prompt} {brief} are substituted per call.
         "command": [
@@ -86,7 +87,7 @@ DEFAULT_ENGINES: Dict[str, Any] = {
     }
 }
 
-DEFAULT_PATHS: Dict[str, str] = {
+DEFAULT_PATHS: dict[str, str] = {
     "opencode_dir": "~/.config/opencode",
     "opencode_config": "~/.config/opencode/opencode.jsonc",
     "hermes_dir": "~/.hermes",
@@ -96,14 +97,14 @@ DEFAULT_PATHS: Dict[str, str] = {
 }
 
 
-def home_dir(env: Optional[Mapping[str, str]] = None) -> Path:
+def home_dir(env: Mapping[str, str] | None = None) -> Path:
     """The directory "~" stands for. ``LLMMANAGER_HOME`` overrides the real home."""
     env = os.environ if env is None else env
     override = env.get(HOME_ENV)
     return Path(override) if override else Path.home()
 
 
-def expand_path(value: str, env: Optional[Mapping[str, str]] = None) -> Path:
+def expand_path(value: str, env: Mapping[str, str] | None = None) -> Path:
     """Expand a leading "~" using :func:`home_dir`. Other paths are returned as given."""
     if value == "~":
         return home_dir(env)
@@ -124,10 +125,10 @@ class ModelSpec:
     image_input: bool = False
     thinking: str = THINKING_NONE
     family: str = "other"  # "nemotron" | "gemma" | "other"
-    sampling: Dict[str, Any] = field(default_factory=dict)
+    sampling: dict[str, Any] = field(default_factory=dict)
     display_name: str = ""
 
-    def api_key(self, env: Optional[Mapping[str, str]] = None) -> str:
+    def api_key(self, env: Mapping[str, str] | None = None) -> str:
         """The key from the environment, or "" when none is configured or set."""
         env = os.environ if env is None else env
         return env.get(self.api_key_env, "") if self.api_key_env else ""
@@ -140,21 +141,21 @@ class Provider:
     id: str
     base_url: str
     api_key_env: str
-    models: List[ModelSpec] = field(default_factory=list)
+    models: list[ModelSpec] = field(default_factory=list)
 
 
 @dataclass
 class Site:
-    models: Dict[str, ModelSpec]
-    roles: Dict[str, str]
-    limits: Dict[str, Any]
-    engines: Dict[str, Any]
-    paths: Dict[str, str]
+    models: dict[str, ModelSpec]
+    roles: dict[str, str]
+    limits: dict[str, Any]
+    engines: dict[str, Any]
+    paths: dict[str, str]
     queue_dir: str = "queue"
     runs_dir: str = "runs"
-    omo_refs: Dict[str, str] = field(default_factory=dict)
+    omo_refs: dict[str, str] = field(default_factory=dict)
     version: int = SITE_VERSION
-    raw: Dict[str, Any] = field(default_factory=dict)
+    raw: dict[str, Any] = field(default_factory=dict)
 
     # ---- models -----------------------------------------------------------
 
@@ -169,7 +170,7 @@ class Site:
         self.model(alias)
         return ALIAS_FAST if alias == ALIAS_STRONG else ALIAS_STRONG
 
-    def role_model(self, role: str, worked_by: Optional[str] = None) -> str:
+    def role_model(self, role: str, worked_by: str | None = None) -> str:
         """Resolve a role to a model alias.
 
         ``worked_by`` is required when the role is configured as "opposite"
@@ -188,10 +189,10 @@ class Site:
             return ALIAS_FAST if fast.context >= strong.context else ALIAS_STRONG
         return value
 
-    def providers(self) -> List[Provider]:
+    def providers(self) -> list[Provider]:
         """Group models by provider id, in strong-then-fast order."""
-        result: List[Provider] = []
-        by_id: Dict[str, Provider] = {}
+        result: list[Provider] = []
+        by_id: dict[str, Provider] = {}
         for alias in ALIASES:
             spec = self.models[alias]
             provider = by_id.get(spec.provider_id)
@@ -221,7 +222,7 @@ class Site:
         except KeyError:
             raise SiteError("unknown limit: %r" % (name,))
 
-    def attempt_order(self) -> List[str]:
+    def attempt_order(self) -> list[str]:
         """Model alias per attempt, exactly ``max_attempts`` long (last entry repeats)."""
         order = list(self.limits["attempt_order"])
         count = int(self.limits["max_attempts"])
@@ -229,7 +230,7 @@ class Site:
             order.append(order[-1])
         return order[:count]
 
-    def path(self, name: str, env: Optional[Mapping[str, str]] = None) -> Path:
+    def path(self, name: str, env: Mapping[str, str] | None = None) -> Path:
         try:
             return expand_path(self.paths[name], env)
         except KeyError:
@@ -252,7 +253,7 @@ class Site:
 # --------------------------------------------------------------------------
 
 
-def _merged(defaults: Mapping[str, Any], given: Any, where: str, problems: List[str]) -> Dict[str, Any]:
+def _merged(defaults: Mapping[str, Any], given: Any, where: str, problems: list[str]) -> dict[str, Any]:
     result = copy.deepcopy(dict(defaults))
     if given is None:
         return result
@@ -263,7 +264,7 @@ def _merged(defaults: Mapping[str, Any], given: Any, where: str, problems: List[
     return result
 
 
-def _parse_model(alias: str, data: Any, problems: List[str]) -> Optional[ModelSpec]:
+def _parse_model(alias: str, data: Any, problems: list[str]) -> ModelSpec | None:
     where = "models.%s" % alias
     if not isinstance(data, dict):
         problems.append("%s is required and must be an object" % where)
@@ -316,7 +317,7 @@ def site_from_dict(data: Any) -> Site:
     """Build a :class:`Site`, filling defaults. Raises :class:`SiteError` listing every problem."""
     if not isinstance(data, dict):
         raise SiteError("the site file must contain a JSON object")
-    problems: List[str] = []
+    problems: list[str] = []
 
     version = data.get("version", SITE_VERSION)
     if not isinstance(version, int) or isinstance(version, bool) or version < 1:
@@ -327,7 +328,7 @@ def site_from_dict(data: Any) -> Site:
         )
 
     models_data = data.get("models")
-    models: Dict[str, ModelSpec] = {}
+    models: dict[str, ModelSpec] = {}
     if not isinstance(models_data, dict):
         problems.append("models is required and must be an object with 'strong' and 'fast'")
     else:
@@ -396,7 +397,7 @@ def site_from_dict(data: Any) -> Site:
             problems.append("paths.%s must be a non-empty string" % name)
 
     omo = data.get("omo", {})
-    omo_refs: Dict[str, str] = {}
+    omo_refs: dict[str, str] = {}
     if not isinstance(omo, dict):
         problems.append("omo must be an object")
     else:
@@ -433,9 +434,7 @@ def load_site(path: Any = DEFAULT_SITE_PATH) -> Site:
     try:
         text = file.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
-        raise SiteError(
-            "site file not found: %s (copy site.example.json to site.json and fill it in)" % file
-        )
+        raise SiteError("site file not found: %s (copy site.example.json to site.json and fill it in)" % file)
     except OSError as exc:
         raise SiteError("cannot read site file %s: %s" % (file, exc))
     try:

@@ -8,7 +8,6 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from typing import List
 from unittest import mock
 
 from llmmanager import gitsafe, runstate, wiring
@@ -75,7 +74,7 @@ class WiringTests(unittest.TestCase):
 
     def test_build_context_wires_real_collaborators(self) -> None:
         site = make_site({"limits": {"check_timeout_s": 42}})
-        logs: List[str] = []
+        logs: list[str] = []
         run_dir = self.root / "runs" / "20261130-010000"
         ctx = wiring.build_context(site, run_dir, "20261130-010000", log=logs.append)
 
@@ -119,7 +118,7 @@ class WiringTests(unittest.TestCase):
         plain = self.root / "plain_dir"
         plain.mkdir()
 
-        logs: List[str] = []
+        logs: list[str] = []
         wiring.prepare_repositories(
             [sub_a, sub_b, unborn, unborn, broken, plain],
             queue_dir,
