@@ -15,7 +15,7 @@ import pkgutil
 import sys
 from pathlib import Path
 
-from llmmanager import __version__
+from llmmanager import __version__, invocation
 from llmmanager.errors import LlmManagerError, SiteError
 from llmmanager.site import DEFAULT_SITE_PATH, SITE_ENV, Site, expand_path, load_site
 
@@ -24,7 +24,7 @@ EXIT_FAILED = 1  # the command ran and reports a failure (e.g. tasks failed)
 EXIT_USAGE = 2  # bad input: site file, arguments, environment
 
 # The folder that holds the ``llmmanager`` package: the checkout, where the user keeps site.json.
-TOOL_DIR = Path(__file__).resolve().parent.parent
+TOOL_DIR = invocation.TOOL_DIR
 
 
 def add_site_argument(parser: argparse.ArgumentParser) -> None:

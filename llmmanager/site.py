@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from llmmanager.errors import SiteError
+from llmmanager.invocation import DEFAULT_INVOCATION
 
 SITE_VERSION = 1
 DEFAULT_SITE_PATH = "site.json"
@@ -156,6 +157,8 @@ class Site:
     omo_refs: dict[str, str] = field(default_factory=dict)
     version: int = SITE_VERSION
     raw: dict[str, Any] = field(default_factory=dict)
+    invocation: list[str] = field(default_factory=lambda: list(DEFAULT_INVOCATION))
+    uv_path: str | None = None
 
     # ---- models -----------------------------------------------------------
 
@@ -242,7 +245,10 @@ class Site:
     def fingerprint(self) -> str:
         """Stable id of this site file's content; stamped into generated files."""
         canonical = json.dumps(self.raw, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+        from llmmanager.invocation import GENERATOR_VERSION, invocation_text
+
+        material = "%s\0%s\0%s" % (canonical, invocation_text(self), GENERATOR_VERSION)
+        return hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
 
     def fingerprint_line(self) -> str:
         return "%s %s" % (FINGERPRINT_MARKER, self.fingerprint)
