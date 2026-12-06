@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
+import importlib.util
+import io
 import re
 import runpy
 import subprocess
@@ -137,6 +140,47 @@ class OfflineBundleTest(unittest.TestCase):
             )
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("--only-binary=:all:", done.stdout)
+
+
+class OfflineBundleRealRunTest(unittest.TestCase):
+    def _main(self, which):
+        spec = importlib.util.spec_from_file_location("make_offline_bundle", SCRIPT)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_downloads_run_through_uvx(self) -> None:
+        module = self._main(None)
+        calls: list[list[str]] = []
+
+        def fake_run(command, **kwargs):
+            calls.append(list(command))
+            return subprocess.CompletedProcess(command, 0, stdout=b"httpx==1.0 ; sys_platform == 'win32'\n")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                mock.patch.object(module.shutil, "which", side_effect=lambda n: "/opt/uv/uvx" if n == "uvx" else None),
+                mock.patch.object(module.subprocess, "run", side_effect=fake_run),
+                mock.patch("builtins.print"),
+            ):
+                self.assertEqual(module.main(["--out", tmp]), 0)
+        downloads = [c for c in calls if "download" in c]
+        self.assertTrue(downloads)
+        for command in downloads:
+            self.assertEqual(command[:3], ["/opt/uv/uvx", "pip", "download"])
+
+    def test_missing_uvx_is_a_korean_error(self) -> None:
+        module = self._main(None)
+        err = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                mock.patch.object(module.shutil, "which", return_value=None),
+                mock.patch.object(module.subprocess, "run", side_effect=AssertionError("must not run")),
+                contextlib.redirect_stderr(err),
+            ):
+                self.assertEqual(module.main(["--out", tmp]), 2)
+        self.assertIn("uvx", err.getvalue())
 
 
 class DocsLegacyTest(unittest.TestCase):

@@ -46,12 +46,12 @@ uv run --project <도구 폴더> --frozen llmmanager
 uv run --frozen python scripts/make-offline-bundle.py --out bundle
 ```
 
-`--dry-run`을 주면 실행할 명령만 출력합니다. 이 스크립트(`make-offline-bundle`)는 `uv export --frozen`으로 요구 목록을 뽑고, `--platform win_amd64`와 `--platform manylinux2014_x86_64`(`--aarch64`를 주면 aarch64도), `--python-version 3.14`, `--only-binary=:all:`로 `bundle/wheels/`에 휠을 받습니다. 프로젝트를 설치할 때 필요한 빌드 백엔드 `setuptools`도 함께 받습니다. 이 스크립트는 `pip`가 있는 Python이 필요합니다.
+`--dry-run`을 주면 실행할 명령만 출력합니다. 이 스크립트(`make-offline-bundle`)는 `uv export --frozen`으로 요구 목록을 뽑고, `--platform win_amd64`와 `--platform manylinux2014_x86_64`(`--aarch64`를 주면 aarch64도), `--python-version 3.14`, `--only-binary=:all:`로 `bundle/wheels/`에 휠을 받습니다. 프로젝트를 설치할 때 필요한 빌드 백엔드 `setuptools`도 함께 받습니다. 내려받기는 `uvx pip download`로 하므로 uv와 같은 곳에 `uvx`가 있어야 합니다.
 
-사내에서는 아래 두 방법 중 되는 것을 씁니다. 어느 쪽이든 네트워크를 끈 상태로 직접 시험한 뒤 쓰세요. [사내 확인]
+사내에서는 **uv 캐시 방식을 기본**으로 씁니다. 네트워크를 끈 상태로 직접 시험한 뒤 쓰세요. [사내 확인]
 
-- **uv 캐시(더 확실함)**: 같은 OS의 인터넷 되는 PC에서 `uv sync --frozen`으로 채운 캐시 폴더(`UV_CACHE_DIR`)를 통째로 가져가 사내에서 `UV_CACHE_DIR`로 지정하고 `uv sync --frozen --offline`을 실행합니다.
-- **휠 묶음**: `bundle/wheels/`를 가져가 `uv sync --frozen --offline --find-links bundle/wheels`를 시도합니다. `--frozen`이 `--find-links`를 받아들이는지는 사내에서 확인해야 합니다.
+- **uv 캐시(기본)**: 사내와 같은 OS·아키텍처의 인터넷 되는 PC에서 `UV_CACHE_DIR`을 정해 두고 `uv sync --frozen`으로 캐시를 채웁니다. 그 폴더를 통째로 가져가 사내에서 같은 `UV_CACHE_DIR`로 지정하고 `uv sync --frozen --offline`을 실행합니다.
+- **휠 묶음(실험적, [사내 확인])**: `bundle/wheels/`를 가져가 `uv sync --frozen --offline --find-links bundle/wheels`를 시도해 볼 수 있습니다. 다만 `--frozen`은 잠금 파일에 적힌 레지스트리 주소를 쓰므로 `--find-links`가 무시될 가능성이 큽니다. 되는지 확인되기 전에는 이 방법에 의존하지 마세요.
 
 uv 실행 파일과 Python 3.14도 사내에 없을 수 있습니다. uv 단일 실행 파일과 `uv python install 3.14`로 받은 uv 관리 Python 폴더를 함께 가져갑니다. 3.14가 없는데 오프라인이면 uv가 내려받으려다 실패하므로 `UV_PYTHON_DOWNLOADS=never`를 설정해 원인을 바로 보이게 합니다.
 

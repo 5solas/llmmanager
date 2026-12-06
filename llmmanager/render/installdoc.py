@@ -103,10 +103,13 @@ def _before_use(site: Site) -> list[str]:
         "그때는 공백이 없는 경로에 uv를 두고 `uv_path`를 그 경로로 바꿉니다.",
         "- 인터넷이 막힌 사내에서는 3.14가 미리 설치되어 있어야 합니다. 없으면 uv가 내려받으려다 실패하므로 `UV_PYTHON_DOWNLOADS=never`를 설정해 "
         "원인을 바로 보고, 3.14나 uv 관리 Python을 함께 가져갑니다. 3.14가 있으면 `uv python pin 3.14`로 고정할 수도 있습니다.",
-        "- 의존성 패키지(httpx, starlette, uvicorn)와 setuptools는 오프라인 묶음으로 가져갑니다. 인터넷이 되는 곳에서 "
-        "`uv run --frozen python scripts/make-offline-bundle.py --out bundle`로 만들고, "
-        "같은 OS에서 채운 uv 캐시를 가져가 `UV_CACHE_DIR`로 지정한 뒤 `uv sync --frozen --offline`을 실행하는 방법이 더 확실합니다. "
-        "[%s] 두 방법의 자세한 절차는 `docs/usage-ko.md`의 오프라인 설치를 보세요." % _NEEDS_CHECK,
+        "- 의존성 패키지(httpx, starlette, uvicorn)와 setuptools는 오프라인 설치용으로 미리 가져갑니다. 기본 방법은 uv 캐시입니다. "
+        "사내와 같은 OS·아키텍처의 인터넷 되는 PC에서 `UV_CACHE_DIR`을 정해 `uv sync --frozen`으로 캐시를 채우고, "
+        "그 폴더를 가져가 같은 `UV_CACHE_DIR`로 지정한 뒤 `uv sync --frozen --offline`을 실행합니다. [%s]"
+        % _NEEDS_CHECK,
+        "- 실험적 방법([%s]): `uv run --frozen python scripts/make-offline-bundle.py --out bundle`로 두 플랫폼 휠 묶음을 만들어 "
+        "`--find-links`로 쓰는 방법입니다. `--frozen`은 잠금 파일의 레지스트리 주소를 쓰므로 `--find-links`가 무시될 수 있어 확인 전에는 의존하지 마세요. "
+        "자세한 절차는 `docs/usage-ko.md`의 오프라인 설치를 보세요." % _NEEDS_CHECK,
         "",
         "### 확인과 사이트 파일 위치",
         "",
@@ -181,6 +184,8 @@ def _proxy_section(site: Site) -> list[str]:
         "[Install]",
         "WantedBy=default.target",
         "```",
+        "",
+        "`ExecStart`의 uv는 절대 경로여야 합니다. PATH 탐색이 실패해 호출 문자열이 맨 `uv`로 적혀 있다면 `site.json`의 `uv_path`를 설정하고 `render`를 다시 실행하세요.",
         "",
         "`systemctl --user enable --now llmm-proxy`로 켭니다.",
         "Windows 작업 스케줄러에서는 로그온 때 `%s proxy`를 실행하는 작업을 만듭니다." % llmm,
@@ -291,7 +296,8 @@ def _rollback(site: Site) -> list[str]:
         '$env:LLMM_ALLOW_NO_VENV = "1"',
         "```",
         "",
-        "그다음 도구 폴더(`%s`)에서 3.14 이상의 Python으로 실행합니다." % TOOL_DIR.as_posix(),
+        "그다음 도구 폴더(`%s`)에서 Python 3.14 인터프리터로 실행합니다. 아래 명령의 `python`은 그 인터프리터 이름입니다(Linux에서는 보통 `python3`)."
+        % TOOL_DIR.as_posix(),
         "",
         "```",
         ROLLBACK_NO_VENV_COMMAND,
