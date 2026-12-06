@@ -17,6 +17,16 @@ PAYLOAD_MARKERS: tuple[str, ...] = (
     "<system-reminder>",
 )
 
+# "<file" matches only the tag forms "<file>" and "<file ..."; "<filename>" is ordinary prose.
+_PAYLOAD_RE = re.compile(
+    "|".join(r"<file[ >]" if marker == "<file" else re.escape(marker) for marker in PAYLOAD_MARKERS)
+)
+# Marker blocks that may span blank lines: opening pattern -> closing tag.
+_SPANNING_TAGS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"<system-reminder>"), "</system-reminder>"),
+    (re.compile(r"<file[ >]"), "</file>"),
+)
+
 _FENCE_OPEN_RE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})([^\r\n]*)$")
 _LINE_NUMBER_RE = re.compile(r"^[ \t]*\d+[\t|:→]")
 _STRUCTURED_KEYS: tuple[str, ...] = (
@@ -133,9 +143,20 @@ def _has_line_numbered_block(text: str) -> bool:
 
 
 def _is_payload_text(text: str) -> bool:
-    if any(marker in text for marker in PAYLOAD_MARKERS):
+    if _PAYLOAD_RE.search(text) is not None:
         return True
     return _has_line_numbered_block(text)
+
+
+def _unclosed_tag_end(text: str) -> str | None:
+    """Return the closing tag still awaited after ``text``, or None when every opened tag is closed."""
+    for opener, closer in _SPANNING_TAGS:
+        last_open = None
+        for match in opener.finditer(text):
+            last_open = match
+        if last_open is not None and closer not in text[last_open.end() :]:
+            return closer
+    return None
 
 
 def _iter_lines(text: str) -> list[tuple[int, int, str]]:
@@ -200,12 +221,27 @@ def _split_blocks(text: str) -> list[tuple[str, list[tuple[int, int, str]]]]:
     return blocks
 
 
-def _plan_text_spans(text: str, min_share: float) -> list[tuple[int, int]]:
+def _plan_text_spans(text: str, min_share: float) -> tuple[list[tuple[int, int]], bool]:
+    """Return translatable spans plus whether any payload paragraph was skipped."""
     units: list[tuple[bool, int, int]] = []
+    skipped = False
+    awaiting_close: str | None = None
 
     for kind, block_lines in _split_blocks(text):
         block_start = block_lines[0][0]
         block_end = block_lines[-1][1]
+        block_text = text[block_start:block_end]
+        if awaiting_close is not None:
+            skipped = True
+            units.append((False, block_start, block_end))
+            if awaiting_close in block_text:
+                awaiting_close = None
+            continue
+        if _is_payload_text(block_text):
+            skipped = True
+            units.append((False, block_start, block_end))
+            awaiting_close = _unclosed_tag_end(block_text)
+            continue
         if kind == "fence":
             units.append((False, block_start, block_end))
             continue
@@ -248,7 +284,7 @@ def _plan_text_spans(text: str, min_share: float) -> list[tuple[int, int]]:
             current_start = None
     if current_start is not None:
         merged.append((current_start, current_end))
-    return merged
+    return (merged, skipped)
 
 
 def plan_segments(body: dict[str, Any], min_share: float) -> SegmentPlan:
@@ -272,21 +308,20 @@ def plan_segments(body: dict[str, Any], min_share: float) -> SegmentPlan:
         msg_had_segment = False
 
         if isinstance(content, str):
-            if _is_payload_text(content):
-                parts_skipped_payload += 1
-            else:
-                for span_start, span_end in _plan_text_spans(content, min_share):
-                    segments.append(
-                        Segment(
-                            msg_index=msg_index,
-                            part_index=None,
-                            start=span_start,
-                            end=span_end,
-                            text=content[span_start:span_end],
-                            latest=is_latest,
-                        )
+            spans, skipped = _plan_text_spans(content, min_share)
+            parts_skipped_payload += int(skipped)
+            for span_start, span_end in spans:
+                segments.append(
+                    Segment(
+                        msg_index=msg_index,
+                        part_index=None,
+                        start=span_start,
+                        end=span_end,
+                        text=content[span_start:span_end],
+                        latest=is_latest,
                     )
-                    msg_had_segment = True
+                )
+                msg_had_segment = True
         elif isinstance(content, list):
             for part_index, part in enumerate(content):
                 if not (isinstance(part, Mapping) and part.get("type") == "text"):
@@ -294,10 +329,9 @@ def plan_segments(body: dict[str, Any], min_share: float) -> SegmentPlan:
                 text = part.get("text")
                 if not isinstance(text, str):
                     continue
-                if _is_payload_text(text):
-                    parts_skipped_payload += 1
-                    continue
-                for span_start, span_end in _plan_text_spans(text, min_share):
+                spans, skipped = _plan_text_spans(text, min_share)
+                parts_skipped_payload += int(skipped)
+                for span_start, span_end in spans:
                     segments.append(
                         Segment(
                             msg_index=msg_index,
@@ -392,7 +426,7 @@ def apply_translations(body: dict[str, Any], plan: SegmentPlan, translations: Ma
 
 def _instruction_present(messages: list[Any], text: str) -> bool:
     for message in messages:
-        if not isinstance(message, Mapping):
+        if not isinstance(message, Mapping) or message.get("role") not in ("system", "developer"):
             continue
         content = message.get("content")
         if isinstance(content, str) and text in content:

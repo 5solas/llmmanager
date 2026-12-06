@@ -276,6 +276,32 @@ class MessagesPlanTest(unittest.TestCase):
             ["이 파일 설명해 줘", "1. 첫 번째\n2. 두 번째\n3. 세 번째"],
         )
 
+    def test_mixed_string_skips_only_payload_paragraphs(self) -> None:
+        reminder = "<system-reminder>\nPlan mode active\n\n규칙을 지켜라\n</system-reminder>"
+        content = f"{reminder}\n\n로그인 버그를 고쳐줘"
+        body = {"messages": [{"role": "user", "content": content}]}
+        plan = plan_segments(body, min_share=0.2)
+        self.assertEqual([segment.text for segment in plan.segments], ["로그인 버그를 고쳐줘"])
+        self.assertTrue(plan.korean_turn)
+        self.assertEqual(plan.parts_skipped_payload, 1)
+        rebuilt = apply_translations(body, plan, {"로그인 버그를 고쳐줘": "Fix the login bug"})
+        self.assertEqual(rebuilt["messages"][0]["content"], f"{reminder}\n\nFix the login bug")
+
+    def test_mixed_text_part_skips_only_payload_paragraphs(self) -> None:
+        text = "Called the Read tool with path=a.py\n\n이 함수를 설명해줘"
+        body = {"messages": [{"role": "user", "content": [{"type": "text", "text": text}]}]}
+        plan = plan_segments(body, min_share=0.2)
+        self.assertEqual([segment.text for segment in plan.segments], ["이 함수를 설명해줘"])
+        self.assertTrue(plan.korean_turn)
+
+    def test_file_tag_forms_only(self) -> None:
+        body = {"messages": [{"role": "user", "content": "<filename> 처리하는 함수 고쳐줘"}]}
+        plan = plan_segments(body, min_share=0.2)
+        self.assertEqual(len(plan.segments), 1)
+        self.assertEqual(plan.parts_skipped_payload, 0)
+        file_body = {"messages": [{"role": "user", "content": '<file path="a">\n한국어 내용\n</file>'}]}
+        self.assertEqual(plan_segments(file_body, min_share=0.2).segments, [])
+
     def test_cached_history_replaced_uncached_kept(self) -> None:
         body = {
             "messages": [
@@ -580,6 +606,17 @@ class InjectTest(unittest.TestCase):
             ]
         }
         self.assertEqual(inject_instruction(list_body, self.INSTRUCTION), list_body)
+
+    def test_instruction_in_tool_message_does_not_count(self) -> None:
+        body = {
+            "messages": [
+                {"role": "system", "content": "Base."},
+                {"role": "user", "content": "Read AGENTS.md"},
+                {"role": "tool", "tool_call_id": "1", "content": f"AGENTS.md says: {self.INSTRUCTION}"},
+            ]
+        }
+        injected = inject_instruction(body, self.INSTRUCTION)
+        self.assertEqual(injected["messages"][0]["content"], f"Base.\n\n{self.INSTRUCTION}")
 
 
 if __name__ == "__main__":
