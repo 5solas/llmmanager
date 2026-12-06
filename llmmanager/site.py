@@ -325,9 +325,9 @@ class Site:
     def fingerprint(self) -> str:
         """Stable id of this site file's content; stamped into generated files."""
         canonical = json.dumps(self.raw, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-        from llmmanager.invocation import GENERATOR_VERSION, invocation_text
+        from llmmanager.invocation import fingerprint_material
 
-        material = "%s\0%s\0%s" % (canonical, invocation_text(self), GENERATOR_VERSION)
+        material = "%s\0%s" % (canonical, fingerprint_material(self))
         return hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
 
     def fingerprint_line(self) -> str:

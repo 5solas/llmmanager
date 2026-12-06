@@ -8,6 +8,9 @@ uv location (``uv_path``).
 
 from __future__ import annotations
 
+import functools
+import json
+import os
 import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -25,14 +28,40 @@ GENERATOR_VERSION: int = 2
 
 
 def find_uv(site: Site | None) -> tuple[str, bool]:
-    """(uv command, whether an absolute location was found). ``site.uv_path`` wins over PATH."""
-    configured = getattr(site, "uv_path", None)
+    """(uv command, whether an absolute location was found).
+
+    ``site.uv_path`` wins; then the ``UV`` variable ``uv run`` sets to its own executable; then PATH.
+    The lookup is cached per process on those inputs, since a render asks many times.
+    """
+    return _lookup_uv(getattr(site, "uv_path", None), os.environ.get("UV"), os.environ.get("PATH"))
+
+
+@functools.lru_cache(maxsize=16)
+def _lookup_uv(configured: str | None, uv_env: str | None, path_env: str | None) -> tuple[str, bool]:
     if configured:
         return configured, True
+    if uv_env and os.path.isfile(uv_env):
+        return Path(uv_env).as_posix(), True
     found = shutil.which("uv")
     if found:
         return Path(found).as_posix(), True
     return "uv", False
+
+
+def _reset_uv_cache() -> None:
+    """Forget cached uv lookups (tests that fake ``shutil.which`` call this)."""
+    _lookup_uv.cache_clear()
+
+
+def fingerprint_material(site: Site | None) -> str:
+    """What the site fingerprint hashes about invocation: the template as configured, never a PATH lookup.
+
+    A fingerprint must not change when the same site is read from a shell whose PATH lacks uv
+    (systemd, Task Scheduler, cron), so the uv location enters only as configured.
+    """
+    template = getattr(site, "invocation", None) or list(DEFAULT_INVOCATION)
+    uv_path = getattr(site, "uv_path", None) or "{uv}"
+    return json.dumps([list(template), TOOL_DIR.as_posix(), uv_path, GENERATOR_VERSION], ensure_ascii=False)
 
 
 def invocation_argv(site: Site | None = None) -> list[str]:
