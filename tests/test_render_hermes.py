@@ -41,6 +41,7 @@ KEYS_ONE_PROVIDER = [
     "model.provider",
     "model.default",
     "model.base_url",
+    "model.api_mode",
     "model.key_env",
     "model.context_length",
     "auxiliary.vision.model",
@@ -80,7 +81,7 @@ DELEGATION_KEYS = [
 
 # Leaf keys the design appendix (section 7, Hermes) and the research file allow per section.
 ALLOWED_LEAVES = {
-    "model": {"default", "provider", "base_url", "key_env", "context_length"},
+    "model": {"default", "provider", "base_url", "api_mode", "key_env", "context_length"},
     "providers": {"base_url", "key_env", "api_mode"},
     "auxiliary": {"model", "base_url"},
     "compression": {"enabled", "threshold", "protect_last_n"},
@@ -336,7 +337,7 @@ class ProvidersTests(unittest.TestCase):
     def test_two_providers_emit_the_fast_provider(self):
         artifact = config_artifact(make_site(TWO_PROVIDERS))
         keys = [setting.key for setting in artifact.managed]
-        self.assertEqual(keys, KEYS_ONE_PROVIDER[:5] + PROVIDER_KEYS + KEYS_ONE_PROVIDER[5:])
+        self.assertEqual(keys, KEYS_ONE_PROVIDER[:6] + PROVIDER_KEYS + KEYS_ONE_PROVIDER[6:])
         settings = {setting.key: setting for setting in artifact.managed}
         self.assertEqual(settings["providers.corp-fast.base_url"].value, "http://fast-host:9000/v1")
         self.assertEqual(settings["providers.corp-fast.key_env"].value, "FAST_LLM_API_KEY")

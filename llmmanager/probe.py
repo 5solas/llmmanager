@@ -374,6 +374,77 @@ def _check_image(spec: ModelSpec, timeout: int) -> ProbeCheck:
     return ProbeCheck(name="image", status=STATUS_OK, detail="image input accepted (%d chars)" % len(content))
 
 
+def _check_reasoning_replay(spec: ModelSpec, timeout: int) -> ProbeCheck:
+    name = "reasoning_replay"
+    if spec.thinking == THINKING_NONE:
+        return ProbeCheck(name=name, status=STATUS_SKIP, detail="thinking is none in site file")
+
+    variants: list[tuple[str, dict[str, str]]] = [
+        ("reasoning_content", {"reasoning_content": "2+2=4."}),
+        ("reasoning", {"reasoning": "2+2=4."}),
+        ("reasoning+reasoning_content", {"reasoning": "2+2=4.", "reasoning_content": "2+2=4."}),
+    ]
+    accepted: dict[str, bool] = {}
+    errors: dict[str, str] = {}
+    for label, fields in variants:
+        messages: list[dict[str, Any]] = [
+            {"role": "user", "content": "What is 2+2?"},
+            {"role": "assistant", "content": "4", **fields},
+            {"role": "user", "content": "Reply with the word OK."},
+        ]
+        try:
+            httpapi.chat(spec, messages, max_tokens=64, timeout=timeout)
+        except httpapi.HttpError as exc:
+            if exc.status is None or exc.status in (401, 403) or exc.message.startswith("invalid API key"):
+                return ProbeCheck(
+                    name=name,
+                    status=STATUS_FAIL,
+                    detail=str(exc),
+                    suggestion=_auth_or_connection_suggestion(spec, exc),
+                )
+            accepted[label] = False
+            errors[label] = " ".join(str(exc).split())[:200]
+        else:
+            accepted[label] = True
+
+    single_ok = [label for label in ("reasoning_content", "reasoning") if accepted[label]]
+    both_label = "reasoning+reasoning_content"
+    if all(accepted.values()):
+        return ProbeCheck(
+            name=name,
+            status=STATUS_OK,
+            detail="replayed reasoning accepted as: %s" % ", ".join(accepted),
+        )
+    if not single_ok:
+        error = errors.get("reasoning_content") or errors.get("reasoning", "")
+        return ProbeCheck(
+            name=name,
+            status=STATUS_WARN,
+            detail="server rejects replayed assistant reasoning in every form: %s" % error,
+            suggestion="the server rejects replayed reasoning on assistant messages; agents must not replay reasoning at all",
+        )
+    if not accepted[both_label]:
+        return ProbeCheck(
+            name=name,
+            status=STATUS_WARN,
+            detail="accepted only %s; both fields rejected: %s" % (", ".join(single_ok), errors[both_label]),
+            suggestion=(
+                "the server rejects an assistant message with both reasoning and reasoning_content; "
+                "agents must replay only %s (Hermes: see docs/usage-ko.md, troubleshooting)" % single_ok[0]
+            ),
+        )
+    return ProbeCheck(
+        name=name,
+        status=STATUS_WARN,
+        detail="accepted: %s; rejected: %s"
+        % (
+            ", ".join(label for label, ok in accepted.items() if ok),
+            "; ".join("%s (%s)" % (label, errors[label]) for label, ok in accepted.items() if not ok),
+        ),
+        suggestion="agents should avoid replaying reasoning in the rejected form",
+    )
+
+
 def probe_model(
     spec: ModelSpec,
     *,
@@ -382,7 +453,7 @@ def probe_model(
 ) -> list[ProbeCheck]:
     """Run all endpoint probe checks in order for one model without stopping on failure."""
     checks: list[ProbeCheck] = []
-    for check_fn in (_check_models, _check_chat, _check_tools, _check_thinking, _check_image):
+    for check_fn in (_check_models, _check_chat, _check_tools, _check_thinking, _check_image, _check_reasoning_replay):
         result = check_fn(spec, timeout)
         checks.append(result)
         if progress is not None:

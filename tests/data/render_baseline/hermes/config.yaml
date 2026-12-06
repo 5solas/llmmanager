@@ -9,6 +9,7 @@ model:
   provider: "custom"
   default: "nemotron-3.5-super-vl"
   base_url: "http://CHANGE-ME:8000/v1"
+  api_mode: "chat_completions"
   key_env: "CORP_LLM_API_KEY"
   context_length: 131072
 
