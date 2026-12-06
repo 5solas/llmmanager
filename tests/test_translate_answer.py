@@ -55,6 +55,13 @@ def chunks(
     return events
 
 
+PARA = chr(10) * 2
+
+
+def long_code_block() -> str:
+    return "```python" + chr(10) + ("x = 1" + chr(10)) * 45 + "```" + PARA
+
+
 def join_raw(events: list[SseEvent]) -> bytes:
     return b"".join(event.raw for event in events)
 
@@ -408,14 +415,93 @@ class AnswerJudgeTest(unittest.TestCase):
         self.assertTrue(judge.is_holding())
         self.assertIsNone(judge.label)
 
+        # Ruling R12: short English prose after code is judged at stream end, not as soon as letters accrue.
         self.assertEqual(judge.feed(stream[1], 0.5), [])
         self.assertTrue(judge.is_holding())
-        self.assertEqual(judge.label, "english")
+        self.assertIsNone(judge.label)
 
         for index, event in enumerate(stream[2:], start=2):
             self.assertEqual(judge.feed(event, 0.5 + index * 0.1), [])
+        self.assertEqual(judge.label, "english")
         self.assertTrue(judge.wants_remedy)
         self.assertEqual(judge.remedy_text(), fence + english_tail)
+
+    def test_korean_after_code_with_identifier_start(self) -> None:
+        answer = make_answer_config()
+        code = long_code_block()
+        stream = chunks(
+            {"content": code},
+            {"content": "TranslationProxyConfigur"},
+            {"content": "ation 클래스를 고쳤습니다. 이제 설정을 다시 읽습니다."},
+        )
+        judge = AnswerJudge(answer, notice=False, now=0.0)
+        emitted: list[SseEvent] = []
+        for index, event in enumerate(stream):
+            emitted.extend(judge.feed(event, 0.1 * (index + 1)))
+        self.assertEqual(judge.label, "korean")
+        self.assertFalse(judge.wants_remedy)
+        self.assertEqual(join_raw(emitted), join_raw(stream))
+
+    def test_korean_after_code_released_at_paragraph_break(self) -> None:
+        answer = make_answer_config()
+        code = long_code_block()
+        stream = chunks(
+            {"content": code},
+            {"content": "TranslationProxyConfigur"},
+            {"content": "ation 클래스를 고쳤습니다. 이제 설정을 다시 읽습니다." + PARA},
+            {"content": "다음 단계"},
+        )
+        judge = AnswerJudge(answer, notice=False, now=0.0)
+        self.assertEqual(judge.feed(stream[0], 0.1), [])
+        self.assertEqual(judge.feed(stream[1], 0.2), [])
+        self.assertIsNone(judge.label)
+        released = judge.feed(stream[2], 0.3)
+        self.assertEqual(judge.label, "korean")
+        self.assertEqual(len(released), 3)
+
+    def test_english_prose_after_code_still_buffers(self) -> None:
+        answer = make_answer_config()
+        code = long_code_block()
+        stream = chunks(
+            {"content": code},
+            {"content": "I updated the configuration loader and reran the checks." + PARA},
+            {"content": "Everything passes now."},
+        )
+        judge = AnswerJudge(answer, notice=False, now=0.0)
+        for index, event in enumerate(stream):
+            self.assertEqual(judge.feed(event, 0.1 * (index + 1)), [])
+        self.assertEqual(judge.label, "english")
+        self.assertTrue(judge.wants_remedy)
+
+    def test_usage_between_finish_and_done_precedes_done(self) -> None:
+        usage_chunk = sse_event({**DEFAULT_META, "choices": [], "usage": {"total_tokens": 46}})
+        stream = chunks({"content": "This English answer is definitely long enough to buffer."}, include_done=False)
+        judge = AnswerJudge(make_answer_config(hold_chars=30), notice=False, now=0.0)
+        for index, event in enumerate(stream):
+            self.assertEqual(judge.feed(event, index * 0.1), [])
+        self.assertFalse(judge.wants_remedy)
+        self.assertEqual(judge.feed(usage_chunk, 0.5), [])
+        self.assertFalse(judge.wants_remedy)
+        self.assertEqual(judge.feed(DONE, 0.6), [])
+        self.assertTrue(judge.wants_remedy)
+        out = judge.finish_remedy("교정된 답변")
+        self.assertEqual(len(out), 4)
+        self.assertEqual(out[2].raw, usage_chunk.raw)
+        self.assertTrue(out[3].done)
+        self.assertEqual(judge.feed(usage_chunk, 0.7), [usage_chunk])
+
+    def test_multiple_choices_not_judged(self) -> None:
+        judge = AnswerJudge(make_answer_config(hold_chars=30), notice=True, now=0.0)
+        first = chunks({"content": "This English answer is definitely long enough"}, finish=None, include_done=False)[0]
+        self.assertEqual(judge.feed(first, 0.0), [])
+        second = sse_event(
+            {**DEFAULT_META, "choices": [{"index": 1, "delta": {"content": "Other"}, "finish_reason": None}]}
+        )
+        out = judge.feed(second, 0.1)
+        self.assertEqual(join_raw(out), first.raw + second.raw)
+        self.assertEqual(judge.label, "not-judged:n>1")
+        self.assertFalse(judge.is_holding())
+        self.assertFalse(judge.wants_remedy)
 
     def test_markup_leak_passthrough(self) -> None:
         answer = make_answer_config(hold_chars=100)

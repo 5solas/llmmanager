@@ -87,6 +87,49 @@ def _split_paragraphs(text: str) -> list[str]:
     return paragraphs
 
 
+_INLINE_CODE_RE = re.compile(r"`+[^`\r\n]*`+")
+
+
+def _prose_outside_code(text: str) -> str:
+    """Return ``text`` without fenced code blocks (an unclosed fence runs to the end) and inline code."""
+    kept: list[str] = []
+    fence_char = ""
+    fence_len = 0
+    for raw_line in text.splitlines(keepends=True):
+        body = raw_line.rstrip("\r\n")
+        if fence_char:
+            stripped = body.lstrip(" ")
+            if len(body) - len(stripped) <= 3 and stripped:
+                trimmed = stripped.rstrip(" \t")
+                if len(trimmed) >= fence_len and set(trimmed) == {fence_char}:
+                    fence_char = ""
+                    fence_len = 0
+            continue
+        match = _FENCE_OPEN_RE.match(body)
+        if match is not None:
+            marker = match.group(1)
+            if not (marker[0] == "`" and "`" in match.group(2)):
+                fence_char = marker[0]
+                fence_len = len(marker)
+                continue
+        kept.append(raw_line)
+    return _INLINE_CODE_RE.sub("", "".join(kept))
+
+
+def _prose_ready(prose: str, hold_chars: int, min_letters: int) -> bool:
+    """Ruling R12 (a) and (b): enough prose after code, or a paragraph break after enough letters."""
+    if len(prose.strip()) >= hold_chars:
+        return True
+    start = 0
+    while True:
+        index = prose.find("\n\n", start)
+        if index < 0:
+            return False
+        if hangul_share(prose[:index], "en-ko")[1] >= min_letters:
+            return True
+        start = index + 2
+
+
 def judge_text(text: str, answer: dict[str, Any]) -> tuple[Label, float, int]:
     """Judge a complete answer text, including markup leak, JSON, and few-letters checks."""
     share, letters = hangul_share(text, "en-ko")
@@ -168,7 +211,12 @@ def _strip_finish_content(event: SseEvent) -> SseEvent:
 
 
 class AnswerJudge:
-    """State machine for streaming Korean answer enforcement (no network, no clock)."""
+    """State machine for streaming Korean answer enforcement (no network, no clock).
+
+    Labels ``markup-leak`` and ``not-judged:structured`` get no failure notice: the choice stays
+    untouched and the text is relayed as is, so a notice would only corrupt tool markup or JSON.
+    ``not-judged:n>1`` (a chunk with a choice index other than 0) switches to passthrough as well.
+    """
 
     def __init__(self, answer: dict[str, Any], *, notice: bool, now: float) -> None:
         self._answer = answer
@@ -257,6 +305,17 @@ class AnswerJudge:
 
         share, letters = hangul_share(text, "en-ko")
 
+        # After a code-first extension, judge only the prose that follows the code (Ruling R12):
+        # an English identifier at the start of a Korean answer must not decide the verdict.
+        if (
+            self._extended
+            and not stream_ended
+            and elapsed < hold_extend_s
+            and letters >= min_letters
+            and not _prose_ready(_prose_outside_code(text), hold_chars, min_letters)
+        ):
+            return []
+
         if stream_ended and _is_json_answer(text):
             self.label = "not-judged:structured"
             self.share = share
@@ -297,6 +356,16 @@ class AnswerJudge:
         self._state = "buffer"
         return []
 
+    @staticmethod
+    def _has_extra_choice(ev: SseEvent) -> bool:
+        data = ev.data
+        if not isinstance(data, dict) or not isinstance(data.get("choices"), list):
+            return False
+        for choice in data["choices"]:
+            if isinstance(choice, dict) and choice.get("index", 0) not in (0, None):
+                return True
+        return False
+
     def feed(self, ev: SseEvent, now: float) -> list[SseEvent]:
         """Feed one parsed SSE event and return events to emit immediately."""
         kind, content = _classify_event(ev)
@@ -310,6 +379,15 @@ class AnswerJudge:
                 return output
             self._state = "passthrough"
             return [ev]
+
+        if self._has_extra_choice(ev):
+            # n>1: the judge reads choices[0] only, so it cannot judge several answers; pass everything through.
+            self.label = "not-judged:n>1"
+            self._set_hold_ms(now)
+            output = self._flush_held(prepend_notice=False)
+            output.append(ev)
+            self._state = "passthrough"
+            return output
 
         self._record_meta(ev.data)
 
@@ -418,8 +496,12 @@ class AnswerJudge:
 
     @property
     def wants_remedy(self) -> bool:
-        """True when an English answer has been buffered through finish or ``[DONE]``."""
-        return self._state == "buffer" and (self._saw_finish or self._saw_done)
+        """True once an English answer is buffered and ``[DONE]`` has been fed.
+
+        Chunks fed between the finish chunk and ``[DONE]`` (the include_usage chunk) stay held and
+        ``finish_remedy`` emits them in their original order before ``[DONE]``.
+        """
+        return self._state == "buffer" and self._saw_done
 
     def remedy_text(self) -> str:
         """Return the complete buffered English text, including any finish-chunk content."""
