@@ -5,6 +5,8 @@
 
 Read this whole file before you change anything in this repository.
 
+{{korean_rule}}
+
 ## Build command
 
 Run this after you change source files. It must exit with code 0.

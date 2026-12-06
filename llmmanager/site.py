@@ -98,6 +98,8 @@ DEFAULT_PATHS: dict[str, str] = {
 }
 
 LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
+# Model entry names inside the proxy provider of the generated OpenCode config.
+PROXY_MODEL_KEYS = {"interactive": "strong", "internal": "strong-internal"}
 
 DEFAULT_TRANSLATION: dict[str, Any] = {
     "enabled": False,
@@ -275,10 +277,19 @@ class Site:
             return self.translation["provider_id"], self.proxy_base_url(), name
         return spec.provider_id, spec.base_url, spec.model_id
 
-    def opencode_model_ref(self, alias: str, variant: str = "") -> str:
-        """The model string OpenCode uses: ``<provider_id>/<alias>[#variant]``."""
+    def opencode_model_ref(
+        self, alias: str, variant: str = "", use: Literal["interactive", "internal", "direct"] = "direct"
+    ) -> str:
+        """The model string OpenCode uses: ``<provider_id>/<alias>[#variant]``.
+
+        With the translation proxy on, ``use`` "interactive" or "internal" points the strong model at
+        the proxy provider's model entry of that name (``strong`` or ``strong-internal``).
+        """
         spec = self.model(alias)
-        ref = "%s/%s" % (spec.provider_id, spec.alias)
+        if self.translation_enabled() and alias == ALIAS_STRONG and use != "direct":
+            ref = "%s/%s" % (self.translation["provider_id"], PROXY_MODEL_KEYS[use])
+        else:
+            ref = "%s/%s" % (spec.provider_id, spec.alias)
         return "%s#%s" % (ref, variant) if variant else ref
 
     def omo_model_ref(self, alias: str) -> str:

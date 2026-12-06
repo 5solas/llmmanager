@@ -40,7 +40,32 @@ def list_names(prefix: str = "") -> list[str]:
 
 
 def fill(template: str, **values: str) -> str:
-    """Replace ``{{name}}`` placeholders. Unknown placeholders are left as they are."""
+    """Replace ``{{name}}`` placeholders. Unknown placeholders are left as they are.
+
+    A placeholder that stands alone on its line and has an empty value takes its line away,
+    together with one neighbouring blank line, so the surrounding text reads as if it was never there.
+    """
     for key, value in values.items():
+        if str(value) == "":
+            template = _drop_empty_line(template, "{{%s}}" % key)
         template = template.replace("{{%s}}" % key, str(value))
     return template
+
+
+def _drop_empty_line(text: str, placeholder: str) -> str:
+    lines = text.split("\n")
+    index = 0
+    while index < len(lines):
+        if lines[index].strip() != placeholder:
+            index += 1
+            continue
+        before_blank = index == 0 or lines[index - 1].strip() == ""
+        after = lines[index + 1] if index + 1 < len(lines) else None
+        del lines[index]
+        if before_blank and after is not None and after.strip() == "":
+            del lines[index]  # the blank line that followed it
+        elif before_blank and index > 0 and (after is None or after == ""):
+            # At the end of the text: the blank line before it goes too.
+            del lines[index - 1]
+            index -= 1
+    return "\n".join(lines)

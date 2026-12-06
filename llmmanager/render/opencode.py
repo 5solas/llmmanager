@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any
+from typing import Any, Literal
 
 from llmmanager import assets
 from llmmanager.brief import REVIEW_FORMAT
@@ -23,11 +23,13 @@ from llmmanager.contracts import (
 )
 from llmmanager.errors import SiteError
 from llmmanager.invocation import invocation_text
-from llmmanager.site import THINKING_OFF, THINKING_TOGGLE, ModelSpec, Provider, Site
+from llmmanager.render.korean_rule import korean_rule_text
+from llmmanager.site import ALIAS_STRONG, PROXY_MODEL_KEYS, THINKING_OFF, THINKING_TOGGLE, ModelSpec, Provider, Site
 
 SCHEMA_URL = "https://opencode.ai/config.json"
 PROVIDER_PACKAGE = "@opencode/ai/providers/openai-compatible"
 DENIED_SHELL = ("git push *", "git reset --hard *", "git clean *", "rm -rf /*", "sudo *")
+CHAT_AGENT = "llmm-chat"
 COMMANDS = ("llmm-spec", "llmm-split", "llmm-verify", "llmm-review")
 
 CONFIG_NOTE = "instructions 경로의 ~ 가 홈 폴더로 풀리는지 문서에 없다. 풀리지 않으면 절대 경로로 바꾼다."
@@ -78,11 +80,16 @@ def _draft_pattern(draft_dir: str) -> str:
     return "*%s/*" % draft_dir.lstrip("./")
 
 
-def _role_ref(site: Site, role: str, think: bool = False) -> str:
-    """Model string of a role; ``think`` selects the thinking variant when the model has one."""
+def _role_ref(
+    site: Site, role: str, think: bool = False, use: Literal["interactive", "internal", "direct"] = "direct"
+) -> str:
+    """Model string of a role; ``think`` selects the thinking variant when the model has one.
+
+    ``use`` routes the strong model through the translation proxy when it is on (site.opencode_model_ref).
+    """
     alias = site.role_model(role)
     variant = "think" if think and site.model(alias).thinking == THINKING_TOGGLE else ""
-    return site.opencode_model_ref(alias, variant)
+    return site.opencode_model_ref(alias, variant, use)
 
 
 def _reviewer_ref(site: Site) -> str:
@@ -137,17 +144,41 @@ def _provider(provider: Provider) -> dict[str, Any]:
     }
 
 
+def _proxy_provider(site: Site) -> dict[str, Any]:
+    """The translation proxy as a provider: the strong model under its two aliases (design 5.6.1)."""
+    translation = site.translation
+    strong = site.model(ALIAS_STRONG)
+    settings = {"baseURL": site.proxy_base_url()}
+    if strong.api_key_env:
+        settings["apiKey"] = "{env:%s}" % strong.api_key_env
+    return {
+        "name": translation["provider_id"],
+        "package": PROVIDER_PACKAGE,
+        "settings": settings,
+        "models": {
+            key: dict(_model(strong), modelID=translation[name])
+            for key, name in (
+                (PROXY_MODEL_KEYS["interactive"], "alias"),
+                (PROXY_MODEL_KEYS["internal"], "internal_alias"),
+            )
+        },
+    }
+
+
 def _config(site: Site) -> dict[str, Any]:
+    providers = {provider.id: _provider(provider) for provider in site.providers()}
+    if site.translation_enabled():
+        providers[site.translation["provider_id"]] = _proxy_provider(site)
     return {
         "$schema": SCHEMA_URL,
-        "model": site.opencode_model_ref(site.role_model("execute")),
-        "providers": {provider.id: _provider(provider) for provider in site.providers()},
+        "model": site.opencode_model_ref(site.role_model("execute"), use="interactive"),
+        "providers": providers,
         "agents": {
-            "build": {"model": _role_ref(site, "execute", think=True)},
-            "plan": {"model": _role_ref(site, "plan", think=True)},
+            "build": {"model": _role_ref(site, "execute", think=True, use="interactive")},
+            "plan": {"model": _role_ref(site, "plan", think=True, use="interactive")},
             "explore": {"model": _role_ref(site, "explore")},
             "title": {"model": _role_ref(site, "title")},
-            "compaction": {"model": _role_ref(site, "compaction")},
+            "compaction": {"model": _role_ref(site, "compaction", use="internal")},
         },
         "instructions": [_under(site.paths["opencode_dir"], "llmm-protocol.md")],
         # Explicit entry, so a skills folder outside the default locations is still discovered.
@@ -277,6 +308,23 @@ def build(site: Site) -> list[Artifact]:
             ),
         ),
     ]
+    rule = korean_rule_text(site)
+    if rule:
+        # Only an interactive agent reads the rule: the instructions file reaches the harness agents too.
+        artifacts.append(
+            owned(
+                "agents/%s.md" % CHAT_AGENT,
+                _agent_text(
+                    site,
+                    CHAT_AGENT,
+                    description="Interactive agent that answers in Korean",
+                    mode="primary",
+                    model=_role_ref(site, "execute", think=True, use="interactive"),
+                    rules=_shell_denies(),
+                    korean_rule=rule,
+                ),
+            )
+        )
     for name in COMMANDS:
         content = assets.fill(
             assets.read_text("opencode/commands/%s.md" % name),

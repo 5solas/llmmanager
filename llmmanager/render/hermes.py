@@ -15,6 +15,7 @@ from llmmanager.contracts import (
     HermesSetting,
 )
 from llmmanager.invocation import invocation_text
+from llmmanager.render.korean_rule import korean_rule_text
 from llmmanager.site import ALIAS_FAST, ALIAS_STRONG, Site
 
 SKILL_NAME = "llmmanager-run"
@@ -52,6 +53,30 @@ _NOTES_NOTE = (
     "조정하려면 이 문서를 보고 사내에서 직접 확인하세요."
 )
 
+_CRON_DIRECT = """## 번역 프록시와 예약 실행 (`hermes_cron: "direct"`)
+
+번역 프록시를 켠 사이트다. 예약 작업은 프록시를 거치지 않고 직접 주소의 모델을 쓴다. 프록시가 꺼져 있어도 밤 실행이 돈다.
+입력은 번역되지 않는다. 예약 작업의 지시문은 위처럼 영어이므로 그대로 두고, 사용자에게 보내는 요약이 한국어가 되는 것은
+SOUL 추가 문서의 한국어 규칙에 달려 있다.
+
+등록할 때 모델과 프로바이더를 직접 주소로 덮어쓴다.
+
+```
+hermes cron create "0 22 * * 1-5" "Run the llmmanager queue and relay the report." --skill llmmanager-run --workdir /home/me/llmmanager --provider %(provider)s --model %(model)s
+```
+
+- 프로바이더 `%(provider)s`: 주소 `%(base_url)s`, 키 환경 변수 `%(key_env)s`
+- [현장 확인] `hermes cron`에 작업마다 프로바이더와 모델을 덮어쓰는 옵션이 있는지, 옵션 이름이 `--provider`, `--model`이 맞는지 문서로 확인하지 못했다.
+  덮어쓸 수 없으면 이 방식은 쓸 수 없다. 사이트 파일의 `translation.hermes_cron`을 `"proxy"`로 바꾸고 `render`, `install`을 다시 한다."""
+
+_CRON_PROXY = """## 번역 프록시와 예약 실행 (`hermes_cron: "proxy"`)
+
+번역 프록시를 켠 사이트다. 예약 작업은 대화와 같은 주 모델(프록시의 대화 별칭)을 쓴다. 등록 명령에 모델 덮어쓰기를 붙이지 않는다.
+대신 예약 시각에 프록시가 떠 있어야 한다. 프록시를 서비스로 계속 띄워 두는 방법은 `INSTALL.md`의 "번역 프록시" 절에 있다.
+
+- `llmmanager-run` 스킬은 첫 단계로 `%(llmm)s proxy --health`를 돌린다. 실패하면 대기열을 돌리지 않고 프록시가 꺼져 있다고 보고한 뒤 멈춘다.
+- 등록한 뒤 한 번 바로 돌려 보기 전에도 `%(llmm)s proxy --health`로 프록시가 떠 있는지 확인한다."""
+
 _PLAIN_YAML_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*\Z")
 # Plain words a YAML reader turns into a boolean or null instead of a string.
 _YAML_WORDS = frozenset(("true", "false", "null", "yes", "no", "on", "off", "y", "n"))
@@ -73,10 +98,12 @@ def _settings(site: Site) -> list[HermesSetting]:
     strong = site.model(ALIAS_STRONG)
     fast = site.model(ALIAS_FAST)
 
+    # With the translation proxy on, the main model is the proxy's conversation alias (design 5.6.2).
+    _, main_url, main_model = site.agent_endpoint(ALIAS_STRONG, "interactive")
     settings = [
         HermesSetting("model.provider", "custom"),
-        HermesSetting("model.default", strong.model_id),
-        HermesSetting("model.base_url", strong.base_url),
+        HermesSetting("model.default", main_model),
+        HermesSetting("model.base_url", main_url),
     ]
     if strong.api_key_env:
         settings.append(HermesSetting("model.key_env", strong.api_key_env))
@@ -93,12 +120,18 @@ def _settings(site: Site) -> list[HermesSetting]:
 
     for task, role in AUXILIARY_ROLES:
         spec = site.model(site.role_model(role))
-        if task == "compression" and spec.context < strong.context:
+        model_id, base_url = spec.model_id, spec.base_url
+        if task == "compression" and site.translation_enabled():
+            # Always set: without it Hermes summarises with the main model, i.e. through the
+            # conversation alias. The internal alias is the strong model itself, so its context is the same.
+            spec = strong
+            _, base_url, model_id = site.agent_endpoint(ALIAS_STRONG, "internal")
+        elif task == "compression" and spec.context < strong.context:
             # Hermes drops the middle of the conversation when the summary model is smaller.
             continue
         note = _AUXILIARY_KEY_NOTE % spec.api_key_env if spec.api_key_env else ""
-        settings.append(HermesSetting("auxiliary.%s.model" % task, spec.model_id))
-        settings.append(HermesSetting("auxiliary.%s.base_url" % task, spec.base_url, note=note))
+        settings.append(HermesSetting("auxiliary.%s.model" % task, model_id))
+        settings.append(HermesSetting("auxiliary.%s.base_url" % task, base_url, note=note))
 
     settings += [
         HermesSetting("compression.enabled", True),
@@ -166,6 +199,42 @@ def _config_note(settings: list[HermesSetting]) -> str:
     return _NO_COMPRESSION_NOTE
 
 
+def _cron_proxy(site: Site) -> bool:
+    """True when scheduled runs go through the translation proxy (``hermes_cron: "proxy"``)."""
+    return site.translation_enabled() and site.translation["hermes_cron"] == "proxy"
+
+
+def _skill_text(site: Site, llmm: str) -> str:
+    text = assets.fill(assets.read_text("hermes/%s/SKILL.md" % SKILL_NAME), version=__version__, llmm=llmm)
+    if not _cron_proxy(site):
+        return text
+    # The proxy must be up before the run starts: a new first step, so the other steps move down by one.
+    head, steps, rules = re.split(r"(?m)^(?=## Steps$|## Rules$)", text)
+    body = steps.split("\n", 1)[1].lstrip("\n")
+    body = re.sub(r"(?m)^(\d+)\. ", lambda m: "%d. " % (int(m.group(1)) + 1), body)
+    body = re.sub(r"\bstep (\d+)\b", lambda m: "step %d" % (int(m.group(1)) + 1), body)
+    first = (
+        "1. Run exactly this command: `%s proxy --health`. If it fails, do not run the queue. "
+        "Tell the user in Korean that the translation proxy is not running, and stop."
+    ) % llmm
+    return head + "## Steps\n\n" + first + "\n" + body + rules
+
+
+def _cron_route(site: Site, llmm: str) -> str:
+    """The cron-examples section on which model path a scheduled run takes; "" when the proxy is off."""
+    if not site.translation_enabled():
+        return ""
+    if _cron_proxy(site):
+        return _CRON_PROXY % {"llmm": llmm}
+    strong = site.model(ALIAS_STRONG)
+    return _CRON_DIRECT % {
+        "provider": strong.provider_id,
+        "model": strong.model_id,
+        "base_url": strong.base_url,
+        "key_env": strong.api_key_env or "(없음)",
+    }
+
+
 def build(site: Site) -> list[Artifact]:
     """The Hermes artifacts for this site: settings, the run skill and the cron, SOUL and tuning documents."""
     llmm = invocation_text(site)
@@ -186,21 +255,26 @@ def build(site: Site) -> list[Artifact]:
         Artifact(
             agent=AGENT_HERMES,
             relpath="hermes/skills/%s/SKILL.md" % SKILL_NAME,
-            content=assets.fill(assets.read_text("hermes/%s/SKILL.md" % SKILL_NAME), version=__version__, llmm=llmm),
+            content=_skill_text(site, llmm),
             kind=KIND_OWNED,
             dest=skill_dest,
         ),
         Artifact(
             agent=AGENT_HERMES,
             relpath="hermes/cron-examples.md",
-            content=assets.fill(assets.read_text("hermes/cron-examples.md"), skill_dest=skill_dest, llmm=llmm),
+            content=assets.fill(
+                assets.read_text("hermes/cron-examples.md"),
+                skill_dest=skill_dest,
+                llmm=llmm,
+                cron_route=_cron_route(site, llmm),
+            ),
             kind=KIND_DOC,
             note=_CRON_NOTE,
         ),
         Artifact(
             agent=AGENT_HERMES,
             relpath="hermes/SOUL-addendum.md",
-            content=assets.read_text("hermes/SOUL-addendum.md"),
+            content=assets.fill(assets.read_text("hermes/SOUL-addendum.md"), korean_rule=korean_rule_text(site)),
             kind=KIND_DOC,
         ),
         Artifact(

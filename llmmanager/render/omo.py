@@ -89,6 +89,38 @@ def _note(managed: dict[str, Any]) -> str:
     return " ".join(parts)
 
 
+_PROXY_SECTION = """\
+### 번역 프록시로 한국어 대화하기
+
+번역 프록시(`{{llmm}} proxy`)를 켠 사이트입니다. 대화형 경로는 아래 프로바이더를 **사용자가 직접 골라야** 열립니다.
+`omo.jsonc`의 `model_profile`과 에이전트·카테고리 체인은 프록시를 거치지 않고 위 직접 모델 그대로입니다.
+
+| 프로바이더 | 서버 주소 | 모델 ID | 용도 | 키 환경변수 |
+|---|---|---|---|---|
+| `%(provider)s` | `%(base_url)s` | `%(alias)s` | 대화 별칭: 한국어 입력을 번역하고 한국어로 답하게 합니다 | %(key)s |
+| `%(provider)s` | `%(base_url)s` | `%(internal)s` | 내부 별칭: 기록 요약 같은 내부 요청용, 답변 언어는 강제하지 않습니다 | %(key)s |
+
+- 1번과 같은 방법으로 이 프로바이더를 등록합니다. `omo setup`이 OpenCode 2의 `providers`를 읽는지는 확인하지 못했습니다.
+  읽지 않으면 `models.json`에 직접 적습니다(`baseUrl`에는 환경변수를 쓸 수 없으니 위 주소를 그대로 적고, `"api": "openai-completions"`). 이 형식은 OmO에서 확인하지 못했습니다.
+- OmO 안에서 `/model`로 `%(provider)s/%(alias)s`를 고릅니다. 키는 `/login %(provider)s`로 넣을 수 있고, 넣지 않아도 프록시가 `Authorization`을 붙입니다.
+- 사용하기 전에 `{{llmm}} proxy`를 띄워 둡니다. 꺼져 있으면 이 모델로 보낸 요청이 연결 오류가 납니다.
+- 대화형 화면이 실제로 어느 모델로 요청하는지는 확인하지 못했습니다."""
+
+
+def _proxy_section(site: Site) -> str:
+    if not site.translation_enabled():
+        return ""
+    translation = site.translation
+    key = site.model(ALIAS_STRONG).api_key_env
+    return _PROXY_SECTION % {
+        "provider": translation["provider_id"],
+        "base_url": site.proxy_base_url(),
+        "alias": translation["alias"],
+        "internal": translation["internal_alias"],
+        "key": "`%s`" % key if key else "없음",
+    }
+
+
 def _setup_doc(site: Site) -> str:
     rows = []
     for alias in ALIASES:
@@ -107,6 +139,7 @@ def _setup_doc(site: Site) -> str:
         )
     return assets.fill(
         assets.read_text("omo/SETUP.md"),
+        proxy_section=_proxy_section(site),
         fingerprint_line=site.fingerprint_line(),
         llmm=invocation_text(site),
         omo_dir=_omo_dir(site),

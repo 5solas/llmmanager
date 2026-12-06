@@ -37,6 +37,13 @@ _NO_WORD = r"(?:(?![^\W_]).)*"  # a line ending: emphasis, punctuation, the tail
 _VERDICT_RE = re.compile(r"VERDICT\s*:\s*[*_`\"']*\s*(PASS|FAIL)(?![^\W_])", re.IGNORECASE)
 _VERDICT_LINE_RE = re.compile(r"^%s%s%s$" % (_NO_LETTER, _VERDICT_RE.pattern, _NO_WORD), re.IGNORECASE)
 _REASONS_RE = re.compile(r"REASONS\s*:", re.IGNORECASE)
+
+# The English tokens the harness parsers look for. The Korean-answer rule lists them as "keep in English".
+VERDICT_TOKENS = ("VERDICT: PASS", "VERDICT: FAIL")
+REASONS_TOKEN = "REASONS:"
+VERDICT_WORDS = ("PASS", "FAIL")
+ANSWER_MARKER = "ANSWER"
+WINNER_MARKER = "WINNER"
 _BULLET_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(.*\S)\s*$")
 _PLACEHOLDER_RE = re.compile(r"^[*_`\"'\s]*<[^<>\n]*>[*_`\"'\s.,\\]*$")
 # A bullet that holds only a placeholder, behind any prefix an echoed brief may carry.

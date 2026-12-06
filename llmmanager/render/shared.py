@@ -16,6 +16,7 @@ import os
 from llmmanager import assets
 from llmmanager.contracts import AGENT_DOCS, AGENT_OMO, AGENT_SKILLS, KIND_DOC, KIND_OWNED, Artifact
 from llmmanager.invocation import invocation_text
+from llmmanager.render.korean_rule import korean_rule_text
 from llmmanager.site import Site
 
 SKILL_NAMES = (
@@ -82,6 +83,7 @@ def build(site: Site) -> list[Artifact]:
                 note=omo_note,
             )
         )
-    template = assets.fill(assets.read_text("templates/AGENTS.md"), **values)
+    # Only the project rules template carries the Korean rule; the skills have no such placeholder.
+    template = assets.fill(assets.read_text("templates/AGENTS.md"), **values, korean_rule=korean_rule_text(site))
     artifacts.append(Artifact(AGENT_DOCS, "templates/AGENTS.md", template, KIND_DOC))
     return artifacts

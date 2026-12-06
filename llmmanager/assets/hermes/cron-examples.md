@@ -52,3 +52,5 @@ hermes -z "Use the llmmanager-run skill. Run the llmmanager queue in this folder
 ```
 
 `hermes -z`가 지시문에 적힌 스킬을 불러오는지는 문서로 확인하지 못했다. 사내에서 한 번 실행해 확인한다.
+
+{{cron_route}}
