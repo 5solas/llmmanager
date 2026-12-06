@@ -302,6 +302,35 @@ class MessagesPlanTest(unittest.TestCase):
         file_body = {"messages": [{"role": "user", "content": '<file path="a">\n한국어 내용\n</file>'}]}
         self.assertEqual(plan_segments(file_body, min_share=0.2).segments, [])
 
+    def test_multi_text_part_marker_part_skipped_whole(self) -> None:
+        readme = 'Called the Read tool with input {"filePath": "README.md"}\n\n# 제목\n\n한국어 README 본문입니다.'
+        body = {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [{"type": "text", "text": "README 요약해줘"}, {"type": "text", "text": readme}],
+                }
+            ]
+        }
+        plan = plan_segments(body, min_share=0.2)
+        self.assertEqual([segment.text for segment in plan.segments], ["README 요약해줘"])
+        self.assertEqual(plan.parts_skipped_payload, 1)
+
+    def test_tag_span_skipped_exactly(self) -> None:
+        content = "<system-reminder>짧은 규칙</system-reminder>\n로그인 버그를 고쳐줘"
+        body = {"messages": [{"role": "user", "content": content}]}
+        plan = plan_segments(body, min_share=0.2)
+        self.assertEqual([segment.text for segment in plan.segments], ["로그인 버그를 고쳐줘"])
+        self.assertTrue(plan.korean_turn)
+        rebuilt = apply_translations(body, plan, {"로그인 버그를 고쳐줘": "Fix login"})
+        self.assertEqual(rebuilt["messages"][0]["content"], "<system-reminder>짧은 규칙</system-reminder>\nFix login")
+
+    def test_unclosed_tag_skips_only_its_paragraph(self) -> None:
+        body = {"messages": [{"role": "user", "content": "<system-reminder>\n규칙 문단\n\n로그인 버그를 고쳐줘"}]}
+        plan = plan_segments(body, min_share=0.2)
+        self.assertEqual([segment.text for segment in plan.segments], ["로그인 버그를 고쳐줘"])
+        self.assertTrue(plan.korean_turn)
+
     def test_cached_history_replaced_uncached_kept(self) -> None:
         body = {
             "messages": [
