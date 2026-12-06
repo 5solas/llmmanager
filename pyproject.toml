@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Agent configs and a task harness for weak self-hosted models"
 readme = "README.md"
 requires-python = ">=3.14"
-dependencies = []
+dependencies = ["httpx>=0.28", "starlette>=0.47", "uvicorn>=0.35"]
 
 [project.scripts]
 llmmanager = "llmmanager.cli:main"
@@ -30,3 +30,6 @@ ignore = ["UP031"]
 
 [tool.ty.environment]
 python-version = "3.14"
+
+[tool.uv]
+required-version = ">=0.9"
