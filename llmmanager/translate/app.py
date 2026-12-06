@@ -28,7 +28,7 @@ from starlette.routing import Mount
 from starlette.types import Receive, Scope, Send
 
 from llmmanager import __version__
-from llmmanager.site import Site
+from llmmanager.site import ModelSpec, Site
 from llmmanager.translate.answer import AnswerJudge, judge_text, mid_switch
 from llmmanager.translate.cache import TranslationCache, cache_key
 from llmmanager.translate.common import (
@@ -82,6 +82,10 @@ _DIRECTION: contextvars.ContextVar[Direction] = contextvars.ContextVar("llmm_dir
 
 class _ClientGone(Exception):
     """The client connection failed while writing."""
+
+
+class _UpstreamAborted(Exception):
+    """A relayed body broke midway; the client connection must be dropped, not ended cleanly."""
 
 
 class _ReadFailed:
@@ -457,8 +461,13 @@ class _Exchange:
 
     async def run(self) -> None:
         if self.path == HEALTH_PATH:
-            payload = json.dumps(self.proxy.health(), ensure_ascii=False).encode("utf-8")
-            await self._respond(200, [(b"content-type", b"application/json")], payload)
+            json_type = (b"content-type", b"application/json")
+            if self.method not in ("GET", "HEAD"):
+                payload = _error_body("method not allowed")
+                await self._respond(405, [json_type, (b"allow", b"GET, HEAD")], payload)
+            else:
+                payload = json.dumps(self.proxy.health(), ensure_ascii=False).encode("utf-8")
+                await self._respond(200, [json_type], payload, head=self.method == "HEAD")
             await self._end()
             return
         started = time.monotonic()
@@ -467,6 +476,7 @@ class _Exchange:
             return
         watcher = asyncio.create_task(self._watch())
         work = asyncio.create_task(self._dispatch(body))
+        aborted: _UpstreamAborted | None = None
         try:
             await asyncio.wait({watcher, work}, return_when=asyncio.FIRST_COMPLETED)
             if not work.done():
@@ -479,6 +489,8 @@ class _Exchange:
                 exc = work.exception()
                 if isinstance(exc, _ClientGone):
                     self._mark_gone()
+                elif isinstance(exc, _UpstreamAborted):
+                    aborted = exc
                 elif exc is not None:
                     logger.error("proxy request failed", exc_info=exc)
                     self.proxy.log.warn("프록시 내부 오류(%s)" % type(exc).__name__)
@@ -495,6 +507,10 @@ class _Exchange:
             await asyncio.gather(watcher, return_exceptions=True)
             self.rec.ms_total = int((time.monotonic() - started) * 1000)
             await asyncio.to_thread(self.proxy.log.write, self.rec)
+        if aborted is not None:
+            # Raising after the response started makes the ASGI server drop the connection, so the client
+            # sees a truncated body instead of a clean end it would mistake for a complete response.
+            raise RuntimeError("upstream body failed midway: %s" % aborted) from aborted
 
     def _mark_gone(self) -> None:
         self.rec.error = "client-disconnected"
@@ -544,10 +560,13 @@ class _Exchange:
             self.ended = True
             await self._send_message({"type": "http.response.body", "body": b"", "more_body": False})
 
-    async def _respond(self, status: int, headers: list[tuple[bytes, bytes]], body: bytes) -> None:
+    async def _respond(
+        self, status: int, headers: list[tuple[bytes, bytes]], body: bytes, *, head: bool = False
+    ) -> None:
         headers = [*headers, (b"content-length", str(len(body)).encode("ascii"))]
         await self._start(status, headers)
-        await self._body(body)
+        if not head:
+            await self._body(body)
 
     async def _emit(self, events: list[SseEvent]) -> None:
         for event in events:
@@ -557,11 +576,16 @@ class _Exchange:
 
     def _upstream_url(self) -> str:
         base = self.proxy.strong.base_url.rstrip("/")
-        if self.path == "/v1" or self.path.startswith("/v1/"):
-            url = base + self.path[3:]
+        raw_path = self.scope.get("raw_path")
+        if isinstance(raw_path, bytes) and raw_path:
+            path = raw_path.split(b"?", 1)[0].decode("latin-1")  # keeps %2F and other escapes as sent
+        else:
+            path = urllib.parse.quote(self.path)
+        if path == "/v1" or path.startswith("/v1/"):
+            url = base + path[3:]
         else:
             parts = urllib.parse.urlsplit(base)
-            url = "%s://%s%s" % (parts.scheme, parts.netloc, self.path)
+            url = "%s://%s%s" % (parts.scheme, parts.netloc, path)
         query = self.scope.get("query_string", b"")
         if query:
             url += "?" + query.decode("latin-1")
@@ -580,6 +604,15 @@ class _Exchange:
             key = self.proxy.strong.api_key()
             if key:
                 headers.append(("authorization", "Bearer %s" % key))
+        return headers
+
+    @staticmethod
+    def _own_headers(spec: ModelSpec) -> dict[str, str]:
+        """Headers for a request the proxy makes itself: the model's own key, no client headers."""
+        headers = {"content-type": "application/json", "accept": "*/*", "accept-encoding": "identity"}
+        key = spec.api_key()
+        if key:
+            headers["authorization"] = "Bearer %s" % key
         return headers
 
     @staticmethod
@@ -626,7 +659,9 @@ class _Exchange:
                 await self._body(chunk)
         except httpx.HTTPError as exc:
             self.rec.error = "upstream-midstream:%s" % _reason_of(exc)
-            self.proxy.log.warn("상위 스트림 중간 실패(%s)" % _reason_of(exc))
+            self.proxy.upstream_ok = False
+            self.proxy.log.warn("상위 스트림 중간 실패(%s) — 연결 끊음" % _reason_of(exc))
+            raise _UpstreamAborted(_reason_of(exc)) from exc
 
     # ---- dispatch
 
@@ -752,6 +787,8 @@ class _Exchange:
         rec.history_uncached = len(history) - rec.history_replaced
         latest = list(dict.fromkeys(seg.text for seg in plan.segments if seg.latest))
         if not latest:
+            if any(is_hangul(ch) for ch in _last_user_text(body)):
+                rec.input = "skipped-low-hangul"
             return translations, False
         rec.input_chars = sum(len(text) for text in latest)
         rec.input_share = round(hangul_share("\n\n".join(latest))[0], 3)
@@ -829,6 +866,8 @@ class _Exchange:
                 event: SseEvent = item
                 _remember_meta(meta, event.data)
                 await self._emit(judge.feed(event, time.monotonic()) if judge is not None else [event])
+                if judge is not None and judge.is_holding():
+                    await self._keepalive_if_idle()  # a steady token flow never hits the timeout branch
                 if event.done and not saw_done:
                     saw_done = True
                     if judge is not None and judge.wants_remedy and not self.gone.is_set():
@@ -930,7 +969,11 @@ class _Exchange:
         async def run() -> str:
             client = proxy.client()
             request = client.build_request(
-                "POST", self._upstream_url(), content=payload, headers=self._request_headers(), timeout=proxy.timeout
+                "POST",
+                self._upstream_url(),
+                content=payload,
+                headers=self._own_headers(proxy.strong),
+                timeout=proxy.timeout,
             )
             try:
                 response = await client.send(request, stream=True)
@@ -964,6 +1007,8 @@ class _Exchange:
                         reason = await forward(rewrite_judge.feed(event, time.monotonic()))
                         if reason:
                             return reason
+                        if not streaming:
+                            await self._keepalive_if_idle()
                         if saw_done:
                             if not streaming:
                                 return "rewrite-%s" % (rewrite_judge.label or "empty")
@@ -1057,7 +1102,7 @@ class _Exchange:
                 response = await client.post(
                     self._upstream_url(),
                     content=json.dumps(rewrite, ensure_ascii=False).encode("utf-8"),
-                    headers=self._request_headers(),
+                    headers=self._own_headers(proxy.strong),
                     timeout=proxy.timeout,
                 )
         except TimeoutError:

@@ -304,7 +304,37 @@ class RoutingTest(ProxyTestCase):
         reply = await proxy.request("DELETE", "/other/path", content=b"abc")
         self.assertEqual(str(seen[2].url), "http://up.test/other/path")
         self.assertEqual(seen[2].content, b"abc")
-        self.assertEqual([r["kind"] for r in self.records()], ["pass", "pass", "pass"])
+
+        await proxy.get("/v1/files/a%2Fb%20c?q=x%2Fy")
+        self.assertEqual(seen[3].url.raw_path, b"/v1/files/a%2Fb%20c?q=x%2Fy")
+        self.assertEqual([r["kind"] for r in self.records()], ["pass"] * 4)
+
+    async def test_passthrough_midstream_failure_aborts(self) -> None:
+        async def body() -> AsyncIterator[bytes]:
+            yield b'data: {"a": 1}\n\n'
+            raise httpx.ReadError("boom")
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            await request.aread()
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body())
+
+        site = self.make_site("http://up.test/v1", "http://tr.test/v1")
+        proxy = await self.asgi(site, client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        with self.assertRaises(RuntimeError):  # ASGITransport re-raises what makes a real server drop the socket
+            await proxy.post("/v1/chat/completions", json=self.chat("hi", model="other", stream=True))
+        self.assertEqual(self.records()[0]["error"], "upstream-midstream:ReadError")
+
+    async def test_health_methods(self) -> None:
+        site = self.make_site("http://127.0.0.1:9/v1", "http://127.0.0.1:9/v1")
+        proxy = await self.asgi(site)
+        head = await proxy.head(HEALTH_PATH)
+        self.assertEqual(head.status_code, 200)
+        self.assertEqual(head.content, b"")
+        for method in ("POST", "PUT", "DELETE"):
+            reply = await proxy.request(method, HEALTH_PATH)
+            self.assertEqual(reply.status_code, 405)
+            self.assertEqual(reply.headers["allow"], "GET, HEAD")
+            self.assertEqual(reply.json()["error"]["type"], "llmm_proxy")
 
     async def test_auth_forwarded_and_added(self) -> None:
         upstream = self.server(responder=answering("ok"))
@@ -614,6 +644,27 @@ class InputTest(ProxyTestCase):
         self.assertEqual(bad.status_code, 400)
         self.assertEqual(self.records()[-1]["kind"], "pass")
 
+    async def test_low_hangul_latest_with_korean_history(self) -> None:
+        upstream = self.server(responder=answering(KO_ANSWER))
+        translator = self.translator_server()
+        site = self.make_site(upstream.base_url, translator.base_url)
+        proxy = await self.asgi(site)
+        latest = "Please run the failing parser tests in the repository again and report back, 감사"
+        body = {
+            "model": ALIAS,
+            "messages": [
+                {"role": "user", "content": KO_QUESTION},
+                {"role": "assistant", "content": KO_ANSWER},
+                {"role": "user", "content": latest},
+            ],
+        }
+        await proxy.post("/v1/chat/completions", json=body)
+        record = self.records()[0]
+        self.assertEqual(record["input"], "skipped-low-hangul")
+        self.assertEqual(record["history_uncached"], 1)
+        self.assertEqual(translator.requests, [])
+        self.assertEqual(user_texts(upstream.requests[0])[-1], latest)
+
     async def test_100kb_korean_input(self) -> None:
         upstream = self.server(responder=answering(KO_ANSWER))
         translator = self.translator_server()
@@ -697,6 +748,33 @@ class AnswerTest(ProxyTestCase):
         self.assertEqual([event.data for event in events[:-1]], chunks)
         self.assertEqual(self.records()[0]["answer"], "korean")
 
+    async def test_keepalive_steady_stream_while_buffered(self) -> None:
+        chunks = stream_chunks(EN_ANSWER * 10, pieces=30)
+
+        async def body() -> AsyncIterator[bytes]:
+            for chunk in chunks:
+                yield b"data: " + json.dumps(chunk).encode("utf-8") + b"\n\n"
+                await asyncio.sleep(0.04)  # a steady token flow, faster than the tick
+            yield b"data: [DONE]\n\n"
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            await request.aread()
+            if request.url.host == "tr.test":
+                return httpx.Response(200, json=translator_reply(json.loads(request.content)))
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body())
+
+        site = self.make_site(
+            "http://up.test/v1", "http://tr.test/v1", {"upstream": {"keepalive_s": 0.2}, "answer": {"hold_chars": 20}}
+        )
+        proxy = await self.asgi(site, client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        reply = await proxy.post("/v1/chat/completions", json=self.chat(KO_QUESTION, stream=True))
+        events = await events_of(reply.content)
+        keepalives = sum(1 for event in events if event.comment)
+        self.assertGreaterEqual(keepalives, 3)  # about 1.3 s buffered at keepalive_s 0.2
+        record = self.records()[0]
+        self.assertEqual(record["keepalives"], keepalives)
+        self.assertEqual(record["remedy"], "translated")
+
     async def test_stream_ending_without_done_still_remedied(self) -> None:
         wire = b"".join(
             b"data: " + json.dumps(chunk, ensure_ascii=False).encode("utf-8") + b"\n\n"
@@ -771,8 +849,14 @@ class AnswerTest(ProxyTestCase):
         site = self.make_site(upstream.base_url, translator.base_url, {"answer": {"remedy": "rewrite"}})
         proxy = await self.asgi(site)
         body = self.chat(KO_QUESTION, stream=True, tools=tools, chat_template_kwargs={"enable_thinking": True})
-        reply = await proxy.post("/v1/chat/completions", json=body)
+        client_headers = {"Authorization": "Bearer client-key", "X-Custom": "client"}
+        with patch.dict("os.environ", {KEY_ENV: "site-key"}):
+            reply = await proxy.post("/v1/chat/completions", json=body, headers=client_headers)
         events = await events_of(reply.content)
+        self.assertEqual(upstream.request_headers[0]["authorization"], "Bearer client-key")
+        self.assertEqual(upstream.request_headers[0]["x-custom"], "client")
+        self.assertEqual(upstream.request_headers[1]["authorization"], "Bearer site-key")
+        self.assertNotIn("x-custom", upstream.request_headers[1])
         self.assertEqual(self.records()[0]["remedy"], "rewritten", self.warn.getvalue())
         self.assertEqual(content_of(events), KO_ANSWER)
         self.assertEqual(len(upstream.requests), 2)
@@ -788,6 +872,29 @@ class AnswerTest(ProxyTestCase):
         self.assertEqual(data_of(events[-2])["usage"]["total_tokens"], 12)
         self.assertEqual(self.records()[0]["remedy"], "rewritten")
         self.assertEqual(len(translator.requests), 1)
+
+    async def test_rewrite_nonstream_uses_own_credentials(self) -> None:
+        def respond(body: dict[str, Any]) -> dict[str, Any]:
+            last = body["messages"][-1]["content"]
+            rewrite = isinstance(last, str) and last.startswith(REWRITE_PROMPT_START)
+            return completion(KO_ANSWER if rewrite else EN_ANSWER)
+
+        upstream = self.server(responder=respond)
+        translator = self.translator_server()
+        site = self.make_site(upstream.base_url, translator.base_url, {"answer": {"remedy": "rewrite"}})
+        proxy = await self.asgi(site)
+        with patch.dict("os.environ", {KEY_ENV: ""}):
+            reply = await proxy.post(
+                "/v1/chat/completions",
+                json=self.chat(KO_QUESTION),
+                headers={"Authorization": "Bearer client-key", "X-Custom": "client"},
+            )
+        self.assertEqual(reply.json()["choices"][0]["message"]["content"], KO_ANSWER)
+        self.assertEqual(upstream.request_headers[0]["authorization"], "Bearer client-key")
+        self.assertNotIn("authorization", upstream.request_headers[1])
+        self.assertNotIn("x-custom", upstream.request_headers[1])
+        self.assertIs(upstream.requests[1]["stream"], False)
+        self.assertEqual(self.records()[0]["remedy"], "rewritten")
 
     async def test_rewrite_in_english_falls_back_to_original(self) -> None:
         upstream = self.server(responder=answering(EN_ANSWER))
