@@ -28,8 +28,8 @@ Write docs/migration.md. It explains how to move a config file from version 1 to
 
 2. Write one statement per bullet under `## Criteria`. A reviewer must be able to check it by reading the files.
 3. Run this command in the project folder. The parts in `[ ]` are optional:
-   `python -m llmmanager refine TASK.md [--site F] [--workdir DIR] [--rounds N]`
-   Example: `python -m llmmanager refine refine-task.md --rounds 3`
+   `{{llmm}} refine TASK.md [--site F] [--workdir DIR] [--rounds N]`
+   Example: `{{llmm}} refine refine-task.md --rounds 3`
 4. Wait until the command ends. It can take a long time. Do not start it a second time.
 5. The command prints the paths of the critique files `critique-1.md`, `critique-2.md` ... Read them. The highest number is the last round.
 6. The folders `attempt-1`, `attempt-2` ... of the same run hold the logs of each round.

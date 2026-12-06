@@ -5,6 +5,7 @@ import unittest
 
 from llmmanager import assets
 from llmmanager.contracts import AGENT_DOCS, AGENT_OMO, AGENT_SKILLS, KIND_DOC, KIND_OWNED
+from llmmanager.invocation import invocation_text
 from llmmanager.render import shared
 from llmmanager.verdict import parse_marker, parse_verdict
 from tests.support import make_site
@@ -22,21 +23,22 @@ SKILL_NAMES = [
 ]
 
 # The syntax from the plan's "Fixed names", without the padding that aligns the block there.
+LLMM = invocation_text(make_site())
 FIXED_CLI = {
-    "probe": "python -m llmmanager probe [--site F] [--timeout N] [--json]",
-    "render": "python -m llmmanager render [--site F] [--out DIR]",
-    "install": "python -m llmmanager install [--site F] [--dry-run] [--only opencode,hermes,omo,skills]",
-    "restore": "python -m llmmanager restore [--site F] [--list] [--backup NAME]",
-    "plan": "python -m llmmanager plan REQUEST.md [--site F] [--workdir DIR]",
-    "run": "python -m llmmanager run [--site F] [--only ID ...] [--base REF] [--skip-preflight] [--stop-on-failure]",
-    "verify": "python -m llmmanager verify TASK.md [--site F] [--workdir DIR]",
-    "status": "python -m llmmanager status [--site F] [--run ID]",
-    "report": "python -m llmmanager report [--site F] [--run ID]",
-    "feedback": "python -m llmmanager feedback [--site F] [--run ID] [--out FILE]",
-    "compete": "python -m llmmanager compete TASK.md [--site F] [--workdir DIR] [--candidates N] [--pick model|human]",
-    "refine": "python -m llmmanager refine TASK.md [--site F] [--workdir DIR] [--rounds N]",
-    "vote": "python -m llmmanager vote TASK.md [--site F] [--workdir DIR] [--samples N]",
-    "panel": "python -m llmmanager panel TASK.md [--site F] [--workdir DIR]",
+    "probe": LLMM + " probe [--site F] [--timeout N] [--json]",
+    "render": LLMM + " render [--site F] [--out DIR]",
+    "install": LLMM + " install [--site F] [--dry-run] [--only opencode,hermes,omo,skills]",
+    "restore": LLMM + " restore [--site F] [--list] [--backup NAME]",
+    "plan": LLMM + " plan REQUEST.md [--site F] [--workdir DIR]",
+    "run": LLMM + " run [--site F] [--only ID ...] [--base REF] [--skip-preflight] [--stop-on-failure]",
+    "verify": LLMM + " verify TASK.md [--site F] [--workdir DIR]",
+    "status": LLMM + " status [--site F] [--run ID]",
+    "report": LLMM + " report [--site F] [--run ID]",
+    "feedback": LLMM + " feedback [--site F] [--run ID] [--out FILE]",
+    "compete": LLMM + " compete TASK.md [--site F] [--workdir DIR] [--candidates N] [--pick model|human]",
+    "refine": LLMM + " refine TASK.md [--site F] [--workdir DIR] [--rounds N]",
+    "vote": LLMM + " vote TASK.md [--site F] [--workdir DIR] [--samples N]",
+    "panel": LLMM + " panel TASK.md [--site F] [--workdir DIR]",
 }
 
 CLI_LINES = {
@@ -190,12 +192,12 @@ class SharedRenderTest(unittest.TestCase):
     def test_every_cli_mention_matches_the_fixed_syntax(self) -> None:
         mentions = 0
         for artifact in self.artifacts:
-            spans = re.findall(r"`(python -m llmmanager [^`\n]*)`", artifact.content)
+            spans = re.findall(r"`(%s [^`\n]*)`" % re.escape(LLMM), artifact.content)
             # Every mention is inline code, so none escapes the comparison below.
-            self.assertEqual(len(spans), artifact.content.count("python -m llmmanager"), artifact.relpath)
+            self.assertEqual(len(spans), artifact.content.count(LLMM + " "), artifact.relpath)
             mentions += len(spans)
             for span in spans:
-                command = span.split()[3]
+                command = span[len(LLMM) :].split()[0]
                 self.assertIn(command, FIXED_CLI, artifact.relpath)
                 if "[" in span:
                     self.assertEqual(span, FIXED_CLI[command], artifact.relpath)
@@ -368,7 +370,7 @@ class SharedRenderTest(unittest.TestCase):
         lowered = content.lower()
         self.assertIn("one deliverable", lowered)
         self.assertIn("queue/draft/", content)
-        self.assertIn("python -m llmmanager plan REQUEST.md [--site F] [--workdir DIR]", content)
+        self.assertIn(FIXED_CLI["plan"], content)
 
     def test_split_uses_the_queue_folder_of_the_site(self) -> None:
         site = make_site({"queue_dir": "work/q"})
@@ -403,7 +405,7 @@ class SharedRenderTest(unittest.TestCase):
 
     def test_verify_before_done_runs_checks_then_reviewer(self) -> None:
         content = self.skill("llmm-verify-before-done").content
-        self.assertIn("python -m llmmanager verify TASK.md [--site F] [--workdir DIR]", content)
+        self.assertIn(FIXED_CLI["verify"], content)
         self.assertIn("llmm-reviewer", content)
         lowered = content.lower()
         checks = lowered.index("run every check")

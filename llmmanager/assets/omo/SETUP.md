@@ -29,7 +29,7 @@ llmmanager는 `{{omo_dir}}/agent/models.json`을 만들지 않습니다. 이 파
 - fast: `{{fast_ref}}`
 
 이 이름은 1번에서 등록된 이름과 글자 하나까지 같아야 합니다.
-다르면 사이트 파일(`site.json`)의 `omo.refs`에 등록된 이름을 적고 `python -m llmmanager render`와 `python -m llmmanager install`을 다시 실행합니다.
+다르면 사이트 파일(`site.json`)의 `omo.refs`에 등록된 이름을 적고 `{{llmm}} render`와 `{{llmm}} install`을 다시 실행합니다.
 
 ```json
 "omo": { "refs": { "strong": "등록된-프로바이더/등록된-모델", "fast": "등록된-프로바이더/등록된-모델" } }
@@ -57,4 +57,4 @@ omo doctor --models
 - OmO의 기본 모델 체인은 전부 외부 모델입니다. 그래서 `omo.jsonc`가 내장 에이전트 4종과 카테고리 10종을 모두 위 두 모델로 재정의합니다.
 - OmO 문서는 지원 목록 밖의 모델을 메인 에이전트로 쓰는 것을 지원하지 않는다고 적습니다. 사내 모델은 전용 프롬프트 없이 일반 프롬프트로 동작합니다.
 - llmmanager의 `llmm-*` 스킬은 `{{skills_dir}}/`에 설치됩니다. 이 폴더가 `~/.agents/skills`이면 OmO Native가 직접 읽습니다. `omo setup`이 전역 스킬을 `{{omo_dir}}/agent/skills/`로 가져오겠다고 하면 건너뜁니다. 두 곳에 같은 스킬이 있으면 시작할 때마다 중복 경고가 납니다.
-- OmO Native의 무인 실행 명령은 문서에 없습니다. `python -m llmmanager run`은 OpenCode로 작업을 실행합니다.
+- OmO Native의 무인 실행 명령은 문서에 없습니다. `{{llmm}} run`은 OpenCode로 작업을 실행합니다.

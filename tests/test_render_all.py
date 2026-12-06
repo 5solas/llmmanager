@@ -26,7 +26,10 @@ from llmmanager.contracts import (
     HermesSetting,
 )
 from llmmanager.errors import LlmManagerError
+from llmmanager.invocation import invocation_text
 from tests.support import REPO_ROOT, example_site_dict, make_site
+
+LLMM = invocation_text(make_site())
 
 
 def opencode_builder(site):
@@ -308,12 +311,12 @@ class InstallDocTest(unittest.TestCase):
         self.assertEqual(status["opencode/agents/llmm-worker.md"], "문서로 확인됨")
 
     def test_recommended_way_is_dry_run_then_install(self):
-        dry = self.text.index("python -m llmmanager install --dry-run")
-        real = self.text.index("python -m llmmanager install\n")
+        dry = self.text.index(LLMM + " install --dry-run")
+        real = self.text.index(LLMM + " install\n")
         self.assertLess(dry, real)
 
     def test_manual_way_comes_after_the_recommended_way_and_before_the_checks(self):
-        recommended = self.text.index("python -m llmmanager install\n")
+        recommended = self.text.index(LLMM + " install\n")
         manual = self.text.index("\n## 수동 방법\n")
         checks = self.text.index("hermes config check")
         self.assertLess(recommended, manual)
@@ -381,26 +384,14 @@ class InstallDocTest(unittest.TestCase):
         self.assertLess(self.text.index("\n## 수동 방법\n"), start)
         self.assertLess(start, self.text.index("\n## 설치 후 확인\n"))
         self.assertIn("프로젝트 폴더", section)
-        self.assertIn("python -m llmmanager", section)
+        self.assertIn(LLMM, section)
 
-    def test_step_before_the_agents_are_used_gives_the_install_and_the_pythonpath_way(self):
+    def test_step_before_the_agents_are_used_gives_the_uv_sync_way(self):
         section = self.before_use_section()
-        lines = section.splitlines()
-        pip = lines.index("pip install -e .")
-        (setx,) = [index for index, line in enumerate(lines) if line.startswith('setx PYTHONPATH "')]
-        (export,) = [index for index, line in enumerate(lines) if line.startswith('export PYTHONPATH="')]
-        self.assertLess(pip, setx)
-        self.assertLess(pip, export)
-        headings = [line for line in lines if line.startswith("### ")][:2]
-        self.assertIn("권장", headings[0])
-        self.assertIn("대안", headings[1])
-        self.assertLess(lines.index(headings[0]), pip)
-        self.assertLess(pip, lines.index(headings[1]))
-        self.assertLess(lines.index(headings[1]), min(setx, export))
-        # The recommended way can fail where pip cannot fetch setuptools.
-        (caveat,) = [line for line in lines[pip : lines.index(headings[1])] if "setuptools" in line]
-        self.assertIn("대안", caveat)
-        self.assertIn("~/.bashrc", section)
+        self.assertIn("\nuv sync --frozen\n", section)
+        self.assertIn("uv_path", section)
+        for legacy in ("pip install", "PYTHONPATH", "setx"):
+            self.assertNotIn(legacy, section)
 
     def test_step_before_the_agents_are_used_says_where_the_site_file_is_looked_up(self):
         section = self.before_use_section()
@@ -413,7 +404,7 @@ class InstallDocTest(unittest.TestCase):
                 self.assertIn("`site.json`", line)
 
     def test_restore_command(self):
-        self.assertIn("python -m llmmanager restore", self.text)
+        self.assertIn(LLMM + " restore", self.text)
 
     def test_site_check_list_has_every_note_and_every_unverified_setting(self):
         items = site_check_items(self.text)

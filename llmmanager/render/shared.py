@@ -15,6 +15,7 @@ import os
 
 from llmmanager import assets
 from llmmanager.contracts import AGENT_DOCS, AGENT_OMO, AGENT_SKILLS, KIND_DOC, KIND_OWNED, Artifact
+from llmmanager.invocation import invocation_text
 from llmmanager.site import Site
 
 SKILL_NAMES = (
@@ -54,6 +55,7 @@ def build(site: Site) -> list[Artifact]:
     """The shared skills (one artifact per destination) and the AGENTS.md template."""
     values = {
         "fingerprint_line": site.fingerprint_line(),
+        "llmm": invocation_text(site),
         "queue_dir": site.queue_dir.replace("\\", "/").rstrip("/"),
     }
     skills_dir = site.paths["skills_dir"].rstrip("/\\")

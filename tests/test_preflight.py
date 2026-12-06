@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from llmmanager.invocation import invocation_text
 from llmmanager.preflight import PreflightResult, check_installed
 from llmmanager.site import FINGERPRINT_MARKER, HOME_ENV
 from tests.support import make_site
@@ -30,14 +31,14 @@ class CheckInstalledTest(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("OpenCode config not found", result.message)
         self.assertIn(str(self.config), result.message)
-        self.assertIn("run: python -m llmmanager install", result.message)
+        self.assertIn("run: %s install" % invocation_text(self.site), result.message)
 
     def test_file_without_marker_is_not_ok(self):
         self.write_config('{\n  "model": "corp/strong"\n}\n')
         result = check_installed(self.site, self.env)
         self.assertFalse(result.ok)
         self.assertIn("config was not installed by llmmanager", result.message)
-        self.assertIn("python -m llmmanager install", result.message)
+        self.assertIn("%s install" % invocation_text(self.site), result.message)
 
     def test_marker_without_a_fingerprint_counts_as_no_marker(self):
         self.write_config("// %s\n{}\n" % FINGERPRINT_MARKER)

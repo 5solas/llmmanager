@@ -26,8 +26,8 @@ python -m pytest tests/http -q
 2. Write one command per line under `## Checks`. Do not use pipes or `&&`.
 3. In a git repository every candidate starts from the last commit. If the folder has uncommitted changes, ask the user before you continue.
 4. Run this command in the project folder. The parts in `[ ]` are optional:
-   `python -m llmmanager compete TASK.md [--site F] [--workdir DIR] [--candidates N] [--pick model|human]`
-   Example: `python -m llmmanager compete compete-task.md --candidates 2`
+   `{{llmm}} compete TASK.md [--site F] [--workdir DIR] [--candidates N] [--pick model|human]`
+   Example: `{{llmm}} compete compete-task.md --candidates 2`
 5. Wait until the command ends. It can take a long time. Do not start it a second time.
 6. The command prints the path of `comparison.md`. Read that file. It lists the candidates, their check results, pros and cons, and the winner.
 7. The folders `cand-A`, `cand-B` ... next to `comparison.md` hold the logs of each candidate.

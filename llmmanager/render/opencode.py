@@ -22,6 +22,7 @@ from llmmanager.contracts import (
     Artifact,
 )
 from llmmanager.errors import SiteError
+from llmmanager.invocation import invocation_text
 from llmmanager.site import THINKING_OFF, THINKING_TOGGLE, ModelSpec, Provider, Site
 
 SCHEMA_URL = "https://opencode.ai/config.json"
@@ -30,10 +31,7 @@ DENIED_SHELL = ("git push *", "git reset --hard *", "git clean *", "rm -rf /*", 
 COMMANDS = ("llmm-spec", "llmm-split", "llmm-verify", "llmm-review")
 
 CONFIG_NOTE = "instructions 경로의 ~ 가 홈 폴더로 풀리는지 문서에 없다. 풀리지 않으면 절대 경로로 바꾼다."
-VERIFY_NOTE = (
-    "검사가 실패해 `python -m llmmanager verify`가 0이 아닌 코드로 끝날 때도 "
-    "그 출력이 프롬프트에 들어가는지는 문서에 없다."
-)
+VERIFY_NOTE = "검사가 실패해 `%s verify`가 0이 아닌 코드로 끝날 때도 그 출력이 프롬프트에 들어가는지는 문서에 없다."
 
 
 # The site file's rule for provider ids, matched against the whole string. The id is written
@@ -162,7 +160,7 @@ def _config(site: Site) -> dict[str, Any]:
 def _config_text(site: Site, config: dict[str, Any]) -> str:
     header = [
         "// llmmanager: generated from the site file. To change it, edit the site file",
-        "// and run `python -m llmmanager install` again.",
+        "// and run `%s install` again." % invocation_text(site),
         "// " + site.fingerprint_line(),
     ]
     return "\n".join(header) + "\n" + json.dumps(config, indent=2, ensure_ascii=False) + "\n"
@@ -202,6 +200,7 @@ def _agent_text(
 def build(site: Site) -> list[Artifact]:
     """All OpenCode artifacts for this site. Raises :class:`SiteError` for a provider id it cannot write."""
     _check_provider_ids(site)
+    llmm = invocation_text(site)
     opencode_dir = site.paths["opencode_dir"]
     queue = _queue_dir(site)
     draft_dir = queue + "/draft"
@@ -231,7 +230,9 @@ def build(site: Site) -> list[Artifact]:
         ),
         owned(
             "llmm-protocol.md",
-            assets.fill(assets.read_text("opencode/llmm-protocol.md"), fingerprint_line=site.fingerprint_line()),
+            assets.fill(
+                assets.read_text("opencode/llmm-protocol.md"), fingerprint_line=site.fingerprint_line(), llmm=llmm
+            ),
         ),
         owned(
             "agents/%s.md" % AGENT_WORKER,
@@ -280,11 +281,12 @@ def build(site: Site) -> list[Artifact]:
         content = assets.fill(
             assets.read_text("opencode/commands/%s.md" % name),
             fingerprint_line=site.fingerprint_line(),
+            llmm=llmm,
             draft_dir=draft_dir,
             ready_dir=queue + "/ready",
             task_format=task_format,
             review_format=REVIEW_FORMAT,
         )
-        note = VERIFY_NOTE if name == "llmm-verify" else ""
+        note = VERIFY_NOTE % llmm if name == "llmm-verify" else ""
         artifacts.append(owned("commands/%s.md" % name, content, note))
     return artifacts
