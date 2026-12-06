@@ -11,10 +11,13 @@ from typing import Any
 from llmmanager.brief import REVIEW_FORMAT
 from llmmanager.contracts import AGENT_OPENCODE, KIND_JSON_MERGE, KIND_OWNED
 from llmmanager.errors import SiteError
+from llmmanager.invocation import invocation_text
 from llmmanager.render.opencode import build
 from llmmanager.site import HOME_ENV, expand_path
 from llmmanager.verdict import parse_marker, parse_verdict
 from tests.support import make_site
+
+LLMM = invocation_text(make_site())
 
 DENIED_SHELL = ["git push *", "git reset --hard *", "git clean *", "rm -rf /*", "sudo *"]
 
@@ -624,7 +627,7 @@ class CommandFileTests(unittest.TestCase):
     def test_verify(self):
         meta, body = self.parsed["llmm-verify"]
         self.assertEqual(set(meta), {"description"})
-        self.assertIn("!`python -m llmmanager verify $ARGUMENTS`", body)
+        self.assertIn("!`%s verify $ARGUMENTS`" % LLMM, body)
         self.assertIn("fail", body.lower())
         self.assertIn("fix", body.lower())
 

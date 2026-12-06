@@ -7,6 +7,7 @@ from typing import Any
 
 from llmmanager import assets
 from llmmanager.contracts import AGENT_OMO, KIND_DOC, KIND_JSON_MERGE, Artifact
+from llmmanager.invocation import invocation_text
 from llmmanager.site import ALIAS_FAST, ALIAS_STRONG, ALIASES, THINKING_TOGGLE, Site
 
 SCHEMA_URL = "https://raw.githubusercontent.com/code-yeongyu/oh-my-openagent/dev/assets/omo.schema.json"
@@ -29,7 +30,7 @@ HIGH_REASONING_CATEGORIES = ("deep-high", "ultrabrain", "architect")
 HEADER = (
     "// llmmanager: OmO Native settings generated from the site file.\n"
     "// %s\n"
-    "// Change the site file and run `python -m llmmanager install` instead of editing these keys.\n"
+    "// Change the site file and run `%s install` instead of editing these keys.\n"
 )
 
 
@@ -107,6 +108,7 @@ def _setup_doc(site: Site) -> str:
     return assets.fill(
         assets.read_text("omo/SETUP.md"),
         fingerprint_line=site.fingerprint_line(),
+        llmm=invocation_text(site),
         omo_dir=_omo_dir(site),
         skills_dir=site.paths["skills_dir"].replace("\\", "/").rstrip("/"),
         model_rows="\n".join(rows),
@@ -118,7 +120,11 @@ def _setup_doc(site: Site) -> str:
 def build(site: Site) -> list[Artifact]:
     """Return the OmO Native artifacts: the shared ``omo.jsonc`` and the Korean setup guide."""
     managed = _managed(site)
-    config = HEADER % site.fingerprint_line() + json.dumps(managed, indent=2, ensure_ascii=False) + "\n"
+    config = (
+        HEADER % (site.fingerprint_line(), invocation_text(site))
+        + json.dumps(managed, indent=2, ensure_ascii=False)
+        + "\n"
+    )
     return [
         Artifact(
             agent=AGENT_OMO,

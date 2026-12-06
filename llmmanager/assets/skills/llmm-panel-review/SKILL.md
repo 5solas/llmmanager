@@ -28,8 +28,8 @@ python -m pytest tests/http -q
 
 2. Write one command per line under `## Checks`. Do not use pipes or `&&`.
 3. Run this command in the project folder. The parts in `[ ]` are optional:
-   `python -m llmmanager panel TASK.md [--site F] [--workdir DIR]`
-   Example: `python -m llmmanager panel panel-task.md`
+   `{{llmm}} panel TASK.md [--site F] [--workdir DIR]`
+   Example: `{{llmm}} panel panel-task.md`
 4. Wait until the command ends. Do not start it a second time.
 5. The command prints the path of `panel.md`. Read that file. It has the verdict and the reasons of each viewpoint.
 6. The folder `attempt-1` of the same run holds the log of each reviewer.

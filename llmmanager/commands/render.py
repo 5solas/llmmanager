@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from llmmanager.cli import add_site_argument, site_from_args
+from llmmanager.invocation import uv_warning
 from llmmanager.render import render_all, write_out
 
 
 def _run(args) -> int:
     site = site_from_args(args)
     out_dir = Path(args.out)
+    warning = uv_warning(site)
+    if warning:
+        print(warning, file=sys.stderr)
     paths = write_out(render_all(site), out_dir)
     print("wrote %d files to %s" % (len(paths), out_dir))
     return 0

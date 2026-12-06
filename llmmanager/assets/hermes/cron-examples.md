@@ -1,17 +1,17 @@
 # Hermes 야간 실행 예시
 
 llmmanager 대기열을 Hermes가 밤마다 돌리게 하는 방법이다.
-Hermes는 `llmmanager-run` 스킬에 따라 `python -m llmmanager run`과 `python -m llmmanager report`만 실행하고,
+Hermes는 `llmmanager-run` 스킬에 따라 `{{llmm}} run`과 `{{llmm}} report`만 실행하고,
 보고서를 요약해 전달한다. 작업 파일을 고치거나 직접 재시도하지 않는다.
 준비된 작업이 없거나 실행이 시작되지 못한 날에는 보고서를 요약하지 않고 그 사실만 전한다. 이전 실행의 결과를 그날 결과로 전하지 않는다.
 
 ## 준비
 
-- `python -m llmmanager install`로 스킬을 설치한다. 설치 위치: `{{skill_dest}}`
-- `--workdir`에 적는 폴더는 프로젝트 저장소가 아니라 대기열이 있는 폴더다. `python -m llmmanager run`은 사이트 파일의 `queue_dir`과 `runs_dir`(기본값 `queue`, `runs`)이 상대 경로이면 명령을 시작한 폴더 기준으로 찾는다. 도구 폴더(llmmanager 저장소를 받은 폴더)나 대기열 전용 폴더를 쓴다. 아래 예시의 `/home/me/llmmanager`는 도구 폴더다.
+- `{{llmm}} install`로 스킬을 설치한다. 설치 위치: `{{skill_dest}}`
+- `--workdir`에 적는 폴더는 프로젝트 저장소가 아니라 대기열이 있는 폴더다. `{{llmm}} run`은 사이트 파일의 `queue_dir`과 `runs_dir`(기본값 `queue`, `runs`)이 상대 경로이면 명령을 시작한 폴더 기준으로 찾는다. 도구 폴더(llmmanager 저장소를 받은 폴더)나 대기열 전용 폴더를 쓴다. 아래 예시의 `/home/me/llmmanager`는 도구 폴더다.
 - 고칠 프로젝트의 폴더는 작업 파일마다 `workdir:` 줄에 절대 경로로 적는다. 대기열 폴더와 같을 필요가 없다.
-- Hermes가 실행하는 `python`이 llmmanager를 불러올 수 있어야 한다. 도구 폴더에서 `pip install -e .`를 실행하거나 `PYTHONPATH`에 도구 폴더를 넣는다. 방법과 사이트 파일을 찾는 순서는 `INSTALL.md`의 "에이전트를 쓰기 전에" 절에 있다.
-- 대기열 폴더에서 `python -m llmmanager run`이 손으로 먼저 한 번 돌아가는지 확인한다.
+- 생성된 호출 문자열이 uv와 체크아웃을 절대 경로로 부르므로 Hermes의 `python`은 상관없다. uv가 그 경로에 있어야 한다. 준비 방법과 사이트 파일을 찾는 순서는 `INSTALL.md`의 "에이전트를 쓰기 전에" 절에 있다.
+- 대기열 폴더에서 `{{llmm}} run`이 손으로 먼저 한 번 돌아가는지 확인한다.
 - Hermes 게이트웨이가 실행 중이어야 한다. 게이트웨이가 60초마다 일정을 확인하므로, 꺼져 있으면 예약한 작업이 돌지 않는다.
 
 ## 예약 등록

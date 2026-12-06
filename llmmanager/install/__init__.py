@@ -36,6 +36,7 @@ from llmmanager.install.manifest import (
     sha256_text,
     utc_now_iso,
 )
+from llmmanager.invocation import invocation_text
 from llmmanager.site import Site, expand_path
 
 ACTION_WRITE = "write"
@@ -206,7 +207,7 @@ class InstallResult:
 
         if self.backup_dir is not None:
             lines.append("Backup: %s" % self.backup_dir)
-            lines.append("Restore with: python -m llmmanager restore")
+            lines.append("Restore with: %s restore" % invocation_text(None))
 
         return "\n".join(lines) + "\n"
 

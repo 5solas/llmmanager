@@ -7,7 +7,7 @@ description: Use when a request is too large for one session and must be cut int
 
 You only write task files here. Do not do the work itself.
 The tool can write the drafts for you. Save the request as a file and run:
-`python -m llmmanager plan REQUEST.md [--site F] [--workdir DIR]`
+`{{llmm}} plan REQUEST.md [--site F] [--workdir DIR]`
 
 ## Steps
 

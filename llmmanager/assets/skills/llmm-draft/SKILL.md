@@ -21,7 +21,7 @@ The document says plainly what the user wants and how a reviewer will know it is
 9. Write the draft with exactly the sections below. Mark every guess with `ASSUMPTION:`.
 10. Show the whole draft. Ask what is wrong or missing. Change it until the user approves it.
 11. Save it to the file the user names. Without a name, use `request.md` in the work folder.
-12. Tell the user the next step: `python -m llmmanager plan REQUEST.md [--site F] [--workdir DIR]`
+12. Tell the user the next step: `{{llmm}} plan REQUEST.md [--site F] [--workdir DIR]`
 
 ## Document sections
 

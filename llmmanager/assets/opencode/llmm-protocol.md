@@ -12,7 +12,7 @@ If a task brief or your agent prompt gives a different rule, that rule wins.
 6. Never say the work is done without showing the output of the check.
 7. Before you say the work is done, call the `llmm-reviewer` subagent. Give it the request and the list of changed files.
 8. If the reviewer ends with `VERDICT: FAIL`, fix each reason. Then call the reviewer again.
-9. If the work has a task file, run `python -m llmmanager verify <task file>`. Done means every line says PASS.
+9. If the work has a task file, run `{{llmm}} verify <task file>`. Done means every line says PASS.
 
 More rules:
 - Change only the files the request needs.

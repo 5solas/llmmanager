@@ -7,8 +7,11 @@ import unittest
 from typing import Any
 
 from llmmanager.contracts import AGENT_OMO, KIND_DOC, KIND_JSON_MERGE, Artifact
+from llmmanager.invocation import invocation_text
 from llmmanager.render import omo
 from tests.support import make_site
+
+LLMM = invocation_text(make_site())
 
 STRONG_REF = "corp/nemotron-3.5-super-vl"
 FAST_REF = "corp/gemma-4-26b"
@@ -200,9 +203,9 @@ class ConfigContentTest(unittest.TestCase):
 
     def test_header_names_the_command_that_updates_installed_files(self):
         header = [line for line in config().content.split("\n") if line.startswith("//")]
-        commands = [line for line in header if "python -m llmmanager" in line]
+        commands = [line for line in header if LLMM in line]
         self.assertEqual(len(commands), 1, header)
-        self.assertIn("`python -m llmmanager install`", commands[0])
+        self.assertIn("`%s install`" % LLMM, commands[0])
         self.assertNotIn("llmmanager render", "\n".join(header))
 
     def test_model_profile_note_says_to_confirm_the_placement_with_omo_doctor(self):

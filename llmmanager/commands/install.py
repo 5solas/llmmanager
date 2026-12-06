@@ -11,6 +11,7 @@ from llmmanager.cli import EXIT_FAILED, EXIT_OK, add_site_argument, site_from_ar
 from llmmanager.contracts import Artifact, RunCommand
 from llmmanager.errors import InstallError
 from llmmanager.install import apply_install, plan_install
+from llmmanager.invocation import uv_warning
 from llmmanager.site import Site
 
 
@@ -40,6 +41,9 @@ def execute_install(
 
         renderer = render_all
 
+    warning = uv_warning(site)
+    if warning:
+        stream.write(warning + "\n")
     artifacts = renderer(site)
     plan = plan_install(site, artifacts, only=only, env=env)
     if dry_run:

@@ -12,7 +12,7 @@ Never say done, fixed or passing before you finish these steps.
 1. List what "done" means for this work: the files that must exist, the check commands, the acceptance criteria.
 2. Run every check command now. An earlier run does not count, because you changed files after it.
 3. If the work has a task file, let the tool run the checks. The parts in `[ ]` are optional:
-   `python -m llmmanager verify TASK.md [--site F] [--workdir DIR]`
+   `{{llmm}} verify TASK.md [--site F] [--workdir DIR]`
 4. If there is no task file, run the test command, the build command and the lint command of the project yourself.
 5. Read the whole output of each command, and its exit code.
 6. Show the output to the user. Copy the lines that prove the result. Do not describe output that you did not see.

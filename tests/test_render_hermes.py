@@ -17,8 +17,11 @@ from llmmanager.contracts import (
     HermesSetting,
 )
 from llmmanager.errors import SiteError
+from llmmanager.invocation import invocation_text
 from llmmanager.render import hermes
 from tests.support import make_site
+
+LLMM = invocation_text(make_site())
 
 TWO_PROVIDERS = {
     "models": {
@@ -559,8 +562,8 @@ class SkillTests(unittest.TestCase):
         self.assertEqual(fields["version"], __version__)
 
     def test_body_gives_the_two_exact_commands_in_order(self):
-        run_at = self.content.index("`python -m llmmanager run`")
-        report_at = self.content.index("`python -m llmmanager report`")
+        run_at = self.content.index("`%s run`" % LLMM)
+        report_at = self.content.index("`%s report`" % LLMM)
         self.assertLess(run_at, report_at)
 
     def steps(self):
@@ -583,8 +586,8 @@ class SkillTests(unittest.TestCase):
 
     def test_no_report_when_the_run_command_started_no_run(self):
         # `run` creates no run for an empty queue or a failed preflight; `report` would then show an older run.
-        run_at, _ = self.step("`python -m llmmanager run`")
-        report_at, _ = self.step("`python -m llmmanager report`")
+        run_at, _ = self.step("`%s run`" % LLMM)
+        report_at, _ = self.step("`%s report`" % LLMM)
         empty_at, empty = self.step("`no ready tasks`")
         missing_at, missing = self.step("If there is no line that starts with `run:`")
         self.assertTrue(run_at < empty_at < report_at, self.steps())
@@ -595,7 +598,7 @@ class SkillTests(unittest.TestCase):
         self.assertIn("exact error text", missing)
 
     def test_the_report_must_be_about_this_run(self):
-        report_at, _ = self.step("`python -m llmmanager report`")
+        report_at, _ = self.step("`%s report`" % LLMM)
         id_at, _ = self.step("is the run id of this run")
         check_at, check = self.step("older run")
         summary_at, _ = self.step("report summary in Korean")
@@ -638,7 +641,7 @@ class DocTests(unittest.TestCase):
         self.assertNotIn("{{", content)
 
     def test_cron_workdir_is_the_folder_that_holds_the_queue(self):
-        # `python -m llmmanager run` finds the queue and runs folders from the folder it starts in.
+        # `llmmanager run` finds the queue and runs folders from the folder it starts in.
         content = self.artifacts["hermes/cron-examples.md"].content
         command = next(line for line in content.splitlines() if line.startswith("hermes cron create"))
         found = re.search(r"--workdir (\S+)", command)
@@ -651,12 +654,12 @@ class DocTests(unittest.TestCase):
         for text in ("`queue_dir`", "`runs_dir`", "명령을 시작한 폴더"):
             self.assertIn(text, content)
 
-    def test_cron_examples_say_the_tool_must_be_importable_for_hermes(self):
+    def test_cron_examples_say_the_generated_call_does_not_depend_on_hermes_python(self):
         content = self.artifacts["hermes/cron-examples.md"].content
-        (line,) = [line for line in content.splitlines() if "PYTHONPATH" in line]
-        self.assertIn("`pip install -e .`", line)
+        (line,) = [line for line in content.splitlines() if "uv가 그 경로에 있어야 한다" in line]
         self.assertIn("Hermes", line)
         self.assertIn("INSTALL.md", line)
+        self.assertIn(LLMM + " run", content)
 
     def test_cron_examples_say_task_files_name_their_own_work_folders(self):
         content = self.artifacts["hermes/cron-examples.md"].content

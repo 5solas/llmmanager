@@ -14,6 +14,7 @@ from llmmanager.contracts import (
     Artifact,
     HermesSetting,
 )
+from llmmanager.invocation import invocation_text
 from llmmanager.site import DEFAULT_SITE_PATH, SITE_ENV, Site
 
 RELPATH = "INSTALL.md"
@@ -79,47 +80,25 @@ def _site_checks(artifacts: Sequence[Artifact]) -> list[str]:
     return lines
 
 
-def _before_use() -> list[str]:
-    """The step that makes ``python -m llmmanager`` and the site file usable from a project folder."""
+def _before_use(site: Site) -> list[str]:
+    """The step that makes the llmmanager invocation and the site file usable from a project folder."""
+    llmm = invocation_text(site)
     return [
         "## 에이전트를 쓰기 전에: 프로젝트 폴더에서 실행되게 하기",
         "",
-        "에이전트는 프로젝트 폴더 안에서 `python -m llmmanager ...`를 실행합니다.",
-        "그래서 도구 폴더(llmmanager 저장소를 받은 최상위 폴더, `pyproject.toml`이 있는 곳) 밖에서도 이 명령이 동작해야 합니다.",
-        "아래 두 방법 중 하나를 한 번 해 둡니다.",
-        "",
-        "### 권장: 도구 폴더에서 설치",
+        "에이전트는 프로젝트 폴더 안에서 `%s ...`를 실행합니다." % llmm,
+        "이 호출 문자열은 uv와 도구 폴더(llmmanager 저장소를 받은 최상위 폴더, `pyproject.toml`이 있는 곳)를 절대 경로로 부르므로 어느 폴더에서도 동작합니다.",
+        "도구 폴더에서 아래 명령을 한 번 실행해 가상환경을 만들어 둡니다.",
         "",
         "```",
-        "pip install -e .",
+        "uv sync --frozen",
         "```",
         "",
-        "- `setuptools`가 필요합니다. 인터넷이나 사내 패키지 저장소에 연결되지 않으면 pip이 `setuptools`를 받지 못해 실패할 수 있습니다. 그러면 아래 대안을 씁니다.",
-        "- `-e`를 빼지 않습니다. 빼면 패키지가 다른 곳에 복사되어 도구 폴더의 `%s`을 찾지 못합니다."
-        % DEFAULT_SITE_PATH,
-        "",
-        "### 대안: PYTHONPATH를 영구히 설정",
-        "",
-        "환경 변수 `PYTHONPATH`에 도구 폴더의 절대 경로를 넣습니다. 아래 경로는 예시이니 실제 경로로 바꿉니다.",
-        "",
-        "Windows:",
-        "",
-        "```",
-        'setx PYTHONPATH "C:\\work\\llmmanager"',
-        "```",
-        "",
-        "Linux: `~/.bashrc` 같은 셸 프로필 파일에 아래 한 줄을 추가합니다.",
-        "",
-        "```",
-        'export PYTHONPATH="/home/me/llmmanager"',
-        "```",
-        "",
-        "- 새로 연 터미널부터 적용됩니다. 실행 중인 에이전트와 Hermes 게이트웨이는 새 터미널에서 다시 시작합니다.",
-        "- `PYTHONPATH`에 이미 다른 값이 있으면 그 값을 지우지 말고 뒤에 덧붙입니다(Windows는 `;`, Linux는 `:`로 구분).",
+        "- uv가 위 호출 문자열의 경로에 있어야 합니다. 다른 곳에 있으면 사이트 파일의 `uv_path`에 uv의 전체 경로를 적고 `render`를 다시 실행합니다.",
         "",
         "### 확인과 사이트 파일 위치",
         "",
-        "프로젝트 폴더에서 `python -m llmmanager --version`이 버전을 출력하면 준비된 것입니다.",
+        "프로젝트 폴더에서 `%s --version`이 버전을 출력하면 준비된 것입니다." % llmm,
         "",
         "사이트 파일은 아래 순서로 찾고, 처음 해당하는 것을 씁니다.",
         "",
@@ -139,12 +118,13 @@ def build(site: Site, artifacts: Sequence[Artifact]) -> Artifact:
         AGENT_WORKER,
         site.opencode_model_ref(site.role_model("execute")),
     )
+    llmm = invocation_text(site)
     checks = _site_checks(artifacts)
     lines: list[str] = [
         "<!-- %s -->" % site.fingerprint_line(),
         "# llmmanager 설치 안내",
         "",
-        "이 폴더의 파일은 `python -m llmmanager render`가 사이트 파일을 읽어 만든 것입니다.",
+        "이 폴더의 파일은 `%s render`가 사이트 파일을 읽어 만든 것입니다." % llmm,
         "`render`는 이 폴더에만 씁니다. 홈 폴더의 실제 설정은 아래 설치를 해야 바뀝니다.",
         "사이트 파일을 고쳤다면 `render`를 다시 실행한 뒤 설치하세요.",
         "",
@@ -157,8 +137,8 @@ def build(site: Site, artifacts: Sequence[Artifact]) -> Artifact:
         "## 권장 방법: install 명령",
         "",
         "```",
-        "python -m llmmanager install --dry-run",
-        "python -m llmmanager install",
+        "%s install --dry-run" % llmm,
+        "%s install" % llmm,
         "```",
         "",
         "- 첫 줄은 아무것도 쓰지 않고, 바뀔 파일과 키만 보여 줍니다. 내용을 확인한 뒤 둘째 줄을 실행하세요.",
@@ -177,7 +157,7 @@ def build(site: Site, artifacts: Sequence[Artifact]) -> Artifact:
         "- 안내 문서: 복사하지 않습니다. 읽고 그 안의 절차를 따르세요.",
         "",
     ]
-    lines += _before_use()
+    lines += _before_use(site)
     lines += [
         "",
         "## 설치 후 확인",
@@ -213,13 +193,13 @@ def build(site: Site, artifacts: Sequence[Artifact]) -> Artifact:
         "## 되돌리기",
         "",
         "```",
-        "python -m llmmanager restore",
+        "%s restore" % llmm,
         "```",
         "",
         "- 가장 최근 설치 백업으로 되돌립니다. 설치가 새로 만든 파일은 지웁니다.",
         "- 되돌리기 전에 현재 파일을 `pre-restore` 백업으로 먼저 저장합니다. "
         "되돌리기 자체를 취소하려면 출력된 그 백업 이름을 `--backup`에 넘깁니다.",
-        "- 백업 목록은 `python -m llmmanager restore --list`, 특정 백업은 `python -m llmmanager restore --backup NAME`으로 고릅니다.",
+        "- 백업 목록은 `%s restore --list`, 특정 백업은 `%s restore --backup NAME`으로 고릅니다." % (llmm, llmm),
         "",
     ]
     return Artifact(agent=AGENT_DOCS, relpath=RELPATH, content="\n".join(lines), kind=KIND_DOC)

@@ -6,6 +6,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from llmmanager.invocation import invocation_text
 from llmmanager.site import FINGERPRINT_MARKER
 
 # The marker and the whole token after it on the same line (empty when there is none).
@@ -26,7 +27,7 @@ def check_installed(site, env: Mapping[str, str] | None = None) -> PreflightResu
     try:
         text = path.read_text(encoding="utf-8-sig", errors="replace")
     except FileNotFoundError:
-        return PreflightResult(False, "OpenCode config not found: %s; run: python -m llmmanager install" % path)
+        return PreflightResult(False, "OpenCode config not found: %s; run: %s install" % (path, invocation_text(site)))
     except OSError as exc:
         return PreflightResult(False, "cannot read OpenCode config %s: %s" % (path, exc))
     # Only the first marker counts: it is the header that install writes. A later one
@@ -35,11 +36,11 @@ def check_installed(site, env: Mapping[str, str] | None = None) -> PreflightResu
     if found is None or not found.group(1):
         return PreflightResult(
             False,
-            "OpenCode config was not installed by llmmanager: %s; run: python -m llmmanager install" % path,
+            "OpenCode config was not installed by llmmanager: %s; run: %s install" % (path, invocation_text(site)),
         )
     if found.group(1) != site.fingerprint:
         return PreflightResult(
             False,
-            "site file changed since the last install; run install again: python -m llmmanager install",
+            "site file changed since the last install; run install again: %s install" % invocation_text(site),
         )
     return PreflightResult(True, "installed OpenCode config matches the site file")

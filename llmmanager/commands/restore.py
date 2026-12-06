@@ -16,6 +16,7 @@ from llmmanager.install.backup import (
     list_backups,
     restore_backup,
 )
+from llmmanager.invocation import invocation_text
 from llmmanager.site import Site
 
 PRE_RESTORE_LABEL = "pre-restore"
@@ -75,7 +76,7 @@ def execute_restore(
     for path in restored:
         stream.write("  - %s: %s\n" % ("restored" if path.exists() else "removed", path))
     if safety_dir is not None:
-        stream.write("Undo this restore with: python -m llmmanager restore --backup %s\n" % safety_dir.name)
+        stream.write("Undo this restore with: %s restore --backup %s\n" % (invocation_text(site), safety_dir.name))
     return EXIT_OK
 
 

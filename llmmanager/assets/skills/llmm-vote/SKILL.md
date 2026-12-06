@@ -25,8 +25,8 @@ Which module causes the timeout in tests/test_sync.py? Answer with one module na
 
 2. Put one question in `## Goal`. Say what form the answer has: one word, one name, one number, or yes or no.
 3. Run this command in the project folder. The parts in `[ ]` are optional:
-   `python -m llmmanager vote TASK.md [--site F] [--workdir DIR] [--samples N]`
-   Example: `python -m llmmanager vote vote-task.md --samples 3`
+   `{{llmm}} vote TASK.md [--site F] [--workdir DIR] [--samples N]`
+   Example: `{{llmm}} vote vote-task.md --samples 3`
 4. Wait until the command ends. Do not start it a second time.
 5. The command prints the path of `answer.md`. Read that file. It has the decision, the count for each answer, and the reasoning of each sample.
 6. The folders `sample-1`, `sample-2` ... next to `answer.md` hold the log of each sample.
