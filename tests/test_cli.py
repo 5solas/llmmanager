@@ -1,3 +1,4 @@
+import argparse
 import contextlib
 import io
 import json
@@ -10,6 +11,7 @@ from unittest import mock
 from llmmanager import __version__, cli
 from llmmanager.cli import EXIT_USAGE, build_parser, find_site_path, main, site_from_args
 from llmmanager.errors import SiteError
+from llmmanager.invocation import invocation_text
 from llmmanager.site import HOME_ENV, SITE_ENV
 from tests.support import example_site_dict
 
@@ -61,6 +63,145 @@ class PythonVersionTest(unittest.TestCase):
         self.assertIn("free-threaded", message)
 
 
+class VenvProblemTest(unittest.TestCase):
+    def setUp(self) -> None:
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        self.tool_dir = Path(holder.name)
+        (self.tool_dir / "pyproject.toml").write_text("[project]", encoding="utf-8")
+        self.venv = str(self.tool_dir / ".venv")
+
+    def check(self, command, *, inside=True, env=None, requires=(), has_module=None, prefix=None):
+        return cli.venv_problem(
+            command,
+            prefix=(prefix or self.venv) if inside else "/usr",
+            base_prefix="/usr",
+            env=env or {},
+            tool_dir=self.tool_dir,
+            requires=requires,
+            has_module=has_module or (lambda name: True),
+        )
+
+    def test_inside_venv_has_no_problem(self) -> None:
+        self.assertIsNone(self.check("run"))
+
+    def test_outside_venv_is_fatal(self) -> None:
+        problem = self.check("run", inside=False)
+        assert problem is not None
+        message, fatal = problem
+        self.assertTrue(fatal)
+        self.assertIn("uv sync --frozen", message)
+        self.assertIn(invocation_text(), message)
+        self.assertIn("LLMM_ALLOW_NO_VENV=1", message)
+        self.assertIn("restore", message)
+
+    def test_allow_env_only_for_restore_and_version(self) -> None:
+        for command, value, allowed in [
+            ("restore", "1", True),
+            ("version", "1", True),
+            ("restore", "", False),
+            ("restore", "0", False),
+            ("restore", "true", False),
+            ("run", "1", False),
+            ("proxy", "1", False),
+        ]:
+            with self.subTest(command=command, value=value):
+                problem = self.check(command, inside=False, env={"LLMM_ALLOW_NO_VENV": value})
+                if allowed:
+                    self.assertIsNone(problem)
+                else:
+                    assert problem is not None
+                    self.assertTrue(problem[1])
+
+    def test_missing_required_package(self) -> None:
+        problem = self.check("proxy", requires=("httpx",), has_module=lambda name: False)
+        assert problem is not None
+        self.assertTrue(problem[1])
+        self.assertIn("httpx", problem[0])
+
+    def test_other_commands_skip_package_check(self) -> None:
+        has_module = mock.Mock(side_effect=AssertionError("must not be called"))
+        self.assertIsNone(self.check("run", requires=(), has_module=has_module))
+        has_module.assert_not_called()
+
+    def test_other_venv_warns_only(self) -> None:
+        problem = self.check("run", prefix=str(self.tool_dir / "elsewhere"))
+        assert problem is not None
+        self.assertFalse(problem[1])
+
+    def test_uv_project_environment_suppresses_warning(self) -> None:
+        elsewhere = str(self.tool_dir / "elsewhere")
+        self.assertIsNone(self.check("run", prefix=elsewhere, env={"UV_PROJECT_ENVIRONMENT": elsewhere}))
+
+    def test_uv_project_environment_must_match_prefix(self) -> None:
+        elsewhere = str(self.tool_dir / "elsewhere")
+        for value in ("", str(self.tool_dir / "other")):
+            with self.subTest(value=value):
+                problem = self.check("run", prefix=elsewhere, env={"UV_PROJECT_ENVIRONMENT": value})
+                assert problem is not None
+                self.assertFalse(problem[1])
+
+    def test_relative_uv_project_environment_is_relative_to_tool_dir(self) -> None:
+        env = {"UV_PROJECT_ENVIRONMENT": "envs/main"}
+        self.assertIsNone(self.check("run", prefix=str(self.tool_dir / "envs" / "main"), env=env))
+
+    def test_command_from_argv(self) -> None:
+        for argv, expected in [
+            (["plan", "--", "--version"], "plan"),
+            (["run", "--version"], "run"),
+            (["--version"], "version"),
+            (["--version", "run"], "version"),
+            (["version"], "version"),
+            (["-h", "--version"], None),
+            (["--help"], None),
+            ([], None),
+        ]:
+            with self.subTest(argv=argv):
+                self.assertEqual(cli._command_from_argv(argv), expected)
+
+    def test_help_outside_venv_is_fatal_even_when_allowed(self) -> None:
+        for argv in (["-h", "--version"], ["--help"], []):
+            with self.subTest(argv=argv):
+                problem = self.check(cli._command_from_argv(argv), inside=False, env={"LLMM_ALLOW_NO_VENV": "1"})
+                assert problem is not None
+                self.assertTrue(problem[1])
+
+    def test_main_checks_requires_after_parsing(self) -> None:
+        seen = []
+
+        def fake(command, **kwargs):
+            seen.append((command, kwargs["requires"]))
+            return None
+
+        parser = argparse.ArgumentParser()
+        sub = parser.add_subparsers(dest="command")
+        sub.add_parser("needy").set_defaults(requires=("httpx",), func=lambda args: 0)
+        with (
+            mock.patch.object(cli, "build_parser", return_value=parser),
+            mock.patch.object(cli, "venv_problem", side_effect=fake),
+        ):
+            self.assertEqual(main(["needy"]), 0)
+        self.assertEqual(seen, [("needy", ()), ("needy", ("httpx",))])
+        with (
+            mock.patch.object(cli, "build_parser", return_value=parser),
+            mock.patch.object(cli, "venv_problem", side_effect=[None, ("missing httpx", True)]),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(main(["needy"]), EXIT_USAGE)
+
+    def test_older_python_message_has_uv_guidance(self) -> None:
+        problem = cli.python_problem((3, 12, 7), True)
+        assert problem is not None
+        self.assertIn("uv python pin 3.14", problem[0])
+
+    def test_missing_pyproject_is_fatal(self) -> None:
+        (self.tool_dir / "pyproject.toml").unlink()
+        problem = self.check("run")
+        assert problem is not None
+        self.assertTrue(problem[1])
+        self.assertIn("--no-editable", problem[0])
+
+
 class SiteLookupTest(unittest.TestCase):
     """Where a command finds the site file when it runs in a project folder."""
 
@@ -79,6 +220,9 @@ class SiteLookupTest(unittest.TestCase):
         tool_dir = mock.patch.object(cli, "TOOL_DIR", self.tool)
         tool_dir.start()
         self.addCleanup(tool_dir.stop)
+        no_venv_check = mock.patch.object(cli, "venv_problem", return_value=None)  # TOOL_DIR is a fake folder here
+        no_venv_check.start()
+        self.addCleanup(no_venv_check.stop)
         env = mock.patch.dict(os.environ, {HOME_ENV: str(self.root / "home")})
         env.start()
         self.addCleanup(env.stop)

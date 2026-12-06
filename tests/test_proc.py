@@ -5,6 +5,7 @@ from __future__ import annotations
 import _thread
 import json
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -166,6 +167,67 @@ class TempDirCase(unittest.TestCase):
         holder = tempfile.TemporaryDirectory()
         self.addCleanup(holder.cleanup)
         self.tmp = Path(holder.name)
+
+
+class ChildEnvTest(TempDirCase):
+    def test_strips_uv_venv(self) -> None:
+        for bindir in ("bin", "Scripts"):
+            with self.subTest(bindir=bindir):
+                prefix = "/work/tool/.venv"
+                base = {
+                    "VIRTUAL_ENV": prefix,
+                    "VIRTUAL_ENV_PROMPT": "x",
+                    "PATH": os.pathsep.join([prefix + "/" + bindir, "/usr/bin", "/opt/bin"]),
+                    "PYTHONPATH": "/keep",
+                }
+                out = proc.child_env(base, prefix=prefix)
+                self.assertNotIn("VIRTUAL_ENV", out)
+                self.assertNotIn("VIRTUAL_ENV_PROMPT", out)
+                self.assertEqual(out["PATH"], "/usr/bin" + os.pathsep + "/opt/bin")
+                self.assertEqual(out["PYTHONPATH"], "/keep")
+
+    def test_posix_matching_is_case_sensitive(self) -> None:
+        base = {"path": "/tmp/x", "PATH": "/v/bin:/usr/bin", "VIRTUAL_ENV": "/v", "virtual_env_prompt": "keep"}
+        with mock.patch.object(os, "name", "posix"), mock.patch.object(os, "pathsep", ":"):
+            out = proc.child_env(base, prefix="/v")
+        self.assertEqual(out["PATH"], "/usr/bin")
+        self.assertEqual(out["path"], "/tmp/x")
+        self.assertEqual(out["virtual_env_prompt"], "keep")
+
+    def test_symlinked_virtual_env_is_recognised(self) -> None:
+        real = self.tmp / "real"
+        real.mkdir()
+        link = self.tmp / "link"
+        try:
+            link.symlink_to(real, target_is_directory=True)
+        except OSError:
+            self.skipTest("cannot create symlinks")
+        out = proc.child_env({"VIRTUAL_ENV": str(link)}, prefix=str(real))
+        self.assertNotIn("VIRTUAL_ENV", out)
+
+    def test_keeps_foreign_virtual_env(self) -> None:
+        base = {"VIRTUAL_ENV": "/other/venv", "PATH": "/other/venv/bin" + os.pathsep + "/usr/bin"}
+        self.assertEqual(proc.child_env(base, prefix="/work/tool/.venv"), base)
+
+    def test_child_python_is_not_llmmanager_venv(self) -> None:
+        if sys.prefix == sys.base_prefix:
+            self.skipTest("not running inside a venv")
+        result = proc.run(["python", "-c", "import sys; print(sys.prefix)"], cwd=self.tmp)
+        if result.returncode != 0:
+            self.skipTest("no python on PATH: %s" % result.error)
+        self.assertNotEqual(Path(result.stdout.strip()).resolve(), Path(sys.prefix).resolve())
+
+    def test_uv_project_keeps_cwd(self) -> None:
+        uv = shutil.which("uv")
+        if uv is None:
+            self.skipTest("uv not installed")
+        tool_dir = Path(REPO)
+        base = [uv, "run", "--project", str(tool_dir), "--frozen"]
+        result = proc.run([*base, "llmmanager", "--version"], cwd=self.tmp, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = proc.run([*base, "python", "-c", "import os; print(os.getcwd())"], cwd=self.tmp, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(Path(result.stdout.strip()).resolve(), self.tmp.resolve())
 
 
 class RunBasicsTest(TempDirCase):
