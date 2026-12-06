@@ -6,6 +6,7 @@ import asyncio
 import io
 import json
 import re
+import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timedelta
@@ -405,7 +406,55 @@ class LogTest(unittest.TestCase):
             self.assertEqual(read_records(missing), [])
         summary = summarize([], None)
         self.assertIn("total=0", summary)
-        self.assertIn("cache: (unavailable)", summary)
+        self.assertIn("cache: 캐시 없음", summary)
+
+
+class ReadStatsTest(unittest.TestCase):
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.dir = Path(temp.name)
+
+    def test_missing_file_is_none_and_not_created(self) -> None:
+        path = self.dir / "sub" / "cache.sqlite3"
+        self.assertIsNone(TranslationCache.read_stats(path))
+        self.assertFalse(path.exists())
+        self.assertFalse(path.parent.exists())
+
+    def test_reads_rows_without_changing_the_file(self) -> None:
+        path = self.dir / "cache.sqlite3"
+        connection = sqlite3.connect(str(path))
+        connection.execute(
+            "CREATE TABLE translations (key TEXT PRIMARY KEY, direction TEXT, source TEXT, "
+            "target TEXT, created REAL, used REAL)"
+        )
+        connection.execute("INSERT INTO translations VALUES ('k', 'ko-en', 'a', 'b', 0, 0)")
+        connection.commit()
+        connection.close()
+        before = path.read_bytes()
+        stats = TranslationCache.read_stats(path)
+        assert stats is not None
+        self.assertEqual(stats["rows"], 1)
+        self.assertEqual(stats["journal_mode"], "delete")  # not switched to WAL
+        self.assertEqual(path.read_bytes(), before)
+        self.assertFalse(Path(str(path) + "-wal").exists())
+
+    def test_file_without_the_table_counts_zero_and_stays_untouched(self) -> None:
+        path = self.dir / "cache.sqlite3"
+        sqlite3.connect(str(path)).close()
+        before = path.read_bytes()
+        stats = TranslationCache.read_stats(path)
+        assert stats is not None
+        self.assertEqual(stats["rows"], 0)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_reads_a_live_wal_cache(self) -> None:
+        path = self.dir / "cache.sqlite3"
+        with TranslationCache(path) as cache:
+            cache._put_sync("k", "ko-en", "원문", "text")
+            stats = TranslationCache.read_stats(path)
+        assert stats is not None
+        self.assertEqual((stats["rows"], stats["journal_mode"]), (1, "wal"))
 
 
 if __name__ == "__main__":

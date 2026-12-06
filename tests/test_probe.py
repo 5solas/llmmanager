@@ -7,11 +7,13 @@ import errno
 import io
 import json
 import os
+import sys
 import tempfile
 import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 from llmmanager import httpapi, probe
@@ -567,9 +569,25 @@ class ProbeTranslationTest(unittest.TestCase):
         self.assertTrue(probe.has_failures(results))
 
     def test_probe_works_without_httpx(self):
-        with FakeOpenAIServer() as server, mock.patch.dict("sys.modules", {"httpx": None}):
+        with FakeOpenAIServer() as server, _blocked_import("httpx"):
             _, checks = self._translation_checks(self._site(server, _free_port()))
+            inside = set(sys.modules) - {"httpx"}
         self.assertEqual(checks["translator"].status, "ok")
+        # Modules first imported while httpx was blocked stay imported (no duplicate module objects later).
+        self.assertLessEqual(inside, set(sys.modules))
+
+
+@contextlib.contextmanager
+def _blocked_import(name):
+    """Make ``import name`` fail, touching only ``name`` and its submodules in ``sys.modules``."""
+    saved = {key: sys.modules.pop(key) for key in list(sys.modules) if key == name or key.startswith(name + ".")}
+    modules: dict[str, Any] = sys.modules
+    modules[name] = None  # a None entry makes ``import name`` raise ImportError
+    try:
+        yield
+    finally:
+        sys.modules.pop(name, None)
+        sys.modules.update(saved)
 
 
 def probe_user() -> str:

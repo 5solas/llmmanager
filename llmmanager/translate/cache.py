@@ -197,6 +197,33 @@ class TranslationCache:
                     pass
         return {"rows": row_count, "bytes": byte_size, "journal_mode": self._journal_mode}
 
+    @staticmethod
+    def read_stats(path: Path) -> CacheStats | None:
+        """Stats of a cache file opened read-only (no WAL switch, no table creation); None if it is missing."""
+        target = Path(path)
+        if not target.is_file():
+            return None
+        connection = sqlite3.connect(target.resolve().as_uri() + "?mode=ro", uri=True, timeout=5.0)
+        try:
+            row = connection.execute("PRAGMA journal_mode").fetchone()
+            journal_mode = str(row[0]).lower() if row and row[0] is not None else ""
+            table = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'translations'"
+            ).fetchone()
+            rows = 0
+            if table is not None:
+                count = connection.execute("SELECT COUNT(*) FROM translations").fetchone()
+                rows = int(count[0]) if count is not None else 0
+        finally:
+            connection.close()
+        byte_size = 0
+        for candidate in (target, Path(str(target) + "-wal")):
+            try:
+                byte_size += candidate.stat().st_size
+            except OSError:
+                pass
+        return {"rows": rows, "bytes": byte_size, "journal_mode": journal_mode}
+
     def _match_clause(self, text_or_sha: str) -> tuple[str, tuple[str, ...]]:
         if _is_sha_prefix(text_or_sha):
             return "source = ? OR key LIKE ?", (text_or_sha, text_or_sha.lower() + "%")

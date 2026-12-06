@@ -23,7 +23,7 @@ import uvicorn
 from llmmanager.site import Site
 from llmmanager.translate.app import HEALTH_PATH, create_app, parse_sse
 from llmmanager.translate.cache import TranslationCache
-from llmmanager.translate.common import NOTICE_TEXT, SseEvent
+from llmmanager.translate.common import NOTICE_TEXT, PassthroughAborted, SseEvent
 from llmmanager.translate.log import ProxyLog
 from llmmanager.translate.translator import SYSTEM_PROMPTS, Translator
 from tests.fakes.fake_openai_server import FakeOpenAIServer
@@ -320,7 +320,7 @@ class RoutingTest(ProxyTestCase):
 
         site = self.make_site("http://up.test/v1", "http://tr.test/v1")
         proxy = await self.asgi(site, client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
-        with self.assertRaises(RuntimeError):  # ASGITransport re-raises what makes a real server drop the socket
+        with self.assertRaises(PassthroughAborted):  # ASGITransport re-raises what makes a server drop the socket
             await proxy.post("/v1/chat/completions", json=self.chat("hi", model="other", stream=True))
         self.assertEqual(self.records()[0]["error"], "upstream-midstream:ReadError")
 

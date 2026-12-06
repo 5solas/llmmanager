@@ -914,6 +914,24 @@ class ProxySectionTest(TempHomeCase):
         self.assertNotIn("10.9.8.7", text)
         self.assertIn("http://<host>:", text.replace("http://<host>/", "http://<host>:"))
 
+    def test_missing_cache_says_so_and_is_not_created(self):
+        from llmmanager.commands.proxy import cache_path
+
+        self.write_records(self.record(korean_turn=True, input="translated"))
+        self.assertIn("캐시 없음", self.collect())
+        self.assertFalse(cache_path(self.site).exists())
+
+    def test_cache_is_read_without_opening_it_for_writing(self):
+        from llmmanager.commands.proxy import cache_path
+        from llmmanager.translate.cache import TranslationCache
+
+        path = cache_path(self.site)
+        with TranslationCache(path) as cache:
+            cache._put_sync("k", "ko-en", "원문", "text")
+        with mock.patch.object(TranslationCache, "__init__", side_effect=AssertionError("opened for writing")):
+            text = self.collect()
+        self.assertIn("rows=1", text)
+
     def test_note_mentions_the_section(self):
         self.assertIn("번역 프록시 요약", build_feedback(self.site, runs_root=self.runs))
 

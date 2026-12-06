@@ -36,6 +36,7 @@ from llmmanager.translate.common import (
     KEEPALIVE,
     NOTICE_TEXT,
     Direction,
+    PassthroughAborted,
     RequestRecord,
     SseEvent,
     TranslateResult,
@@ -510,7 +511,7 @@ class _Exchange:
         if aborted is not None:
             # Raising after the response started makes the ASGI server drop the connection, so the client
             # sees a truncated body instead of a clean end it would mistake for a complete response.
-            raise RuntimeError("upstream body failed midway: %s" % aborted) from aborted
+            raise PassthroughAborted("upstream body failed midway: %s" % aborted) from aborted
 
     def _mark_gone(self) -> None:
         self.rec.error = "client-disconnected"

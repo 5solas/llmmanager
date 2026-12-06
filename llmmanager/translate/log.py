@@ -277,7 +277,7 @@ def summarize(records: list[dict], cache_stats: Mapping[str, Any] | None) -> str
         if isinstance(journal_mode, str) and journal_mode:
             cache_line += " journal_mode=%s" % journal_mode
     else:
-        cache_line = "cache: (unavailable)"
+        cache_line = "cache: 캐시 없음"
 
     aliases_line = "aliases: %s" % (_format_counter(alias_counts) if alias_counts else "(none)")
 

@@ -11,8 +11,8 @@ from unittest import mock
 from llmmanager import invocation
 from llmmanager.invocation import (
     GENERATOR_VERSION,
-    _reset_uv_cache,
     TOOL_DIR,
+    _reset_uv_cache,
     find_uv,
     invocation_argv,
     invocation_text,
@@ -32,6 +32,7 @@ class InvocationTests(unittest.TestCase):
         os.environ.pop("UV", None)
         _reset_uv_cache()
         self.addCleanup(_reset_uv_cache)
+
     def test_default_argv_fills_uv_and_tool_dir(self) -> None:
         with mock.patch(WHICH, return_value="/opt/uv/bin/uv"):
             argv = invocation_argv(make_site())

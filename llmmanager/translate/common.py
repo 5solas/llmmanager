@@ -12,6 +12,15 @@ if TYPE_CHECKING:
     from llmmanager.site import ModelSpec
 
 Direction = Literal["ko-en", "en-ko"]
+
+
+class PassthroughAborted(RuntimeError):
+    """A relayed body broke midway; raised out of the ASGI app so the server drops the connection.
+
+    The proxy already printed a one-line warning; the ``proxy`` command filters this out of uvicorn's error log.
+    """
+
+
 PROMPT_VERSION = "1"
 OPT_OUT_MARKER = "!en "
 NOTICE_TEXT = "[번역 실패: 원문 전달]\n\n"

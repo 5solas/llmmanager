@@ -5,16 +5,16 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import logging
 import socket
-import sys
 import tempfile
 import time
-import types
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from llmmanager.cli import EXIT_FAILED, EXIT_OK, EXIT_USAGE, build_parser, main
+from llmmanager.commands import proxy as proxy_command
 from llmmanager.site import load_site
 from llmmanager.translate import check
 from llmmanager.translate.cache import TranslationCache, cache_key
@@ -58,8 +58,7 @@ class ProxyCase(unittest.TestCase):
 
     def fake_app_module(self):
         create_app = mock.Mock(return_value=object())
-        module = types.SimpleNamespace(create_app=create_app, HEALTH_PATH=check.HEALTH_PATH)
-        patcher = mock.patch.dict(sys.modules, {"llmmanager.translate.app": module})
+        patcher = mock.patch.object(proxy_command, "_load_create_app", return_value=create_app)
         patcher.start()
         self.addCleanup(patcher.stop)
         return create_app
@@ -131,7 +130,14 @@ class ServeTest(ProxyCase):
         run.assert_called_once()
         self.assertEqual(
             run.call_args.kwargs,
-            {"host": "127.0.0.1", "port": port, "log_level": "warning", "server_header": False, "date_header": False},
+            {
+                "host": "127.0.0.1",
+                "port": port,
+                "log_level": "warning",
+                "server_header": False,
+                "date_header": False,
+                "timeout_graceful_shutdown": 5,
+            },
         )
         create_app.assert_called_once()
         for expected in (
@@ -166,6 +172,76 @@ class ServeTest(ProxyCase):
         with mock.patch("uvicorn.run", side_effect=KeyboardInterrupt):
             code, _, _ = self.run_cli(["proxy", "--site", str(site)])
         self.assertEqual(code, EXIT_OK)
+
+
+class AbortLogFilterTest(unittest.TestCase):
+    def record(self, exc):
+        return logging.LogRecord(
+            "uvicorn.error", logging.ERROR, __file__, 1, "Exception in ASGI application", None, exc
+        )
+
+    def test_drops_only_passthrough_aborts(self):
+        from llmmanager.translate.common import PassthroughAborted
+
+        dropper = proxy_command.AbortedPassthroughFilter()
+        try:
+            raise PassthroughAborted("upstream body failed midway")
+        except PassthroughAborted as exc:
+            aborted = (type(exc), exc, exc.__traceback__)
+        self.assertFalse(dropper.filter(self.record(aborted)))
+        try:
+            raise ValueError("real bug")
+        except ValueError as exc:
+            other = (type(exc), exc, exc.__traceback__)
+        self.assertTrue(dropper.filter(self.record(other)))
+        self.assertTrue(dropper.filter(self.record(None)))
+
+    def test_serve_installs_the_filter_once(self):
+        logger = logging.getLogger("uvicorn.error")
+        before = list(logger.filters)
+        self.addCleanup(setattr, logger, "filters", before)
+        proxy_command.install_log_filter()
+        proxy_command.install_log_filter()
+        added = [f for f in logger.filters if isinstance(f, proxy_command.AbortedPassthroughFilter)]
+        self.assertEqual(len(added), 1)
+
+
+class PortCheckTest(unittest.TestCase):
+    def test_localhost_checks_ipv4_and_ipv6(self):
+        calls = []
+
+        def fake(host, port):
+            calls.append(host)
+            return True
+
+        with mock.patch.object(proxy_command, "_bind_ok", side_effect=fake):
+            self.assertTrue(proxy_command._port_is_free("localhost", 8790))
+        self.assertEqual(calls, ["127.0.0.1", "::1"])
+
+    def test_localhost_busy_on_ipv6_is_not_free(self):
+        with mock.patch.object(proxy_command, "_bind_ok", side_effect=lambda host, port: host != "::1"):
+            self.assertFalse(proxy_command._port_is_free("localhost", 8790))
+
+    def test_localhost_without_ipv6_checks_ipv4_only(self):
+        def fake(host, port):
+            if host == "::1":
+                return None  # no IPv6 on this machine
+            return True
+
+        with mock.patch.object(proxy_command, "_bind_ok", side_effect=fake):
+            self.assertTrue(proxy_command._port_is_free("localhost", 8790))
+
+    @unittest.skipUnless(socket.has_ipv6, "no IPv6")
+    def test_real_ipv6_holder_blocks_localhost(self):
+        try:
+            holder = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+            holder.bind(("::1", 0))
+        except OSError:
+            self.skipTest("::1 is not available")
+        with holder:
+            holder.listen()
+            port = holder.getsockname()[1]
+            self.assertFalse(proxy_command._port_is_free("localhost", port))
 
 
 class HealthTest(ProxyCase):
