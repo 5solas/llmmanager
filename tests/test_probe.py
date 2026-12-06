@@ -357,6 +357,12 @@ class ProbeTest(unittest.TestCase):
 
 
 class ProbeCommandTest(unittest.TestCase):
+    def setUp(self):
+        # Whether uv is on PATH depends on the machine; the tests that want the warning patch it themselves.
+        patcher = mock.patch("llmmanager.commands.probe.uv_warning", return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def _write_site_file(self, folder: Path, base_url: str) -> Path:
         data = example_site_dict()
         for alias in ("strong", "fast"):
