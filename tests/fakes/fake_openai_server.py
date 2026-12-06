@@ -7,9 +7,12 @@ constructor options. Reusable by unit and end-to-end tests.
 
 from __future__ import annotations
 
+import gzip as gzip_mod
 import json
 import threading
 import time
+import zlib
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -64,6 +67,14 @@ class FakeOpenAIServer:
         chat_content: str | None = "OK",
         non_json_body: str | None = None,
         delay_s: float = 0.0,
+        chat_stream: list[dict[str, Any]] | Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None,
+        first_chunk_delay: float = 0.0,
+        chunk_delay: float = 0.0,
+        responder: Callable[[dict[str, Any]], dict[str, Any] | list[dict[str, Any]]] | None = None,
+        gzip: bool = False,
+        drop_after: int | None = None,
+        error_event_after: int | None = None,
+        status: int = 200,
     ) -> None:
         self.models: list[dict[str, Any]] = (
             [dict(entry) for entry in DEFAULT_MODELS] if models is None else [dict(entry) for entry in models]
@@ -77,9 +88,19 @@ class FakeOpenAIServer:
         self.chat_content = chat_content
         self.non_json_body = non_json_body
         self.delay_s = delay_s
+        self.chat_stream = chat_stream
+        self.first_chunk_delay = first_chunk_delay
+        self.chunk_delay = chunk_delay
+        self.responder = responder
+        self.gzip = gzip
+        self.drop_after = drop_after
+        self.error_event_after = error_event_after
+        self.status = status
 
         self.requests: list[dict[str, Any]] = []
-        self.headers_seen: list[dict[str, str]] = []
+        self.request_headers: list[dict[str, str]] = []
+        self.headers_seen: list[dict[str, str]] = self.request_headers
+        self.stream_closed = threading.Event()
         self._lock = threading.Lock()
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -96,15 +117,18 @@ class FakeOpenAIServer:
             def log_message(self, format: str, *args: Any) -> None:
                 return
 
-            def _send_json(self, status: int, payload: Any) -> None:
-                raw = json.dumps(payload).encode("utf-8")
+            def _send_json(self, status: int, payload: Any, *, allow_gzip: bool = False) -> None:
+                raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                compressed = gzip_mod.compress(raw) if (allow_gzip and owner.gzip) else raw
                 try:
                     self.send_response(status)
                     self.send_header("Content-Type", "application/json")
-                    self.send_header("Content-Length", str(len(raw)))
+                    if allow_gzip and owner.gzip:
+                        self.send_header("Content-Encoding", "gzip")
+                    self.send_header("Content-Length", str(len(compressed)))
                     self.send_header("Connection", "close")
                     self.end_headers()
-                    self.wfile.write(raw)
+                    self.wfile.write(compressed)
                 except OSError:
                     pass
 
@@ -120,9 +144,105 @@ class FakeOpenAIServer:
                 except OSError:
                     pass
 
+            def _send_stream(self, status: int, chunks: list[dict[str, Any]]) -> None:
+                compressor = zlib.compressobj(wbits=16 + zlib.MAX_WBITS) if owner.gzip else None
+
+                def write_chunk(payload: bytes) -> bool:
+                    wire_bytes = (
+                        compressor.compress(payload) + compressor.flush(zlib.Z_SYNC_FLUSH)
+                        if compressor is not None
+                        else payload
+                    )
+                    if not wire_bytes:
+                        return True
+                    frame = ("%x\r\n" % len(wire_bytes)).encode("ascii") + wire_bytes + b"\r\n"
+                    try:
+                        self.wfile.write(frame)
+                        self.wfile.flush()
+                    except OSError:
+                        owner.stream_closed.set()
+                        self.close_connection = True
+                        return False
+                    return True
+
+                def finish_stream() -> None:
+                    try:
+                        if compressor is not None:
+                            tail = compressor.flush(zlib.Z_FINISH)
+                            if tail:
+                                self.wfile.write(("%x\r\n" % len(tail)).encode("ascii") + tail + b"\r\n")
+                        self.wfile.write(b"0\r\n\r\n")
+                        self.wfile.flush()
+                    except OSError:
+                        owner.stream_closed.set()
+                    finally:
+                        self.close_connection = True
+
+                try:
+                    self.send_response(status)
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("Transfer-Encoding", "chunked")
+                    if owner.gzip:
+                        self.send_header("Content-Encoding", "gzip")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.flush()
+                except OSError:
+                    owner.stream_closed.set()
+                    self.close_connection = True
+                    return
+
+                if owner.first_chunk_delay > 0:
+                    time.sleep(owner.first_chunk_delay)
+
+                if owner.drop_after == 0:
+                    self.close_connection = True
+                    return
+                if owner.error_event_after == 0:
+                    error_line = (
+                        b"data: "
+                        + json.dumps(
+                            {"error": {"message": "upstream stream error", "type": "server_error"}},
+                            ensure_ascii=False,
+                        ).encode("utf-8")
+                        + b"\n\n"
+                    )
+                    if write_chunk(error_line):
+                        finish_stream()
+                    return
+
+                sent_count = 0
+                for index, chunk in enumerate(chunks):
+                    if index > 0 and owner.chunk_delay > 0:
+                        time.sleep(owner.chunk_delay)
+                    sse_bytes = b"data: " + json.dumps(chunk, ensure_ascii=False).encode("utf-8") + b"\n\n"
+                    if not write_chunk(sse_bytes):
+                        return
+                    sent_count += 1
+                    if owner.drop_after is not None and sent_count == owner.drop_after:
+                        # Drop TCP connection without sending [DONE] or the terminating chunked 0-frame.
+                        self.close_connection = True
+                        return
+                    if owner.error_event_after is not None and sent_count == owner.error_event_after:
+                        error_line = (
+                            b"data: "
+                            + json.dumps(
+                                {"error": {"message": "upstream stream error", "type": "server_error"}},
+                                ensure_ascii=False,
+                            ).encode("utf-8")
+                            + b"\n\n"
+                        )
+                        if write_chunk(error_line):
+                            finish_stream()
+                        return
+
+                if write_chunk(b"data: [DONE]\n\n"):
+                    finish_stream()
+
             def _preflight(self) -> bool:
                 with owner._lock:
-                    owner.headers_seen.append({k.lower(): v for k, v in self.headers.items()})
+                    owner.request_headers.append({k.lower(): v for k, v in self.headers.items()})
                 if owner.delay_s > 0:
                     time.sleep(owner.delay_s)
                 if owner.require_key:
@@ -142,7 +262,7 @@ class FakeOpenAIServer:
                 if not self._preflight():
                     return
                 if self.path == "/v1/models":
-                    self._send_json(200, {"object": "list", "data": owner.models})
+                    self._send_json(200, {"object": "list", "data": owner.models}, allow_gzip=True)
                     return
                 self._send_json(404, {"error": {"message": "not found"}})
 
@@ -161,6 +281,31 @@ class FakeOpenAIServer:
                     return
                 with owner._lock:
                     owner.requests.append(body)
+
+                if owner.responder is not None:
+                    response_value = owner.responder(body)
+                    if isinstance(response_value, list):
+                        self._send_stream(owner.status, response_value)
+                        return
+                    if isinstance(response_value, dict):
+                        self._send_json(owner.status, response_value, allow_gzip=True)
+                        return
+
+                if owner.chat_stream is not None and body.get("stream") is not False:
+                    if isinstance(owner.chat_stream, list):
+                        chunks = list(owner.chat_stream)
+                    else:
+                        chunks = owner.chat_stream(body)
+                    self._send_stream(owner.status, chunks)
+                    return
+
+                if owner.status >= 400:
+                    self._send_json(
+                        owner.status,
+                        {"error": {"message": "forced status %d" % owner.status}},
+                        allow_gzip=True,
+                    )
+                    return
 
                 if _has_image_part(body.get("messages")):
                     if not owner.image_ok:
@@ -206,13 +351,14 @@ class FakeOpenAIServer:
                         message[owner.reasoning_field] = "Always thinking."
 
                 self._send_json(
-                    200,
+                    owner.status,
                     {
                         "id": "chatcmpl-fake",
                         "object": "chat.completion",
                         "model": body.get("model", ""),
                         "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
                     },
+                    allow_gzip=True,
                 )
 
         class _QuietThreadingServer(ThreadingHTTPServer):
