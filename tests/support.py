@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -38,3 +39,37 @@ def make_site(overrides: dict[str, Any] | None = None) -> Site:
         else:
             data[key] = value
     return site_from_dict(data)
+
+
+RENDER_BASELINE_DIR = REPO_ROOT / "tests" / "data" / "render_baseline"
+
+
+def normalize_render(site: Site, text: str) -> str:
+    """A rendered file with the machine-dependent parts masked: the invocation and the fingerprint."""
+    from llmmanager.invocation import invocation_text
+
+    text = text.replace(invocation_text(site), "<LLMM>")
+    return re.sub(r"(llmmanager-fingerprint:) [0-9a-f]+", r"\1 <FP>", text)
+
+
+def render_normalized(site: Site) -> dict[str, str]:
+    """relpath -> normalized content of everything ``render_all`` produces for ``site``."""
+    from llmmanager.render import render_all
+
+    return {a.relpath: normalize_render(site, a.content.replace("\r\n", "\n")) for a in render_all(site)}
+
+
+def write_render_baseline() -> list[str]:
+    """Store the render of the example site (no translation section) under tests/data/render_baseline.
+
+    Run only when the generated format changes on purpose: the baseline is what a disabled
+    translation section must reproduce byte for byte.
+    """
+    written = []
+    for relpath, content in render_normalized(make_site()).items():
+        path = RENDER_BASELINE_DIR.joinpath(*relpath.split("/"))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(content)
+        written.append(relpath)
+    return written

@@ -9,3 +9,5 @@
 7. Change only what the request needs. Leave other files alone.
 8. Do not run `git push`, `git reset --hard`, `git clean` or `rm -rf`.
 9. For queued or nightly work, use the `llmmanager-run` skill. Do not do those tasks by hand.
+
+{{korean_rule}}

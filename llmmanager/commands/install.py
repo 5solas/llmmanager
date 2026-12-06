@@ -11,7 +11,7 @@ from llmmanager.cli import EXIT_FAILED, EXIT_OK, add_site_argument, site_from_ar
 from llmmanager.contracts import Artifact, RunCommand
 from llmmanager.errors import InstallError
 from llmmanager.install import apply_install, plan_install
-from llmmanager.invocation import uv_warning
+from llmmanager.invocation import invocation_text, uv_warning
 from llmmanager.site import Site
 
 
@@ -52,6 +52,8 @@ def execute_install(
 
     result = apply_install(plan, run=run)
     stream.write(result.format_summary())
+    if site.translation_enabled():
+        stream.write("대화형 에이전트를 쓰기 전에 `%s proxy`를 띄우세요.\n" % invocation_text(site))
     return EXIT_FAILED if result.nothing_installed else EXIT_OK
 
 

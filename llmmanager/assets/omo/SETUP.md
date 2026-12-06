@@ -52,6 +52,8 @@ omo doctor --models
 대화형 세션의 시작 모델은 OmO 안에서 `/model`로 고르거나, `{{omo_dir}}/agent/settings.json`의 `defaultProvider` / `defaultModel`로 정합니다.
 `settings.json`의 전체 형식은 문서에 없으므로 `/model`을 권장합니다.
 
+{{proxy_section}}
+
 ## 5. 알아 둘 점
 
 - OmO의 기본 모델 체인은 전부 외부 모델입니다. 그래서 `omo.jsonc`가 내장 에이전트 4종과 카테고리 10종을 모두 위 두 모델로 재정의합니다.

@@ -1,0 +1,101 @@
+// llmmanager: OmO Native settings generated from the site file.
+// llmmanager-fingerprint: <FP>
+// Change the site file and run `<LLMM> install` instead of editing these keys.
+{
+  "$schema": "https://raw.githubusercontent.com/code-yeongyu/oh-my-openagent/dev/assets/omo.schema.json",
+  "model_profile": "corp/nemotron-3.5-super-vl",
+  "agents": {
+    "explore": {
+      "models": [
+        "corp/gemma-4-26b",
+        "corp/nemotron-3.5-super-vl"
+      ]
+    },
+    "librarian": {
+      "models": [
+        "corp/gemma-4-26b",
+        "corp/nemotron-3.5-super-vl"
+      ]
+    },
+    "plan-consultant": {
+      "models": [
+        "corp/nemotron-3.5-super-vl"
+      ],
+      "reasoning": "high"
+    },
+    "plan-reviewer": {
+      "models": [
+        "corp/nemotron-3.5-super-vl"
+      ],
+      "reasoning": "high"
+    }
+  },
+  "categories": {
+    "quick": {
+      "models": [
+        "corp/gemma-4-26b",
+        "corp/nemotron-3.5-super-vl"
+      ]
+    },
+    "unspecified-low": {
+      "models": [
+        "corp/nemotron-3.5-super-vl",
+        "corp/gemma-4-26b"
+      ]
+    },
+    "unspecified-high": {
+      "models": [
+        "corp/nemotron-3.5-super-vl",
+        "corp/gemma-4-26b"
+      ]
+    },
+    "deep-low": {
+      "models": [
+        "corp/nemotron-3.5-super-vl",
+        "corp/gemma-4-26b"
+      ]
+    },
+    "deep-high": {
+      "models": [
+        "corp/nemotron-3.5-super-vl",
+        "corp/gemma-4-26b"
+      ],
+      "reasoning": "high"
+    },
+    "ultrabrain": {
+      "models": [
+        "corp/nemotron-3.5-super-vl",
+        "corp/gemma-4-26b"
+      ],
+      "reasoning": "high"
+    },
+    "architect": {
+      "models": [
+        "corp/nemotron-3.5-super-vl",
+        "corp/gemma-4-26b"
+      ],
+      "reasoning": "high"
+    },
+    "artistry": {
+      "models": [
+        "corp/nemotron-3.5-super-vl",
+        "corp/gemma-4-26b"
+      ]
+    },
+    "visual-engineering": {
+      "models": [
+        "corp/nemotron-3.5-super-vl",
+        "corp/gemma-4-26b"
+      ]
+    },
+    "writing": {
+      "models": [
+        "corp/nemotron-3.5-super-vl",
+        "corp/gemma-4-26b"
+      ]
+    }
+  },
+  "task": {
+    "default_concurrency": 2
+  }
+}
