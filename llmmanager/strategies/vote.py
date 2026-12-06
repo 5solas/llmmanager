@@ -26,7 +26,7 @@ from llmmanager.contracts import (
     TaskResult,
 )
 from llmmanager.site import ALIASES
-from llmmanager.verdict import ANSWER_MARKER, parse_marker
+from llmmanager.verdict import parse_marker
 
 # Quotes, sentence punctuation, brackets and Markdown emphasis. Characters that can
 # change an answer's meaning (+ - # % $ /) are kept, so "C++" is not "C" and "-1" is not "1".
@@ -80,7 +80,7 @@ def _run_sample(ctx: RunContext, prompt: str, workdir: Path, task_dir: Path, tim
     if not result.ok:  # whatever a failed session printed is not an answer
         failure = "timed out" if result.timed_out else result.error or "exit code %s" % result.returncode
     else:
-        answer = parse_marker(text, ANSWER_MARKER) or ""
+        answer = parse_marker(text, "ANSWER") or ""
         if not normalize_answer(answer):
             answer = ""
         failure = "" if answer else "no ANSWER line"

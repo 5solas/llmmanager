@@ -59,10 +59,10 @@ _CRON_DIRECT = """## 번역 프록시와 예약 실행 (`hermes_cron: "direct"`)
 입력은 번역되지 않는다. 예약 작업의 지시문은 위처럼 영어이므로 그대로 두고, 사용자에게 보내는 요약이 한국어가 되는 것은
 SOUL 추가 문서의 한국어 규칙에 달려 있다.
 
-등록할 때 모델과 프로바이더를 직접 주소로 덮어쓴다.
+등록할 때와 한 번만 실행할 때 모두 모델과 프로바이더를 직접 주소로 덮어쓴다(위의 모든 예시 명령에 붙어 있다). 프로바이더 `%(provider)s`는 `config.yaml`의 `providers`에 직접 주소로 정의되어 있다.
 
 ```
-hermes cron create "0 22 * * 1-5" "Run the llmmanager queue and relay the report." --skill llmmanager-run --workdir /home/me/llmmanager --provider %(provider)s --model %(model)s
+hermes cron create "0 22 * * 1-5" "Run the llmmanager queue and relay the report." --skill llmmanager-run --workdir /home/me/llmmanager%(override)s
 ```
 
 - 프로바이더 `%(provider)s`: 주소 `%(base_url)s`, 키 환경 변수 `%(key_env)s`
@@ -108,6 +108,17 @@ def _settings(site: Site) -> list[HermesSetting]:
     if strong.api_key_env:
         settings.append(HermesSetting("model.key_env", strong.api_key_env))
     settings.append(HermesSetting("model.context_length", strong.context))
+
+    if site.translation_enabled():
+        # The direct provider of the strong model stays defined: model.* now points at the proxy,
+        # and a scheduled run with hermes_cron "direct" names this provider (design 5.6.2).
+        provider = [("base_url", strong.base_url), ("model", strong.model_id)]
+        if strong.api_key_env:
+            provider.append(("key_env", strong.api_key_env))
+        provider.append(("api_mode", "chat_completions"))
+        for name, value in provider:
+            key = "providers.%s.%s" % (strong.provider_id, name)
+            settings.append(HermesSetting(key, value, verified=False, note=_PROVIDERS_NOTE))
 
     if fast.provider_id != strong.provider_id:
         provider = [("base_url", fast.base_url)]
@@ -220,6 +231,14 @@ def _skill_text(site: Site, llmm: str) -> str:
     return head + "## Steps\n\n" + first + "\n" + body + rules
 
 
+def _cron_override(site: Site) -> str:
+    """The option text that sends one `hermes` command to the direct provider; "" unless ``hermes_cron`` is "direct"."""
+    if not site.translation_enabled() or _cron_proxy(site):
+        return ""
+    strong = site.model(ALIAS_STRONG)
+    return " --provider %s --model %s" % (strong.provider_id, strong.model_id)
+
+
 def _cron_route(site: Site, llmm: str) -> str:
     """The cron-examples section on which model path a scheduled run takes; "" when the proxy is off."""
     if not site.translation_enabled():
@@ -228,6 +247,7 @@ def _cron_route(site: Site, llmm: str) -> str:
         return _CRON_PROXY % {"llmm": llmm}
     strong = site.model(ALIAS_STRONG)
     return _CRON_DIRECT % {
+        "override": _cron_override(site),
         "provider": strong.provider_id,
         "model": strong.model_id,
         "base_url": strong.base_url,
@@ -267,6 +287,7 @@ def build(site: Site) -> list[Artifact]:
                 skill_dest=skill_dest,
                 llmm=llmm,
                 cron_route=_cron_route(site, llmm),
+                cron_override=_cron_override(site),
             ),
             kind=KIND_DOC,
             note=_CRON_NOTE,

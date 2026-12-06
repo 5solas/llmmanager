@@ -12,11 +12,12 @@ from unittest import mock
 from llmmanager import brief, taskfile, verdict
 from llmmanager.commands import install as install_cmd
 from llmmanager.contracts import Artifact
+from llmmanager.engine import build_command
 from llmmanager.install.jsonmerge import merge_managed
 from llmmanager.invocation import invocation_text
 from llmmanager.render import korean_rule, render_all
-from llmmanager.site import HOME_ENV, Site
-from tests.support import RENDER_BASELINE_DIR, make_site, normalize_render, render_normalized
+from llmmanager.site import HOME_ENV, Site, site_from_dict
+from tests.support import RENDER_BASELINE_DIR, example_site_dict, make_site, normalize_render, render_normalized
 
 PROXY = "http://127.0.0.1:8790/v1"
 LLMM = invocation_text(make_site())
@@ -25,6 +26,13 @@ LLMM = invocation_text(make_site())
 def on(**changes: Any) -> Site:
     """The example site with the proxy switched on; ``changes`` are translation keys."""
     return make_site({"translation": dict({"enabled": True}, **changes)})
+
+
+def no_section_site() -> Site:
+    """The example site built from a dict that has no ``translation`` key at all."""
+    data = example_site_dict()
+    data.pop("translation", None)
+    return site_from_dict(data)
 
 
 def render(site: Site) -> dict[str, Artifact]:
@@ -47,7 +55,7 @@ def config_of(site: Site) -> dict[str, Any]:
 class DisabledTest(unittest.TestCase):
     def test_disabled_matches_baseline(self) -> None:
         cases = {
-            "no section": make_site(),
+            "no section": no_section_site(),
             "enabled false": make_site({"translation": {"enabled": False}}),
             "enabled false with hermes_cron proxy": make_site(
                 {"translation": {"enabled": False, "hermes_cron": "proxy"}}
@@ -91,20 +99,8 @@ class OpenCodeTest(unittest.TestCase):
         self.assertEqual(config["agents"]["compaction"]["model"], "corp/fast")
 
     def test_strong_compaction_uses_internal_alias_and_strong_explore_stays_direct(self) -> None:
-        config = (
-            config_of(
-                on(),
-            )
-            if False
-            else config_of(
-                make_site(
-                    {
-                        "translation": {"enabled": True},
-                        "roles": {"compaction": "strong", "explore": "strong", "title": "strong"},
-                    }
-                )
-            )
-        )
+        roles = {"compaction": "strong", "explore": "strong", "title": "strong"}
+        config = config_of(make_site({"translation": {"enabled": True}, "roles": roles}))
         self.assertEqual(config["agents"]["compaction"]["model"], "llmm-ko/strong-internal")
         self.assertEqual(config["agents"]["explore"]["model"], "corp/strong")
         self.assertEqual(config["agents"]["title"]["model"], "corp/strong")
@@ -117,6 +113,16 @@ class OpenCodeTest(unittest.TestCase):
             self.assertIn("model: corp/", head)
             self.assertNotIn("llmm-ko", head)
         self.assertEqual(site.opencode_model_ref("strong"), "corp/strong")
+        argv = build_command(
+            site,
+            agent="llmm-worker",
+            model_alias="strong",
+            prompt_text="p",
+            brief_path=Path("brief.md"),
+        )
+        self.assertIn("corp/strong", " ".join(argv))
+        self.assertNotIn("llmm-ko", " ".join(argv))
+        self.assertNotIn("8790", " ".join(argv))
 
     def test_disable_removes_managed_provider(self) -> None:
         enabled = config_of(on())
@@ -128,12 +134,9 @@ class OpenCodeTest(unittest.TestCase):
         self.assertIn("mine", merged["providers"])
         self.assertEqual(merged["model"], "corp/strong")
 
-    def test_interactive_agent_file_only_when_rule_is_on(self) -> None:
-        self.assertNotIn("opencode/agents/llmm-chat.md", render(make_site()))
-        self.assertNotIn("opencode/agents/llmm-chat.md", render(on(rule_in_files=False)))
-        chat = text_of(on(), "opencode/agents/llmm-chat.md")
-        self.assertIn("model: llmm-ko/strong#think", chat)
-        self.assertIn("mode: primary", chat)
+    def test_no_interactive_agent_file_is_rendered(self) -> None:
+        for site in (make_site(), on(), on(rule_in_files=False)):
+            self.assertFalse([rel for rel in render(site) if "llmm-chat" in rel])
 
 
 class HermesTest(unittest.TestCase):
@@ -166,6 +169,10 @@ class HermesCronTest(unittest.TestCase):
         for site in (on(), on(hermes_cron="direct")):
             cron = text_of(site, "hermes/cron-examples.md")
             self.assertIn("--provider corp --model nemotron-3.5-super-vl", cron)
+            commands = [line for line in cron.splitlines() if line.startswith(("hermes cron create", "hermes -z"))]
+            self.assertEqual(len(commands), 3)  # top example, the section's example, hermes -z
+            for command in commands:
+                self.assertTrue(command.endswith(" --provider corp --model nemotron-3.5-super-vl"), command)
             self.assertIn("http://CHANGE-ME:8000/v1", cron)
             self.assertIn("[현장 확인]", cron)
             self.assertNotIn("8790", cron)
@@ -176,6 +183,8 @@ class HermesCronTest(unittest.TestCase):
         site = on(hermes_cron="proxy")
         cron = text_of(site, "hermes/cron-examples.md")
         self.assertNotIn("--provider", cron)
+        self.assertNotIn("--model", cron)
+        self.assertTrue([line for line in cron.splitlines() if line.startswith("hermes -z")])
         self.assertIn("%s proxy --health" % LLMM, cron)
         skill = text_of(site, "hermes/skills/llmmanager-run/SKILL.md")
         steps = skill.split("## Steps\n\n")[1].split("\n## Rules")[0].strip().splitlines()
@@ -185,6 +194,14 @@ class HermesCronTest(unittest.TestCase):
         self.assertTrue(steps[1].startswith("2. Go to the folder"))
         self.assertIn("the run id from step 7", skill)
         self.assertIn("Run exactly this command: `%s report`" % LLMM, skill)
+
+    def test_direct_provider_is_defined_whenever_enabled(self) -> None:
+        for site in (on(), on(hermes_cron="proxy")):
+            values = settings_of(site)
+            self.assertEqual(values["providers.corp.base_url"], "http://CHANGE-ME:8000/v1")
+            self.assertEqual(values["providers.corp.model"], "nemotron-3.5-super-vl")
+            self.assertEqual(values["providers.corp.key_env"], "CORP_LLM_API_KEY")
+        self.assertFalse([key for key in settings_of(make_site()) if key.startswith("providers.")])
 
     def test_config_is_the_same_for_both(self) -> None:
         direct, proxy = on(hermes_cron="direct"), on(hermes_cron="proxy")
@@ -197,14 +214,16 @@ class HermesCronTest(unittest.TestCase):
 class OmoTest(unittest.TestCase):
     def test_omo_config_unchanged_and_setup_lists_the_proxy(self) -> None:
         self.assertEqual(
-            text_of(on(), "omo/omo.jsonc").replace("\r", "") and normalize_render(on(), text_of(on(), "omo/omo.jsonc")),
-            normalize_render(make_site(), text_of(make_site(), "omo/omo.jsonc")),
+            render_normalized(on())["omo/omo.jsonc"],
+            render_normalized(make_site())["omo/omo.jsonc"],
         )
         self.assertNotIn("llmm-ko", text_of(on(), "omo/omo.jsonc"))
         setup = text_of(on(), "omo/SETUP.md")
         for needle in ("llmm-ko", PROXY, "nemotron-ko", "nemotron-en", "/model", "%s proxy" % LLMM):
             self.assertIn(needle, setup)
         self.assertNotIn("{{", setup)
+        # {{llmm}} inside the proxy section is filled whatever the order of fill's keywords.
+        self.assertIn("`%s proxy`" % LLMM, setup)
         self.assertNotIn("llmm-ko", text_of(make_site(), "omo/SETUP.md"))
 
 
@@ -220,9 +239,6 @@ class KoreanRuleTest(unittest.TestCase):
 
     def rule_files(self, site: Site) -> dict[str, str]:
         return {
-            "opencode/agents/llmm-chat.md": text_of(site, "opencode/agents/llmm-chat.md")
-            if "opencode/agents/llmm-chat.md" in render(site)
-            else "",
             "hermes/SOUL-addendum.md": text_of(site, "hermes/SOUL-addendum.md"),
             "templates/AGENTS.md": text_of(site, "templates/AGENTS.md"),
         }
@@ -249,7 +265,6 @@ class KoreanRuleTest(unittest.TestCase):
                     self.assertNotIn("Korean", text.replace("in Korean", ""))
                     self.assertNotIn("{{", text)
                     self.assertEqual(normalize_render(site, text), baseline[relpath])
-            self.assertEqual(files["opencode/agents/llmm-chat.md"], "")
 
     def test_fill_drops_an_empty_placeholder_line(self) -> None:
         from llmmanager.assets import fill

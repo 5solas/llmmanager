@@ -112,13 +112,15 @@ def _proxy_section(site: Site) -> str:
         return ""
     translation = site.translation
     key = site.model(ALIAS_STRONG).api_key_env
-    return _PROXY_SECTION % {
+    section = _PROXY_SECTION % {
         "provider": translation["provider_id"],
         "base_url": site.proxy_base_url(),
         "alias": translation["alias"],
         "internal": translation["internal_alias"],
         "key": "`%s`" % key if key else "없음",
     }
+    # Filled here, after the % formatting, so the section does not depend on fill's keyword order.
+    return section.replace("{{llmm}}", invocation_text(site))
 
 
 def _setup_doc(site: Site) -> str:

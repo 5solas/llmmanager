@@ -23,13 +23,11 @@ from llmmanager.contracts import (
 )
 from llmmanager.errors import SiteError
 from llmmanager.invocation import invocation_text
-from llmmanager.render.korean_rule import korean_rule_text
 from llmmanager.site import ALIAS_STRONG, PROXY_MODEL_KEYS, THINKING_OFF, THINKING_TOGGLE, ModelSpec, Provider, Site
 
 SCHEMA_URL = "https://opencode.ai/config.json"
 PROVIDER_PACKAGE = "@opencode/ai/providers/openai-compatible"
 DENIED_SHELL = ("git push *", "git reset --hard *", "git clean *", "rm -rf /*", "sudo *")
-CHAT_AGENT = "llmm-chat"
 COMMANDS = ("llmm-spec", "llmm-split", "llmm-verify", "llmm-review")
 
 CONFIG_NOTE = "instructions 경로의 ~ 가 홈 폴더로 풀리는지 문서에 없다. 풀리지 않으면 절대 경로로 바꾼다."
@@ -308,23 +306,6 @@ def build(site: Site) -> list[Artifact]:
             ),
         ),
     ]
-    rule = korean_rule_text(site)
-    if rule:
-        # Only an interactive agent reads the rule: the instructions file reaches the harness agents too.
-        artifacts.append(
-            owned(
-                "agents/%s.md" % CHAT_AGENT,
-                _agent_text(
-                    site,
-                    CHAT_AGENT,
-                    description="Interactive agent that answers in Korean",
-                    mode="primary",
-                    model=_role_ref(site, "execute", think=True, use="interactive"),
-                    rules=_shell_denies(),
-                    korean_rule=rule,
-                ),
-            )
-        )
     for name in COMMANDS:
         content = assets.fill(
             assets.read_text("opencode/commands/%s.md" % name),

@@ -64,7 +64,7 @@ def _drop_empty_line(text: str, placeholder: str) -> str:
         del lines[index]
         if before_blank and after is not None and after.strip() == "":
             del lines[index]  # the blank line that followed it
-        elif before_blank and index > 0 and (after is None or after == ""):
+        elif before_blank and index > 0 and after is None:
             # At the end of the text: the blank line before it goes too.
             del lines[index - 1]
             index -= 1

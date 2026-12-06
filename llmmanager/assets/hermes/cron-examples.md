@@ -19,7 +19,7 @@ Hermes는 `llmmanager-run` 스킬에 따라 `{{llmm}} run`과 `{{llmm}} report`�
 평일 22시에 대기열을 실행한다.
 
 ```
-hermes cron create "0 22 * * 1-5" "Run the llmmanager queue and relay the report." --skill llmmanager-run --workdir /home/me/llmmanager
+hermes cron create "0 22 * * 1-5" "Run the llmmanager queue and relay the report." --skill llmmanager-run --workdir /home/me/llmmanager{{cron_override}}
 ```
 
 - 첫 번째 인자는 일정, 두 번째 인자는 Hermes에게 주는 지시문이다. 지시문은 영어로 짧게 쓴다.
@@ -48,7 +48,7 @@ hermes cron remove <작업 ID 또는 이름>
 
 ```
 cd /home/me/llmmanager
-hermes -z "Use the llmmanager-run skill. Run the llmmanager queue in this folder and relay the report."
+hermes -z "Use the llmmanager-run skill. Run the llmmanager queue in this folder and relay the report."{{cron_override}}
 ```
 
 `hermes -z`가 지시문에 적힌 스킬을 불러오는지는 문서로 확인하지 못했다. 사내에서 한 번 실행해 확인한다.

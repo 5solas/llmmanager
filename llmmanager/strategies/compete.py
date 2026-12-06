@@ -363,7 +363,7 @@ def _judge(
 
 def _winner_letter(text: str, raw_stdout: str) -> str:
     """The candidate letter the judge's WINNER line names, "" when it names none."""
-    value = verdict.parse_marker(text, verdict.WINNER_MARKER) or verdict.parse_marker(raw_stdout, verdict.WINNER_MARKER)
+    value = verdict.parse_marker(text, "WINNER") or verdict.parse_marker(raw_stdout, "WINNER")
     if not value:
         # ``parse_marker`` skips ``<...>`` values as the echoed format example. One letter in the
         # brackets is not the example (that says ``<letter>``): the judge kept the brackets.
