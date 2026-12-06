@@ -45,10 +45,11 @@ RENDER_BASELINE_DIR = REPO_ROOT / "tests" / "data" / "render_baseline"
 
 
 def normalize_render(site: Site, text: str) -> str:
-    """A rendered file with the machine-dependent parts masked: the invocation and the fingerprint."""
-    from llmmanager.invocation import invocation_text
+    """A rendered file with the machine-dependent parts masked: the invocation, the tool folder and the fingerprint."""
+    from llmmanager.invocation import TOOL_DIR, invocation_text
 
     text = text.replace(invocation_text(site), "<LLMM>")
+    text = text.replace(TOOL_DIR.as_posix(), "<TOOL_DIR>")
     return re.sub(r"(llmmanager-fingerprint:) [0-9a-f]+", r"\1 <FP>", text)
 
 

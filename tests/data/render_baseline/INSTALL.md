@@ -167,7 +167,7 @@ PowerShell:
 $env:LLMM_ALLOW_NO_VENV = "1"
 ```
 
-그다음 도구 폴더(`D:/work/llmmanager/.claude/worktrees/ko-input-translation`)에서 Python 3.14 인터프리터로 실행합니다. 아래 명령의 `python`은 그 인터프리터 이름입니다(Linux에서는 보통 `python3`).
+그다음 도구 폴더(`<TOOL_DIR>`)에서 Python 3.14 인터프리터로 실행합니다. 아래 명령의 `python`은 그 인터프리터 이름입니다(Linux에서는 보통 `python3`).
 
 ```
 python -m llmmanager restore
