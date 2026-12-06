@@ -62,13 +62,20 @@
 
 에이전트는 프로젝트 폴더 안에서 `<LLMM> ...`를 실행합니다.
 이 호출 문자열은 uv와 도구 폴더(llmmanager 저장소를 받은 최상위 폴더, `pyproject.toml`이 있는 곳)를 절대 경로로 부르므로 어느 폴더에서도 동작합니다.
-도구 폴더에서 아래 명령을 한 번 실행해 가상환경을 만들어 둡니다.
+llmmanager는 항상 이 폴더의 uv 가상환경(`.venv`)에서 실행됩니다.
+
+- uv가 설치되어 있고 버전이 `pyproject.toml`의 `required-version`(0.9 이상) 이상인지 `uv --version`으로 확인합니다.
+- 도구 폴더에서 아래 명령을 한 번 실행해 가상환경을 만들어 둡니다. Python 3.14는 `.python-version`을 보고 uv가 고릅니다.
 
 ```
 uv sync --frozen
 ```
 
-- uv가 위 호출 문자열의 경로에 있어야 합니다. 다른 곳에 있으면 사이트 파일의 `uv_path`에 uv의 전체 경로를 적고 `render`를 다시 실행합니다.
+- `--frozen`은 `uv.lock`을 그대로 씁니다. `--no-editable`은 쓰지 마세요. 복사 설치가 되면 도구 폴더와 사이트 파일을 찾지 못합니다.
+- uv가 위 호출 문자열의 경로에 있어야 합니다. 다른 곳에 있으면 사이트 파일의 `uv_path`에 uv의 전체 경로를 적고 `render`를 다시 실행합니다. 경로에 공백이 있으면 큰따옴표로 감싸 실행되지만, OpenCode의 `!` 줄이 PowerShell로 실행되는 환경에서는 `/llmm-verify`가 실패할 수 있습니다. 그때는 공백이 없는 경로에 uv를 두고 `uv_path`를 그 경로로 바꿉니다.
+- 인터넷이 막힌 사내에서는 3.14가 미리 설치되어 있어야 합니다. 없으면 uv가 내려받으려다 실패하므로 `UV_PYTHON_DOWNLOADS=never`를 설정해 원인을 바로 보고, 3.14나 uv 관리 Python을 함께 가져갑니다. 3.14가 있으면 `uv python pin 3.14`로 고정할 수도 있습니다.
+- 의존성 패키지(httpx, starlette, uvicorn)와 setuptools는 오프라인 설치용으로 미리 가져갑니다. 기본 방법은 uv 캐시입니다. 사내와 같은 OS·아키텍처의 인터넷 되는 PC에서 `UV_CACHE_DIR`을 정해 `uv sync --frozen`으로 캐시를 채우고, 그 폴더를 가져가 같은 `UV_CACHE_DIR`로 지정한 뒤 `uv sync --frozen --offline`을 실행합니다. [사내 확인 필요]
+- 실험적 방법([사내 확인 필요]): `uv run --frozen python scripts/make-offline-bundle.py --out bundle`로 두 플랫폼 휠 묶음을 만들어 `--find-links`로 쓰는 방법입니다. `--frozen`은 잠금 파일의 레지스트리 주소를 쓰므로 `--find-links`가 무시될 수 있어 확인 전에는 의존하지 마세요. 자세한 절차는 `docs/usage-ko.md`의 오프라인 설치를 보세요.
 
 ### 확인과 사이트 파일 위치
 
@@ -84,6 +91,20 @@ uv sync --frozen
 사이트 파일을 도구 폴더에 두었다면 위 두 방법 모두 4번으로 찾으므로 더 할 일이 없습니다.
 다른 곳에 두었다면 `LLMMANAGER_SITE`에 그 파일의 절대 경로를 넣습니다.
 
+## 업그레이드
+
+새 버전을 받은 뒤에는 도구 폴더에서 아래 순서로 실행합니다.
+
+```
+git pull
+uv sync --frozen
+<LLMM> render
+<LLMM> install
+```
+
+- 생성 형식이나 호출 문자열이 바뀌면 사이트 지문이 달라지므로, `render`와 `install`을 다시 하지 않으면 `run`의 `preflight`가 멈춥니다.
+- 번역 프록시를 쓰고 있으면 `install` 뒤에 프록시를 다시 시작합니다.
+
 ## 설치 후 확인
 
 설치한 에이전트에 해당하는 명령만 실행하면 됩니다.
@@ -96,7 +117,7 @@ opencode run --agent llmm-worker --model corp/strong "Reply with the single word
 
 - `hermes config check`: Hermes가 설정 파일을 오류 없이 읽는지 확인합니다.
 - `omo doctor --models`: OmO Native에 두 모델이 등록되어 있는지 확인합니다. 이 도구는 OmO Native의 모델 등록 파일을 쓰지 않으므로, 먼저 `omo setup`으로 두 모델을 등록해야 합니다. 방법은 `omo/SETUP.md`에 있습니다.
-- 마지막 줄: OpenCode가 작업 에이전트와 사내 모델로 실제 응답을 받는지 확인합니다. `OK`가 돌아오면 정상입니다.
+- OpenCode 줄: OpenCode가 작업 에이전트와 사내 모델로 실제 응답을 받는지 확인합니다. `OK`가 돌아오면 정상입니다.
 
 ## 사내 확인 필요
 
@@ -129,3 +150,25 @@ opencode run --agent llmm-worker --model corp/strong "Reply with the single word
 - 가장 최근 설치 백업으로 되돌립니다. 설치가 새로 만든 파일은 지웁니다.
 - 되돌리기 전에 현재 파일을 `pre-restore` 백업으로 먼저 저장합니다. 되돌리기 자체를 취소하려면 출력된 그 백업 이름을 `--backup`에 넘깁니다.
 - 백업 목록은 `<LLMM> restore --list`, 특정 백업은 `<LLMM> restore --backup NAME`으로 고릅니다.
+
+### uv 가상환경을 쓸 수 없을 때
+
+uv가 없거나, 가상환경이 깨졌거나, 오프라인 동기화가 실패해도 에이전트 설정은 되돌릴 수 있어야 합니다. 환경 변수 `LLMM_ALLOW_NO_VENV=1`을 설정하면 `restore`가 가상환경 밖에서도 돕니다. 이 변수는 `restore`와 `--version`에만 통하고, 다른 명령은 그대로 거부됩니다. 값은 정확히 `1`이어야 합니다.
+
+bash:
+
+```
+export LLMM_ALLOW_NO_VENV=1
+```
+
+PowerShell:
+
+```
+$env:LLMM_ALLOW_NO_VENV = "1"
+```
+
+그다음 도구 폴더(`D:/work/llmmanager/.claude/worktrees/ko-input-translation`)에서 Python 3.14 인터프리터로 실행합니다. 아래 명령의 `python`은 그 인터프리터 이름입니다(Linux에서는 보통 `python3`).
+
+```
+python -m llmmanager restore
+```
