@@ -10,6 +10,7 @@ from unittest import mock
 from llmmanager import __version__, cli
 from llmmanager.cli import EXIT_USAGE, build_parser, find_site_path, main, site_from_args
 from llmmanager.errors import SiteError
+from llmmanager.invocation import invocation_text
 from llmmanager.site import HOME_ENV, SITE_ENV
 from tests.support import example_site_dict
 
@@ -61,6 +62,84 @@ class PythonVersionTest(unittest.TestCase):
         self.assertIn("free-threaded", message)
 
 
+class VenvProblemTest(unittest.TestCase):
+    def setUp(self) -> None:
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        self.tool_dir = Path(holder.name)
+        (self.tool_dir / "pyproject.toml").write_text("[project]", encoding="utf-8")
+        self.venv = str(self.tool_dir / ".venv")
+
+    def check(self, command, *, inside=True, env=None, requires=(), has_module=None, prefix=None):
+        return cli.venv_problem(
+            command,
+            prefix=(prefix or self.venv) if inside else "/usr",
+            base_prefix="/usr",
+            env=env or {},
+            tool_dir=self.tool_dir,
+            requires=requires,
+            has_module=has_module or (lambda name: True),
+        )
+
+    def test_inside_venv_has_no_problem(self) -> None:
+        self.assertIsNone(self.check("run"))
+
+    def test_outside_venv_is_fatal(self) -> None:
+        problem = self.check("run", inside=False)
+        assert problem is not None
+        message, fatal = problem
+        self.assertTrue(fatal)
+        self.assertIn("uv sync --frozen", message)
+        self.assertIn(invocation_text(), message)
+        self.assertIn("LLMM_ALLOW_NO_VENV=1", message)
+        self.assertIn("restore", message)
+
+    def test_allow_env_only_for_restore_and_version(self) -> None:
+        for command, value, allowed in [
+            ("restore", "1", True),
+            ("version", "1", True),
+            ("restore", "", False),
+            ("restore", "0", False),
+            ("restore", "true", False),
+            ("run", "1", False),
+            ("proxy", "1", False),
+        ]:
+            with self.subTest(command=command, value=value):
+                problem = self.check(command, inside=False, env={"LLMM_ALLOW_NO_VENV": value})
+                if allowed:
+                    self.assertIsNone(problem)
+                else:
+                    assert problem is not None
+                    self.assertTrue(problem[1])
+
+    def test_missing_required_package(self) -> None:
+        problem = self.check("proxy", requires=("httpx",), has_module=lambda name: False)
+        assert problem is not None
+        self.assertTrue(problem[1])
+        self.assertIn("httpx", problem[0])
+
+    def test_other_commands_skip_package_check(self) -> None:
+        has_module = mock.Mock(side_effect=AssertionError("must not be called"))
+        self.assertIsNone(self.check("run", requires=(), has_module=has_module))
+        has_module.assert_not_called()
+
+    def test_other_venv_warns_only(self) -> None:
+        problem = self.check("run", prefix=str(self.tool_dir / "elsewhere"))
+        assert problem is not None
+        self.assertFalse(problem[1])
+
+    def test_uv_project_environment_suppresses_warning(self) -> None:
+        elsewhere = str(self.tool_dir / "elsewhere")
+        self.assertIsNone(self.check("run", prefix=elsewhere, env={"UV_PROJECT_ENVIRONMENT": elsewhere}))
+
+    def test_missing_pyproject_is_fatal(self) -> None:
+        (self.tool_dir / "pyproject.toml").unlink()
+        problem = self.check("run")
+        assert problem is not None
+        self.assertTrue(problem[1])
+        self.assertIn("--no-editable", problem[0])
+
+
 class SiteLookupTest(unittest.TestCase):
     """Where a command finds the site file when it runs in a project folder."""
 
@@ -79,6 +158,9 @@ class SiteLookupTest(unittest.TestCase):
         tool_dir = mock.patch.object(cli, "TOOL_DIR", self.tool)
         tool_dir.start()
         self.addCleanup(tool_dir.stop)
+        no_venv_check = mock.patch.object(cli, "venv_problem", return_value=None)  # TOOL_DIR is a fake folder here
+        no_venv_check.start()
+        self.addCleanup(no_venv_check.stop)
         env = mock.patch.dict(os.environ, {HOME_ENV: str(self.root / "home")})
         env.start()
         self.addCleanup(env.stop)

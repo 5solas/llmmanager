@@ -8,11 +8,12 @@ import shutil
 import signal
 import string
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import weakref
-from collections.abc import Generator, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from pathlib import Path
 
 from llmmanager.contracts import ProcResult
@@ -239,6 +240,32 @@ def _read(stream) -> str:
     return stream.read().decode("utf-8", errors="replace").replace("\r\n", "\n")
 
 
+def child_env(base: Mapping[str, str], *, prefix: str) -> dict[str, str]:
+    """A copy of ``base`` without llmmanager's own uv venv, so children resolve their own Python.
+
+    Only a VIRTUAL_ENV equal to ``prefix`` is removed (with VIRTUAL_ENV_PROMPT and the venv's
+    bin/Scripts folder on PATH); another venv the user activated is left alone.
+    """
+    out = dict(base)
+    key = next((k for k in out if k.upper() == "VIRTUAL_ENV"), None)
+    if key is None or _norm_path(out[key]) != _norm_path(prefix):
+        return out
+    venv = _norm_path(out[key])
+    del out[key]
+    for k in [k for k in out if k.upper() == "VIRTUAL_ENV_PROMPT"]:
+        del out[k]
+    path_key = next((k for k in out if k.upper() == "PATH"), None)
+    if path_key is not None:
+        bins = {_norm_path(os.path.join(venv, name)) for name in ("bin", "Scripts")}
+        parts = [p for p in out[path_key].split(os.pathsep) if _norm_path(p) not in bins]
+        out[path_key] = os.pathsep.join(parts)
+    return out
+
+
+def _norm_path(value: str) -> str:
+    return os.path.normcase(os.path.normpath(value)) if value else value
+
+
 def run(
     cmd: Sequence[str] | str,
     *,
@@ -271,7 +298,7 @@ def run(
         if not usable:
             return failed("working directory does not exist: %s" % cwd)
 
-    merged = dict(os.environ)
+    merged = child_env(os.environ, prefix=sys.prefix)
     if cwd is not None:
         # MSYS/Git Bash PWD leaks into native children; keep PWD aligned with cwd and drop stale OLDPWD.
         if os.name == "nt":
