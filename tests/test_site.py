@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 from llmmanager.errors import SiteError
+from llmmanager.invocation import invocation_text
 from llmmanager.site import (
     ALIAS_FAST,
     ALIAS_STRONG,
@@ -206,6 +207,83 @@ class PathsTest(unittest.TestCase):
 
     def test_non_home_paths_are_unchanged(self):
         self.assertEqual(expand_path("relative/dir", {}), Path("relative/dir"))
+
+
+class TranslationSectionTest(unittest.TestCase):
+    def test_absent_section_is_disabled_defaults(self):
+        site = make_site()
+        self.assertIs(site.translation_enabled(), False)
+        self.assertEqual(site.translation["answer"]["hold_chars"], 200)
+        self.assertEqual(site.translation["upstream"]["read_timeout_s"], 600)
+        self.assertEqual(site.translation["hermes_cron"], "direct")
+
+    def test_nested_merge_keeps_defaults(self):
+        site = make_site({"translation": {"enabled": True, "answer": {"remedy": "rewrite"}}})
+        self.assertEqual(site.translation["answer"]["hold_chars"], 200)
+        self.assertEqual(site.translation["answer"]["remedy"], "rewrite")
+
+    def test_proxy_base_url(self):
+        self.assertEqual(make_site().proxy_base_url(), "http://127.0.0.1:8790/v1")
+        site = make_site({"translation": {"listen_host": "::1"}})
+        self.assertEqual(site.proxy_base_url(), "http://[::1]:8790/v1")
+
+    def test_agent_endpoint(self):
+        on = make_site({"translation": {"enabled": True}})
+        strong = on.model("strong")
+        fast = on.model("fast")
+        proxy = "http://127.0.0.1:8790/v1"
+        self.assertEqual(on.agent_endpoint("strong", "interactive"), ("llmm-ko", proxy, "nemotron-ko"))
+        self.assertEqual(on.agent_endpoint("strong", "internal"), ("llmm-ko", proxy, "nemotron-en"))
+        self.assertEqual(on.agent_endpoint("strong", "direct"), ("corp", strong.base_url, strong.model_id))
+        self.assertEqual(on.agent_endpoint("fast", "interactive"), ("corp", fast.base_url, fast.model_id))
+        off = make_site()
+        self.assertEqual(off.agent_endpoint("strong", "interactive"), ("corp", strong.base_url, strong.model_id))
+
+    def test_rejects_bad_values(self):
+        cases = [
+            ("listen_host", {"listen_host": "0.0.0.0"}),
+            ("listen_port", {"listen_port": 0}),
+            ("listen_port", {"listen_port": 70000}),
+            ("min_hangul_share", {"input": {"min_hangul_share": 1.5}}),
+            ("parallel", {"input": {"parallel": 0}}),
+            ("remedy", {"answer": {"remedy": "x"}}),
+            ("translator", {"translator": "weak"}),
+            ("hermes_cron", {"hermes_cron": "cron"}),
+            ("provider_id", {"provider_id": "corp"}),
+            ("alias", {"alias": "nemotron-3.5-super-vl"}),
+            ("alias", {"alias": "same", "internal_alias": "same"}),
+            ("bogus", {"answer": {"bogus": 1}}),
+            ("read_timeout_s", {"upstream": {"read_timeout_s": -1}}),
+        ]
+        for key, section in cases:
+            with self.subTest(section=section):
+                with self.assertRaises(SiteError) as ctx:
+                    make_site({"translation": section})
+                self.assertIn(key, str(ctx.exception))
+
+    def test_zero_read_timeout_allowed(self):
+        site = make_site({"translation": {"upstream": {"read_timeout_s": 0}}})
+        self.assertEqual(site.translation["upstream"]["read_timeout_s"], 0)
+
+    def test_invocation_and_uv_path_keys(self):
+        site = make_site({"invocation": ["{uv}", "run", "--project", "{tool_dir}", "llmmanager"], "uv_path": "/x/uv"})
+        self.assertEqual(site.invocation[-1], "llmmanager")
+        self.assertEqual(site.uv_path, "/x/uv")
+        win = make_site({"uv_path": "C:\\tools\\uv.exe"})
+        self.assertEqual(win.uv_path, "C:/tools/uv.exe")
+        self.assertTrue(invocation_text(win).startswith("C:/tools/uv.exe "))
+        for bad in ("llmmanager", ["{uv}", "run"], ["{uv}", 3, "llmmanager"], []):
+            with self.subTest(invocation=bad):
+                with self.assertRaises(SiteError) as ctx:
+                    make_site({"invocation": bad})
+                self.assertIn("invocation", str(ctx.exception))
+        with self.assertRaises(SiteError):
+            make_site({"uv_path": 5})
+
+    def test_example_site_loads(self):
+        data = example_site_dict()
+        self.assertIs(data["translation"]["enabled"], False)
+        self.assertIs(site_from_dict(data).translation_enabled(), False)
 
 
 if __name__ == "__main__":

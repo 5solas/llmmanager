@@ -15,7 +15,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from llmmanager.errors import SiteError
 from llmmanager.invocation import DEFAULT_INVOCATION
@@ -97,6 +97,55 @@ DEFAULT_PATHS: dict[str, str] = {
     "state_dir": "~/.llmmanager",
 }
 
+LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
+
+DEFAULT_TRANSLATION: dict[str, Any] = {
+    "enabled": False,
+    "listen_host": "127.0.0.1",
+    "listen_port": 8790,
+    "provider_id": "llmm-ko",
+    "alias": "nemotron-ko",
+    "internal_alias": "nemotron-en",
+    "translator": ALIAS_FAST,
+    "rule_in_files": True,
+    "hermes_cron": "direct",
+    "upstream": {
+        "connect_timeout_s": 10,
+        "read_timeout_s": 600,
+        "keepalive_s": 15,
+    },
+    "input": {
+        "min_hangul_share": 0.2,
+        "timeout_s": 30,
+        "temperature": 0.2,
+        "chunk_chars": 4000,
+        "parallel": 4,
+        "polarity_check": True,
+        "breaker_failures": 3,
+        "breaker_s": 60,
+    },
+    "answer": {
+        "enforce": True,
+        "instruction": (
+            "The user reads Korean. Write your replies to the user in Korean. This applies to conversational "
+            "text only: keep code, file contents, code comments, commit messages, tool arguments, file paths, "
+            "identifiers, commands and quoted output in the language they already use or that the user asked for."
+        ),
+        "hold_chars": 200,
+        "hold_max_s": 2.0,
+        "hold_extend_s": 10.0,
+        "min_letters": 20,
+        "min_hangul_share": 0.3,
+        "remedy": "translate",
+        "timeout_s": 60,
+        "failure_notice": False,
+    },
+    "log_text": False,
+}
+
+TRANSLATION_REMEDIES = ("translate", "rewrite", "none")
+TRANSLATION_CRON_MODES = ("direct", "proxy")
+
 
 def home_dir(env: Mapping[str, str] | None = None) -> Path:
     """The directory "~" stands for. ``LLMMANAGER_HOME`` overrides the real home."""
@@ -159,6 +208,7 @@ class Site:
     raw: dict[str, Any] = field(default_factory=dict)
     invocation: list[str] = field(default_factory=lambda: list(DEFAULT_INVOCATION))
     uv_path: str | None = None
+    translation: dict[str, Any] = field(default_factory=lambda: copy.deepcopy(DEFAULT_TRANSLATION))
 
     # ---- models -----------------------------------------------------------
 
@@ -205,6 +255,25 @@ class Site:
                 result.append(provider)
             provider.models.append(spec)
         return result
+
+    # ---- translation proxy ------------------------------------------------
+
+    def translation_enabled(self) -> bool:
+        return bool(self.translation["enabled"])
+
+    def proxy_base_url(self) -> str:
+        host = str(self.translation["listen_host"])
+        if ":" in host:
+            host = "[%s]" % host
+        return "http://%s:%d/v1" % (host, self.translation["listen_port"])
+
+    def agent_endpoint(self, alias: str, use: Literal["interactive", "internal", "direct"]) -> tuple[str, str, str]:
+        """(provider_id, base_url, model_id) an agent should use for ``alias``."""
+        spec = self.model(alias)
+        if self.translation_enabled() and alias == ALIAS_STRONG and use != "direct":
+            name = self.translation["alias" if use == "interactive" else "internal_alias"]
+            return self.translation["provider_id"], self.proxy_base_url(), name
+        return spec.provider_id, spec.base_url, spec.model_id
 
     def opencode_model_ref(self, alias: str, variant: str = "") -> str:
         """The model string OpenCode uses: ``<provider_id>/<alias>[#variant]``."""
@@ -319,6 +388,154 @@ def _parse_model(alias: str, data: Any, problems: list[str]) -> ModelSpec | None
     )
 
 
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _check_section(
+    section: dict[str, Any], defaults: Mapping[str, Any], rules: Mapping[str, Any], where: str, problems: list[str]
+) -> None:
+    """Reject unknown keys and check each known key against its rule (a predicate plus a message)."""
+    for key in sorted(section):
+        if key not in defaults:
+            problems.append("%s.%s is not a known key" % (where, key))
+            continue
+        rule = rules.get(key)
+        if rule is not None and not rule[0](section[key]):
+            problems.append("%s.%s %s" % (where, key, rule[1]))
+
+
+def _parse_translation(given: Any, models: Mapping[str, ModelSpec], problems: list[str]) -> dict[str, Any]:
+    nested = ("upstream", "input", "answer")
+    section = _merged(DEFAULT_TRANSLATION, given, "translation", problems)
+    for name in nested:
+        section[name] = _merged(DEFAULT_TRANSLATION[name], section[name], "translation.%s" % name, problems)
+    if any(not isinstance(section[name], dict) for name in nested):
+        return section
+
+    def text(v: Any) -> bool:
+        return isinstance(v, str) and bool(v)
+
+    def flag(v: Any) -> bool:
+        return isinstance(v, bool)
+
+    def ratio(v: Any) -> bool:
+        return _is_number(v) and 0 <= v <= 1
+
+    def positive(v: Any) -> bool:
+        return _is_number(v) and v > 0
+
+    def nonneg(v: Any) -> bool:
+        return _is_number(v) and v >= 0
+
+    def count(v: Any) -> bool:
+        return _is_int(v) and v >= 1
+
+    def length(v: Any) -> bool:
+        return _is_int(v) and v >= 0
+
+    def ident(v: Any) -> bool:
+        return isinstance(v, str) and bool(_ID_RE.fullmatch(v))
+
+    def one_of(values: tuple[str, ...]) -> tuple[Any, str]:
+        return (lambda v: v in values), "must be one of %s" % ", ".join(values)
+
+    top_rules: dict[str, Any] = {
+        "enabled": (flag, "must be true or false"),
+        "listen_host": (lambda v: v in LOOPBACK_HOSTS, "must be a loopback host (%s)" % ", ".join(LOOPBACK_HOSTS)),
+        "listen_port": (lambda v: _is_int(v) and 1 <= v <= 65535, "must be an integer from 1 to 65535"),
+        "provider_id": (ident, "may only contain letters, digits, '-' and '_'"),
+        "alias": (text, "must be a non-empty string"),
+        "internal_alias": (text, "must be a non-empty string"),
+        "translator": one_of(ALIASES),
+        "rule_in_files": (flag, "must be true or false"),
+        "hermes_cron": one_of(TRANSLATION_CRON_MODES),
+        "log_text": (flag, "must be true or false"),
+    }
+    _check_section(section, DEFAULT_TRANSLATION, top_rules, "translation", problems)
+    _check_section(
+        section["upstream"],
+        DEFAULT_TRANSLATION["upstream"],
+        {
+            "connect_timeout_s": (positive, "must be a positive number"),
+            "read_timeout_s": (nonneg, "must be 0 (no limit) or a positive number"),
+            "keepalive_s": (positive, "must be a positive number"),
+        },
+        "translation.upstream",
+        problems,
+    )
+    _check_section(
+        section["input"],
+        DEFAULT_TRANSLATION["input"],
+        {
+            "min_hangul_share": (ratio, "must be a number from 0 to 1"),
+            "timeout_s": (positive, "must be a positive number"),
+            "temperature": (nonneg, "must be a non-negative number"),
+            "chunk_chars": (count, "must be a positive integer"),
+            "parallel": (count, "must be an integer of at least 1"),
+            "polarity_check": (flag, "must be true or false"),
+            "breaker_failures": (count, "must be a positive integer"),
+            "breaker_s": (positive, "must be a positive number"),
+        },
+        "translation.input",
+        problems,
+    )
+    _check_section(
+        section["answer"],
+        DEFAULT_TRANSLATION["answer"],
+        {
+            "enforce": (flag, "must be true or false"),
+            "instruction": (text, "must be a non-empty string"),
+            "hold_chars": (length, "must be a non-negative integer"),
+            "hold_max_s": (positive, "must be a positive number"),
+            "hold_extend_s": (positive, "must be a positive number"),
+            "min_letters": (length, "must be a non-negative integer"),
+            "min_hangul_share": (ratio, "must be a number from 0 to 1"),
+            "remedy": one_of(TRANSLATION_REMEDIES),
+            "timeout_s": (positive, "must be a positive number"),
+            "failure_notice": (flag, "must be true or false"),
+        },
+        "translation.answer",
+        problems,
+    )
+
+    provider_id, alias, internal = section["provider_id"], section["alias"], section["internal_alias"]
+    for spec in models.values():
+        if provider_id == spec.provider_id:
+            problems.append(
+                "translation.provider_id %r must differ from models.%s.provider_id" % (provider_id, spec.alias)
+            )
+    if ALIAS_STRONG in models and alias == models[ALIAS_STRONG].model_id:
+        problems.append("translation.alias must differ from models.strong.model_id")
+    if alias == internal:
+        problems.append("translation.alias and translation.internal_alias must differ")
+    elif ALIAS_STRONG in models and internal == models[ALIAS_STRONG].model_id:
+        problems.append("translation.internal_alias must differ from models.strong.model_id")
+    return section
+
+
+def _parse_invocation(data: dict[str, Any], problems: list[str]) -> tuple[list[str], str | None]:
+    invocation = list(DEFAULT_INVOCATION)
+    if "invocation" in data:
+        given = data["invocation"]
+        if not isinstance(given, list) or not all(isinstance(part, str) for part in given) or "llmmanager" not in given:
+            problems.append("invocation must be a list of strings that includes 'llmmanager'")
+        else:
+            invocation = list(given)
+    uv_path = None
+    if data.get("uv_path") is not None:
+        given = data["uv_path"]
+        if not isinstance(given, str) or not given:
+            problems.append("uv_path must be a non-empty string")
+        else:
+            uv_path = given.replace("\\", "/")  # generated commands use forward slashes on every OS
+    return invocation, uv_path
+
+
 def site_from_dict(data: Any) -> Site:
     """Build a :class:`Site`, filling defaults. Raises :class:`SiteError` listing every problem."""
     if not isinstance(data, dict):
@@ -417,6 +634,9 @@ def site_from_dict(data: Any) -> Site:
         if key in data and (not isinstance(data[key], str) or not data[key]):
             problems.append("%s must be a non-empty string" % key)
 
+    translation = _parse_translation(data.get("translation"), models, problems)
+    invocation, uv_path = _parse_invocation(data, problems)
+
     if problems:
         raise SiteError(problems)
 
@@ -431,6 +651,9 @@ def site_from_dict(data: Any) -> Site:
         omo_refs=omo_refs,
         version=version,
         raw=copy.deepcopy(data),
+        invocation=invocation,
+        uv_path=uv_path,
+        translation=translation,
     )
 
 
