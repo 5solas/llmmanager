@@ -1,0 +1,159 @@
+// llmmanager: generated from the site file. To change it, edit the site file
+// and run `<LLMM> install` again.
+// llmmanager-fingerprint: <FP>
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "corp/strong",
+  "providers": {
+    "corp": {
+      "name": "corp",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://CHANGE-ME:8000/v1",
+        "apiKey": "{env:CORP_LLM_API_KEY}"
+      },
+      "models": {
+        "strong": {
+          "modelID": "nemotron-3.5-super-vl",
+          "name": "Nemotron 3.5 Super VL",
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 131072,
+            "output": 16384
+          },
+          "body": {
+            "temperature": 1.0,
+            "top_p": 0.95
+          },
+          "variants": [
+            {
+              "id": "think",
+              "body": {
+                "temperature": 1.0,
+                "top_p": 0.95,
+                "chat_template_kwargs": {
+                  "enable_thinking": true
+                }
+              }
+            },
+            {
+              "id": "fast",
+              "body": {
+                "temperature": 1.0,
+                "top_p": 0.95,
+                "chat_template_kwargs": {
+                  "enable_thinking": false
+                }
+              }
+            },
+            {
+              "id": "medium",
+              "body": {
+                "temperature": 1.0,
+                "top_p": 0.95,
+                "chat_template_kwargs": {
+                  "enable_thinking": true,
+                  "medium_effort": true
+                }
+              }
+            }
+          ]
+        },
+        "fast": {
+          "modelID": "gemma-4-26b",
+          "name": "Gemma 4 26B",
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 131072,
+            "output": 8192
+          },
+          "body": {
+            "temperature": 1.0,
+            "top_p": 0.95,
+            "top_k": 64,
+            "chat_template_kwargs": {
+              "enable_thinking": false
+            }
+          }
+        }
+      }
+    }
+  },
+  "agents": {
+    "build": {
+      "model": "corp/strong#think"
+    },
+    "plan": {
+      "model": "corp/strong#think"
+    },
+    "explore": {
+      "model": "corp/fast"
+    },
+    "title": {
+      "model": "corp/fast"
+    },
+    "compaction": {
+      "model": "corp/fast"
+    }
+  },
+  "instructions": [
+    "~/.config/opencode/llmm-protocol.md"
+  ],
+  "skills": [
+    "~/.agents/skills"
+  ],
+  "compaction": {
+    "auto": true,
+    "buffer": "20%"
+  },
+  "permissions": [
+    {
+      "action": "external_directory",
+      "resource": "*",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "git push *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "git reset --hard *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "git clean *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "rm -rf /*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo *",
+      "effect": "deny"
+    }
+  ]
+}

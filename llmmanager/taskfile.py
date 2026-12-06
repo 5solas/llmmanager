@@ -40,6 +40,9 @@ _SECTIONS = {
     "완료기준": "criteria",
 }
 
+# The English headings of a task file ("## Goal", ...): the Korean-answer rule keeps them in English.
+ENGLISH_SECTION_HEADINGS = tuple(name.capitalize() for name in _SECTIONS if name.isascii())
+
 # Task fields a task file carries; render_task checks that each one reads back unchanged.
 _WRITTEN_FIELDS = (
     "id",

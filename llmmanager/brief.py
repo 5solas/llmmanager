@@ -10,6 +10,11 @@ from pathlib import Path
 
 from llmmanager.contracts import MODE_FIX, MODE_FRESH, Task
 
+# Tokens the harness reads from agent replies (the worker's last line, the draft's guess marker).
+DONE_TOKEN = "DONE"
+BLOCKED_TOKEN = "BLOCKED:"
+ASSUMPTION_TOKEN = "ASSUMPTION:"
+
 WORKER_RULES = """\
 Rules:
 1. Read this whole brief before you do anything.
