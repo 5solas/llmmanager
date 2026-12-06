@@ -247,14 +247,15 @@ def child_env(base: Mapping[str, str], *, prefix: str) -> dict[str, str]:
     bin/Scripts folder on PATH); another venv the user activated is left alone.
     """
     out = dict(base)
-    key = next((k for k in out if k.upper() == "VIRTUAL_ENV"), None)
+    key = _env_key(out, "VIRTUAL_ENV")
     if key is None or _norm_path(out[key]) != _norm_path(prefix):
         return out
     venv = _norm_path(out[key])
     del out[key]
-    for k in [k for k in out if k.upper() == "VIRTUAL_ENV_PROMPT"]:
-        del out[k]
-    path_key = next((k for k in out if k.upper() == "PATH"), None)
+    prompt_key = _env_key(out, "VIRTUAL_ENV_PROMPT")
+    if prompt_key is not None:
+        del out[prompt_key]
+    path_key = _env_key(out, "PATH")
     if path_key is not None:
         bins = {_norm_path(os.path.join(venv, name)) for name in ("bin", "Scripts")}
         parts = [p for p in out[path_key].split(os.pathsep) if _norm_path(p) not in bins]
@@ -262,8 +263,15 @@ def child_env(base: Mapping[str, str], *, prefix: str) -> dict[str, str]:
     return out
 
 
+def _env_key(env: Mapping[str, str], name: str) -> str | None:
+    """The key that holds ``name``: any spelling on Windows, the exact name elsewhere."""
+    if os.name == "nt":
+        return next((k for k in env if k.upper() == name), None)
+    return name if name in env else None
+
+
 def _norm_path(value: str) -> str:
-    return os.path.normcase(os.path.normpath(value)) if value else value
+    return os.path.normcase(os.path.realpath(value)) if value else value
 
 
 def run(

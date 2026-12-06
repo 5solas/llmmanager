@@ -108,7 +108,8 @@ def python_problem(version: tuple[int, ...], gil_enabled: bool) -> tuple[str, bo
     """What is wrong with this interpreter for llmmanager, and whether it is fatal; None when it fits."""
     if tuple(version[:2]) < MIN_PYTHON:
         return (
-            "llmmanager needs Python %d.%d or newer (the standard build, not free-threaded); this is Python %s"
+            "llmmanager needs Python %d.%d or newer (the standard build, not free-threaded); this is Python %s."
+            " Pin it with 'uv python pin 3.14' (.python-version) and run 'uv sync --frozen'"
             % (MIN_PYTHON + (".".join(str(part) for part in version[:3]),)),
             True,
         )
@@ -160,7 +161,11 @@ def venv_problem(
             % (command, ", ".join(missing), tool_dir),
             True,
         )
-    if "UV_PROJECT_ENVIRONMENT" not in env and _same_path(prefix, str(tool_dir / ".venv")) is False:
+    expected = [tool_dir / ".venv"]
+    configured = env.get("UV_PROJECT_ENVIRONMENT", "")
+    if configured:
+        expected.append(tool_dir / configured)  # uv resolves a relative value against the project
+    if not any(_same_path(prefix, str(path)) for path in expected):
         return (
             "다른 가상환경(%s)에서 실행 중입니다. 기본 위치는 %s 입니다. '%s' 로 실행하는 것을 권장합니다."
             % (prefix, tool_dir / ".venv", run_hint),
@@ -174,9 +179,18 @@ def _same_path(a: str, b: str) -> bool:
 
 
 def _command_from_argv(argv: list[str]) -> str | None:
-    if "--version" in argv:
-        return "version"
+    """The subcommand argparse will pick: the first non-option token before any ``--``.
+
+    ``--version`` counts only as a global option, before the command. ``-h``/``--help`` before the
+    command gives None, which the venv gate treats like any command that is not exempt.
+    """
     for token in argv:
+        if token == "--":
+            return None
+        if token == "--version":
+            return "version"
+        if token in ("-h", "--help"):
+            return None
         if not token.startswith("-"):
             return token
     return None

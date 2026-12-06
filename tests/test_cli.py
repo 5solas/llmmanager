@@ -1,3 +1,4 @@
+import argparse
 import contextlib
 import io
 import json
@@ -131,6 +132,67 @@ class VenvProblemTest(unittest.TestCase):
     def test_uv_project_environment_suppresses_warning(self) -> None:
         elsewhere = str(self.tool_dir / "elsewhere")
         self.assertIsNone(self.check("run", prefix=elsewhere, env={"UV_PROJECT_ENVIRONMENT": elsewhere}))
+
+    def test_uv_project_environment_must_match_prefix(self) -> None:
+        elsewhere = str(self.tool_dir / "elsewhere")
+        for value in ("", str(self.tool_dir / "other")):
+            with self.subTest(value=value):
+                problem = self.check("run", prefix=elsewhere, env={"UV_PROJECT_ENVIRONMENT": value})
+                assert problem is not None
+                self.assertFalse(problem[1])
+
+    def test_relative_uv_project_environment_is_relative_to_tool_dir(self) -> None:
+        env = {"UV_PROJECT_ENVIRONMENT": "envs/main"}
+        self.assertIsNone(self.check("run", prefix=str(self.tool_dir / "envs" / "main"), env=env))
+
+    def test_command_from_argv(self) -> None:
+        for argv, expected in [
+            (["plan", "--", "--version"], "plan"),
+            (["run", "--version"], "run"),
+            (["--version"], "version"),
+            (["--version", "run"], "version"),
+            (["version"], "version"),
+            (["-h", "--version"], None),
+            (["--help"], None),
+            ([], None),
+        ]:
+            with self.subTest(argv=argv):
+                self.assertEqual(cli._command_from_argv(argv), expected)
+
+    def test_help_outside_venv_is_fatal_even_when_allowed(self) -> None:
+        for argv in (["-h", "--version"], ["--help"], []):
+            with self.subTest(argv=argv):
+                problem = self.check(cli._command_from_argv(argv), inside=False, env={"LLMM_ALLOW_NO_VENV": "1"})
+                assert problem is not None
+                self.assertTrue(problem[1])
+
+    def test_main_checks_requires_after_parsing(self) -> None:
+        seen = []
+
+        def fake(command, **kwargs):
+            seen.append((command, kwargs["requires"]))
+            return None
+
+        parser = argparse.ArgumentParser()
+        sub = parser.add_subparsers(dest="command")
+        sub.add_parser("needy").set_defaults(requires=("httpx",), func=lambda args: 0)
+        with (
+            mock.patch.object(cli, "build_parser", return_value=parser),
+            mock.patch.object(cli, "venv_problem", side_effect=fake),
+        ):
+            self.assertEqual(main(["needy"]), 0)
+        self.assertEqual(seen, [("needy", ()), ("needy", ("httpx",))])
+        with (
+            mock.patch.object(cli, "build_parser", return_value=parser),
+            mock.patch.object(cli, "venv_problem", side_effect=[None, ("missing httpx", True)]),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(main(["needy"]), EXIT_USAGE)
+
+    def test_older_python_message_has_uv_guidance(self) -> None:
+        problem = cli.python_problem((3, 12, 7), True)
+        assert problem is not None
+        self.assertIn("uv python pin 3.14", problem[0])
 
     def test_missing_pyproject_is_fatal(self) -> None:
         (self.tool_dir / "pyproject.toml").unlink()

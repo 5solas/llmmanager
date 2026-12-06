@@ -186,6 +186,25 @@ class ChildEnvTest(TempDirCase):
                 self.assertEqual(out["PATH"], "/usr/bin" + os.pathsep + "/opt/bin")
                 self.assertEqual(out["PYTHONPATH"], "/keep")
 
+    def test_posix_matching_is_case_sensitive(self) -> None:
+        base = {"path": "/tmp/x", "PATH": "/v/bin:/usr/bin", "VIRTUAL_ENV": "/v", "virtual_env_prompt": "keep"}
+        with mock.patch.object(os, "name", "posix"), mock.patch.object(os, "pathsep", ":"):
+            out = proc.child_env(base, prefix="/v")
+        self.assertEqual(out["PATH"], "/usr/bin")
+        self.assertEqual(out["path"], "/tmp/x")
+        self.assertEqual(out["virtual_env_prompt"], "keep")
+
+    def test_symlinked_virtual_env_is_recognised(self) -> None:
+        real = self.tmp / "real"
+        real.mkdir()
+        link = self.tmp / "link"
+        try:
+            link.symlink_to(real, target_is_directory=True)
+        except OSError:
+            self.skipTest("cannot create symlinks")
+        out = proc.child_env({"VIRTUAL_ENV": str(link)}, prefix=str(real))
+        self.assertNotIn("VIRTUAL_ENV", out)
+
     def test_keeps_foreign_virtual_env(self) -> None:
         base = {"VIRTUAL_ENV": "/other/venv", "PATH": "/other/venv/bin" + os.pathsep + "/usr/bin"}
         self.assertEqual(proc.child_env(base, prefix="/work/tool/.venv"), base)
