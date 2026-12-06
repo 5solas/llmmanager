@@ -6,14 +6,14 @@ import bisect
 import re
 from dataclasses import dataclass
 
-from llmmanager.translate.common import Direction
+from llmmanager.translate.common import HANGUL_RANGES, Direction
 
 PLACEHOLDER = "⟦{}⟧"
 
 _PLACEHOLDER_RE = re.compile(r"⟦(\d+)⟧")
 _PLACEHOLDER_BLOCK_RE = re.compile(r"⟦[^⟦⟧]*⟧")
 
-_FENCE_OPEN_RE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})([^\r\n]*)$")
+_FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})([^\r\n]*)$")
 _INDENTED_CODE_LINE_RE = re.compile(r"^(?: {4,}|\t)\S")
 
 _MODEL_MARKUP_RE = re.compile(
@@ -21,14 +21,18 @@ _MODEL_MARKUP_RE = re.compile(
     re.DOTALL,
 )
 
+# Stack-trace frames require leading whitespace and full-line shape so prose like "at main.py:42 is..." is skipped.
 _LOG_LINE_RE = re.compile(
-    r"^[ \t]*(?:"
+    r"^(?:"
+    r"[ \t]*(?:"
     r"\[?(?:\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?"
     r"|\d{2}:\d{2}:\d{2}(?:[.,]\d+)?)\]?(?:[\s:\]|-]|$)"
     r"|Traceback\b"
-    r'|File "[^"\r\n]+", line \d+'
     r"|(?:\[ERROR\]|ERROR(?::|\b)|[Ee]rror(?:\[[^\]]+\])?:)"
-    r"|at[ \t]+(?:[^\s(]+[ \t]*\()?[^\s():]+(?:[/\\][^\s():]*|\.[A-Za-z0-9]{1,5}):\d+"
+    r")"
+    r'|[ \t]+File "[^"\r\n]+", line \d+'
+    r"|[ \t]+at[ \t]+(?:[^\s(]+[ \t]*\([^\s():]+(?:[/\\][^\s():]*|\.[A-Za-z0-9]{1,5}):\d+(?::\d+)?\)"
+    r"|[^\s():]+(?:[/\\][^\s():]*|\.[A-Za-z0-9]{1,5}):\d+(?::\d+)?)[ \t]*$"
     r")"
 )
 
@@ -36,7 +40,7 @@ _INLINE_CODE_RE = re.compile(r"(`+)(?!`)([^\r\n]+?)(?<!`)\1(?!`)")
 
 # Combined so whichever opening quote appears first wins over nested quotes.
 _QUOTE_RE = re.compile(
-    r'"(?:[^"\\\r\n]|\\.)+"'
+    r'"(?:[^"\\\r\n]|\\.)[^"\\\r\n]*(?:\\.[^"\\\r\n]*)*"'
     r"|(?<![A-Za-z0-9_])'(?:[^'\\\r\n]|\\.|(?<=[A-Za-z])'(?=[A-Za-z]))+'(?![A-Za-z0-9_])"
     r"|“[^“”\r\n]+”"
     r"|‘(?:[^‘’\r\n]|(?<=[A-Za-z])’(?=[A-Za-z]))+’"
@@ -44,30 +48,32 @@ _QUOTE_RE = re.compile(
     r"|『[^『』\r\n]+』"
 )
 
-_URL_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://[^\s)\]>\"'`]+")
+_URL_RE = re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s)\]>\"'`]+")
 _SLASH_CMD_RE = re.compile(r"^/[A-Za-z0-9][A-Za-z0-9_:-]*(?=$|[\s,.;:!?)\]}>])", re.MULTILINE)
+
+# Split unclaimed text into delimiter-bounded tokens first so path/filename matching stays O(n).
+_TOKEN_RE = re.compile(r"[^\s()\[\]{}<>\"'`,;!?=]+")
 
 _ASCII_SEG = r"[A-Za-z0-9._~+@%-]+"
 _NONASCII_SEG = r"[^\x00-\x7f\s()\[\]{}<>\"'`,;!?/\\]+(?:\.[A-Za-z0-9]{1,5})?"
 _PATH_SEG = rf"(?:{_ASCII_SEG}|{_NONASCII_SEG})"
 
+# Anchored with .match() at token start so non-path prefixes (e.g. Hangul in "입력/출력/결과") never match mid-token.
 _PATH_RE = re.compile(
     rf"[A-Za-z]:[/\\]{_PATH_SEG}(?:[/\\]{_PATH_SEG})*[/\\]?"
     rf"|\\\\{_PATH_SEG}\\{_PATH_SEG}(?:\\{_PATH_SEG})*\\?"
     rf"|~[/\\]{_PATH_SEG}(?:[/\\]{_PATH_SEG})*[/\\]?"
-    rf"|(?<![A-Za-z0-9_./\\])\.\.?[/\\]{_PATH_SEG}(?:[/\\]{_PATH_SEG})*[/\\]?"
-    rf"|(?<![A-Za-z0-9_:/\\])/(?:{_PATH_SEG}/)+{_PATH_SEG}/?"
-    rf"|(?<![A-Za-z0-9_:/\\]){_ASCII_SEG}(?:\\{_PATH_SEG})+\\?"
-    rf"|(?<![A-Za-z0-9_:/\\]){_ASCII_SEG}(?:/{_ASCII_SEG}){{2,}}/?"
-    rf"|(?<![A-Za-z0-9_:/\\]){_ASCII_SEG}/{_ASCII_SEG}\.[A-Za-z][A-Za-z0-9]{{0,4}}(?![A-Za-z0-9_./\\-])"
+    rf"|\.\.?[/\\]{_PATH_SEG}(?:[/\\]{_PATH_SEG})*[/\\]?"
+    rf"|/(?:{_PATH_SEG}/)+{_PATH_SEG}/?"
+    rf"|{_ASCII_SEG}(?:\\{_PATH_SEG})+\\?"
+    rf"|{_ASCII_SEG}(?:/{_ASCII_SEG}){{2,}}/?"
+    rf"|{_ASCII_SEG}/{_ASCII_SEG}\.[A-Za-z][A-Za-z0-9]{{0,4}}(?![A-Za-z0-9_./\\-])"
 )
 
-# Token-boundary lookbehind for filenames so emails like user@example.com are not partially matched.
-_FILENAME_BOUNDARY_RE = re.compile(
-    r"(?:^|(?<=[\s()\[\]{}<>\"'`,;!?/\\]))"
-    r"([^\s()\[\]{}<>\"'`@,;!?/\\]*[^\s()\[\]{}<>\"'`@,;!?/\\.])"
+_FILENAME_TOKEN_RE = re.compile(
+    r"([^\s()\[\]{}<>\"'`@,;!?/\\:]*[^\s()\[\]{}<>\"'`@,;!?/\\:.])"
     r"\.([A-Za-z0-9]{1,5})"
-    r"(?=$|[\s,;:!?)\]}>\"'`]|(?:\.(?=$|\s))|[^\x00-\x7f])"
+    r"(?=$|\.$|:|[^\x00-\x7f])"
 )
 _ASCII_LETTER_RE = re.compile(r"[A-Za-z]")
 
@@ -76,6 +82,11 @@ _ASCII_LETTER_RE = re.compile(r"[A-Za-z]")
 class Masked:
     text: str
     spans: tuple[str, ...]
+
+
+def _is_hangul_char(character: str) -> bool:
+    codepoint = ord(character)
+    return any(low <= codepoint <= high for low, high in HANGUL_RANGES)
 
 
 def _overlaps(occupied: list[tuple[int, int]], start: int, end: int) -> bool:
@@ -92,6 +103,18 @@ def _claim(occupied: list[tuple[int, int]], start: int, end: int) -> bool:
         return False
     bisect.insort(occupied, (start, end))
     return True
+
+
+def _iter_unclaimed(text_length: int, occupied: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    gaps: list[tuple[int, int]] = []
+    cursor = 0
+    for start, end in occupied:
+        if start > cursor:
+            gaps.append((cursor, start))
+        cursor = end
+    if cursor < text_length:
+        gaps.append((cursor, text_length))
+    return gaps
 
 
 def _iter_lines(text: str) -> list[tuple[int, int, str]]:
@@ -123,13 +146,10 @@ def _claim_code_fences(text: str, lines: list[tuple[int, int, str]], occupied: l
             fence_char = marker[0]
             fence_len = len(marker)
         else:
-            stripped = body.lstrip(" ")
-            leading_spaces = len(body) - len(stripped)
-            if leading_spaces <= 3 and stripped:
-                trimmed = stripped.rstrip(" \t")
-                if len(trimmed) >= fence_len and set(trimmed) == {fence_char}:
-                    _claim(occupied, fence_start, line_end)
-                    fence_start = None
+            trimmed = body.strip(" \t")
+            if len(trimmed) >= fence_len and set(trimmed) == {fence_char}:
+                _claim(occupied, fence_start, line_end)
+                fence_start = None
 
     if fence_start is not None:
         _claim(occupied, fence_start, len(text))
@@ -207,29 +227,63 @@ def _claim_regex(
     text: str,
     pattern: re.Pattern[str],
     occupied: list[tuple[int, int]],
-    *,
-    trim_trailing: str = "",
 ) -> None:
-    for match in pattern.finditer(text):
-        start, end = match.span()
-        if trim_trailing:
-            while end > start and text[end - 1] in trim_trailing:
+    for gap_start, gap_end in _iter_unclaimed(len(text), occupied):
+        for match in pattern.finditer(text, gap_start, gap_end):
+            start, end = match.span()
+            _claim(occupied, start, end)
+
+
+def _claim_urls(text: str, occupied: list[tuple[int, int]]) -> None:
+    for gap_start, gap_end in _iter_unclaimed(len(text), occupied):
+        if text.find("://", gap_start, gap_end) == -1:
+            continue
+        for match in _URL_RE.finditer(text, gap_start, gap_end):
+            start, end = match.span()
+            scheme_sep = text.find("://", start, end)
+            min_end = scheme_sep + 3 if scheme_sep != -1 else start
+            while end > min_end and (text[end - 1] in ".,;:!?" or _is_hangul_char(text[end - 1])):
+                end -= 1
+            if end > min_end:
+                _claim(occupied, start, end)
+
+
+def _claim_paths(text: str, occupied: list[tuple[int, int]]) -> None:
+    for gap_start, gap_end in _iter_unclaimed(len(text), occupied):
+        for token_match in _TOKEN_RE.finditer(text, gap_start, gap_end):
+            token = token_match.group(0)
+            if "/" not in token and "\\" not in token:
+                continue
+            path_match = _PATH_RE.match(token)
+            if path_match is None:
+                continue
+            start = token_match.start()
+            end = start + path_match.end()
+            while end > start and text[end - 1] in ".:":
                 if text[end - 1] == "." and end - 2 >= start and text[end - 2] == ".":
                     break
                 end -= 1
-        _claim(occupied, start, end)
+            _claim(occupied, start, end)
 
 
 def _claim_filenames(text: str, occupied: list[tuple[int, int]]) -> None:
-    for match in _FILENAME_BOUNDARY_RE.finditer(text):
-        start, end = match.span()
-        extension = match.group(2)
-        if not _ASCII_LETTER_RE.search(extension):
-            continue
-        # Avoid abbreviations like "e.g." or "i.e." where a 1-letter suffix is followed by a period.
-        if len(extension) == 1 and end < len(text) and text[end] == ".":
-            continue
-        _claim(occupied, start, end)
+    for gap_start, gap_end in _iter_unclaimed(len(text), occupied):
+        for token_match in _TOKEN_RE.finditer(text, gap_start, gap_end):
+            token = token_match.group(0)
+            if "." not in token or "@" in token or "/" in token or "\\" in token:
+                continue
+            name_match = _FILENAME_TOKEN_RE.match(token)
+            if name_match is None:
+                continue
+            extension = name_match.group(2)
+            if not _ASCII_LETTER_RE.search(extension):
+                continue
+            start = token_match.start()
+            end = start + name_match.end()
+            # Avoid abbreviations like "e.g." or "i.e." where a 1-letter suffix is followed by a period.
+            if len(extension) == 1 and end < len(text) and text[end] == ".":
+                continue
+            _claim(occupied, start, end)
 
 
 def _find_spans(text: str, direction: Direction) -> list[tuple[int, int]]:
@@ -249,10 +303,12 @@ def _find_spans(text: str, direction: Direction) -> list[tuple[int, int]]:
 
     _claim_regex(text, _INLINE_CODE_RE, occupied)
     _claim_regex(text, _QUOTE_RE, occupied)
-    _claim_regex(text, _URL_RE, occupied, trim_trailing=".,;:!?")
+    _claim_urls(text, occupied)
     _claim_regex(text, _SLASH_CMD_RE, occupied)
-    _claim_regex(text, _PATH_RE, occupied, trim_trailing=".:")
+    _claim_paths(text, occupied)
     _claim_filenames(text, occupied)
+    # Claim remaining literal ⟦n⟧ tokens so unmask() always sees an exact one-to-one mapping.
+    _claim_regex(text, _PLACEHOLDER_RE, occupied)
 
     return occupied
 

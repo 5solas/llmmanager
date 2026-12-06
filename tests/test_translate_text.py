@@ -1,4 +1,5 @@
 import re
+import time
 import unittest
 
 from llmmanager.translate.common import Direction
@@ -233,6 +234,68 @@ class MaskTest(unittest.TestCase):
         chunks = split_chunks(masked_text, chunk_chars=10)
         self.assertEqual(chunks, ["alpha", "⟦keep\n\ntogether⟧", "omega"])
         self.assertEqual("\n\n".join(chunks), masked_text)
+
+    def test_long_tokens_without_whitespace_linear_time(self) -> None:
+        uuid_chain = "-".join("01234567-89ab-cdef-0123-456789abcdef" for _ in range(3000))
+        cases = (
+            ("dots", "." * 100_000),
+            ("alternating_a_dot", "a." * 50_000),
+            ("uuid_chain", uuid_chain),
+        )
+        for label, payload in cases:
+            with self.subTest(case=label):
+                start = time.perf_counter()
+                masked = mask(payload, "ko-en")
+                self.assertEqual(unmask(masked.text, masked), payload)
+                hangul_share(payload, "ko-en")
+                elapsed = time.perf_counter() - start
+                self.assertLess(elapsed, 2.0, msg=f"{label} took {elapsed:.3f}s")
+
+    def test_literal_placeholders_roundtrip(self) -> None:
+        for text in ("리터럴 ⟦0⟧ 과 `code`", "리터럴 ⟦0⟧ 문자 설명"):
+            with self.subTest(text=text):
+                masked = mask(text, "ko-en")
+                self.assertEqual(unmask(masked.text, masked), text)
+                self.assertIn("⟦0⟧", masked.spans)
+
+    def test_korean_slash_prose_not_masked_as_path(self) -> None:
+        text = "입력/출력/결과 확인"
+        masked = self._assert_roundtrip(text)
+        self.assertEqual(masked.spans, ())
+
+    def test_indented_fence_under_list_item(self) -> None:
+        en_fence = "    ```bash\n    pip install x\n    ```"
+        en_text = f"1. Install:\n{en_fence}\n2. Run it"
+        masked_en = self._assert_roundtrip(en_text, direction="en-ko")
+        self.assertIn(en_fence, masked_en.spans)
+
+        ko_fence = "    ```sh\n    make\n    ```"
+        ko_text = f"10. 실행:\n{ko_fence}"
+        masked_ko = self._assert_roundtrip(ko_text, direction="ko-en")
+        self.assertIn(ko_fence, masked_ko.spans)
+
+    def test_url_trims_trailing_korean_particle_while_hangul_path_stays_whole(self) -> None:
+        url_text = "https://github.com/a/b를 봐"
+        masked_url = self._assert_roundtrip(url_text)
+        self.assertIn("https://github.com/a/b", masked_url.spans)
+        self.assertTrue(masked_url.text.endswith("를 봐"))
+
+        path_text = "~/설정에서 확인해 줘"
+        masked_path = self._assert_roundtrip(path_text)
+        self.assertIn("~/설정에서", masked_path.spans)
+
+    def test_en_ko_prose_at_line_not_masked_as_stack_frame(self) -> None:
+        prose_line = "at main.py:42 is where it fails"
+        masked = self._assert_roundtrip(prose_line, direction="en-ko")
+        self.assertNotIn(prose_line, masked.spans)
+        self.assertIn("is where it fails", masked.text)
+
+        python_frame = '  File "/app/main.py", line 42, in run'
+        js_frame = "    at Object.<anonymous> (/app/index.js:10:5)"
+        trace_text = f"Traceback (most recent call last):\n{python_frame}\n{js_frame}"
+        masked_trace = self._assert_roundtrip(trace_text, direction="en-ko")
+        self.assertIn(python_frame, masked_trace.spans)
+        self.assertIn(js_frame, masked_trace.spans)
 
 
 if __name__ == "__main__":
