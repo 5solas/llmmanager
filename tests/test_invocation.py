@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
 import unittest
-from pathlib import PureWindowsPath
+from pathlib import Path, PureWindowsPath
 from unittest import mock
 
 from llmmanager import invocation
 from llmmanager.invocation import (
     GENERATOR_VERSION,
     TOOL_DIR,
+    _reset_uv_cache,
     find_uv,
     invocation_argv,
     invocation_text,
@@ -21,6 +24,15 @@ WHICH = "llmmanager.invocation.shutil.which"
 
 
 class InvocationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # ``uv run`` sets UV; these tests fake PATH lookups, so take UV out and start from an empty cache.
+        environ = mock.patch.dict(os.environ)
+        environ.start()
+        self.addCleanup(environ.stop)
+        os.environ.pop("UV", None)
+        _reset_uv_cache()
+        self.addCleanup(_reset_uv_cache)
+
     def test_default_argv_fills_uv_and_tool_dir(self) -> None:
         with mock.patch(WHICH, return_value="/opt/uv/bin/uv"):
             argv = invocation_argv(make_site())
@@ -74,6 +86,52 @@ class InvocationTests(unittest.TestCase):
             self.assertNotEqual(first, other.fingerprint)
             with mock.patch.object(invocation, "GENERATOR_VERSION", GENERATOR_VERSION + 1):
                 self.assertNotEqual(first, make_site().fingerprint)
+
+    def test_fingerprint_does_not_depend_on_path(self) -> None:
+        with mock.patch(WHICH, return_value="/opt/uv/bin/uv"):
+            present = make_site().fingerprint
+        _reset_uv_cache()
+        with mock.patch(WHICH, return_value=None), mock.patch.dict(os.environ, {"PATH": ""}):
+            missing = make_site().fingerprint
+        _reset_uv_cache()
+        with mock.patch(WHICH, return_value="C:/Users/me/.local/bin/uv.EXE"):
+            other_case = make_site().fingerprint
+        self.assertEqual(present, missing)
+        self.assertEqual(present, other_case)
+
+    def test_fingerprint_changes_with_custom_invocation(self) -> None:
+        site = make_site()
+        site.invocation = ["{uv}", "run", "--project", "{tool_dir}", "llmmanager"]
+        self.assertNotEqual(make_site().fingerprint, site.fingerprint)
+
+    def test_uv_variable_wins_over_path(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            uv = Path(folder) / "uv.exe"
+            uv.write_bytes(b"")
+            with mock.patch.dict(os.environ, {"UV": str(uv)}), mock.patch(WHICH, return_value="/opt/uv/bin/uv"):
+                self.assertEqual(find_uv(None), (uv.as_posix(), True))
+
+    def test_uv_variable_pointing_nowhere_is_ignored(self) -> None:
+        with (
+            mock.patch.dict(os.environ, {"UV": "/no/such/uv"}),
+            mock.patch(WHICH, return_value="/opt/uv/bin/uv"),
+        ):
+            self.assertEqual(find_uv(None), ("/opt/uv/bin/uv", True))
+
+    def test_lookup_is_cached(self) -> None:
+        site = make_site()
+        with mock.patch(WHICH, return_value="/opt/uv/bin/uv") as which:
+            for _ in range(5):
+                invocation_text(site)
+            uv_warning(site)
+        self.assertLessEqual(which.call_count, 1)
+
+    def test_cache_follows_path_changes(self) -> None:
+        with mock.patch(WHICH, return_value="/opt/uv/bin/uv") as which:
+            find_uv(None)
+            with mock.patch.dict(os.environ, {"PATH": "/elsewhere"}):
+                find_uv(None)
+        self.assertEqual(which.call_count, 2)
 
 
 if __name__ == "__main__":

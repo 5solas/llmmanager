@@ -51,11 +51,7 @@ def _collect_proxy_summary(site, *, include_logs: bool) -> str:
 
     try:
         records = read_records(log_folder(site))
-        cache_file = cache_path(site)
-        stats = None
-        if cache_file.exists():
-            with TranslationCache(cache_file) as cache:
-                stats = cache.stats()
+        stats = TranslationCache.read_stats(cache_path(site))
         if not records and stats is None:
             return "(no proxy records)" if site.translation_enabled() else ""
         text = summarize(records, stats)

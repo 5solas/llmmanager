@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import errno
 import importlib
+import logging
 import socket
 import sys
 from pathlib import Path
@@ -62,18 +64,49 @@ def _with_listen(site: Site, host: str | None, port: int | None) -> tuple[Site, 
     return dataclasses.replace(site, translation=section), warnings
 
 
-def _port_is_free(host: str, port: int) -> bool:
+_ADDRESS_MISSING = {errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT, 10047, 10049}  # 10047/10049: Winsock codes
+
+
+def _bind_ok(host: str, port: int) -> bool | None:
+    """True if ``host:port`` can be bound, False if it is taken, None if this machine lacks that address."""
     family = socket.AF_INET6 if ":" in host else socket.AF_INET
-    if host == "localhost":
-        host = "127.0.0.1"
-    with socket.socket(family, socket.SOCK_STREAM) as probe:
+    try:
+        probe = socket.socket(family, socket.SOCK_STREAM)
+    except OSError:
+        return None
+    with probe:
         if sys.platform != "win32":
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             probe.bind((host, port))
-        except OSError:
+        except OSError as exc:
+            if exc.errno in _ADDRESS_MISSING or getattr(exc, "winerror", None) in _ADDRESS_MISSING:
+                return None
             return False
     return True
+
+
+def _port_is_free(host: str, port: int) -> bool:
+    if host == "localhost":
+        # Clients may resolve localhost to either address; a listener on ::1 would take their requests.
+        return _bind_ok("127.0.0.1", port) is True and _bind_ok("::1", port) is not False
+    return _bind_ok(host, port) is True
+
+
+class AbortedPassthroughFilter(logging.Filter):
+    """Drop uvicorn's traceback for a deliberately aborted passthrough; the proxy already warned in one line."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        from llmmanager.translate.common import PassthroughAborted
+
+        exc_info = record.exc_info
+        return not (exc_info and isinstance(exc_info[1], PassthroughAborted))
+
+
+def install_log_filter() -> None:
+    logger = logging.getLogger("uvicorn.error")
+    if not any(isinstance(existing, AbortedPassthroughFilter) for existing in logger.filters):
+        logger.addFilter(AbortedPassthroughFilter())
 
 
 def _disabled_message() -> str:
@@ -117,7 +150,16 @@ def _serve(site: Site) -> int:
             ),
             flush=True,
         )
-        uvicorn.run(app, host=host, port=port, log_level="warning", server_header=False, date_header=False)
+        install_log_filter()
+        uvicorn.run(
+            app,
+            host=host,
+            port=port,
+            log_level="warning",
+            server_header=False,
+            date_header=False,
+            timeout_graceful_shutdown=5,
+        )
     except KeyboardInterrupt:
         pass
     finally:
