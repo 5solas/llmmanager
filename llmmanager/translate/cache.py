@@ -10,11 +10,19 @@ import threading
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import TypedDict
 
 from llmmanager.translate import common
 from llmmanager.translate.common import Direction, TranslateResult
 
 logger = logging.getLogger(__name__)
+
+
+class CacheStats(TypedDict):
+    rows: int
+    bytes: int
+    journal_mode: str
+
 
 _HEX_CHARS = frozenset("0123456789abcdefABCDEF")
 _QUERY_BATCH_SIZE = 500
@@ -48,41 +56,45 @@ class TranslationCache:
         self._inflight: dict[str, asyncio.Future[TranslateResult]] = {}
         self._path: Path | None = None
         self.memory_fallback: bool = False
+        self._journal_mode: str = "memory"
         self._closed: bool = False
 
         if path is None:
-            self._connection = self._open_memory()
+            self._connection, self._journal_mode = self._open_memory()
             return
 
         target_path = Path(path)
         try:
-            self._connection = self._open_file(target_path)
+            self._connection, self._journal_mode = self._open_file(target_path)
             self._path = target_path
         except (OSError, sqlite3.Error) as exc:
             logger.warning("Failed to open translation cache %s (%s); falling back to memory.", target_path, exc)
             self.memory_fallback = True
-            self._connection = self._open_memory()
+            self._connection, self._journal_mode = self._open_memory()
 
-    def _open_memory(self) -> sqlite3.Connection:
+    def _open_memory(self) -> tuple[sqlite3.Connection, str]:
         connection = sqlite3.connect(":memory:", check_same_thread=False)
+        row = connection.execute("PRAGMA journal_mode").fetchone()
+        journal_mode = str(row[0]).lower() if row and row[0] is not None else "memory"
         connection.execute(_CREATE_TABLE_SQL)
         connection.commit()
-        return connection
+        return connection, journal_mode
 
-    def _open_file(self, target_path: Path) -> sqlite3.Connection:
+    def _open_file(self, target_path: Path) -> tuple[sqlite3.Connection, str]:
         if target_path.is_dir():
             raise OSError("Cache path is a directory: %s" % target_path)
         target_path.parent.mkdir(parents=True, exist_ok=True)
         connection = sqlite3.connect(str(target_path), timeout=5.0, check_same_thread=False)
         try:
             connection.execute("PRAGMA busy_timeout=5000")
-            connection.execute("PRAGMA journal_mode=WAL")
+            row = connection.execute("PRAGMA journal_mode=WAL").fetchone()
+            journal_mode = str(row[0]).lower() if row and row[0] is not None else ""
             connection.execute(_CREATE_TABLE_SQL)
             connection.commit()
         except BaseException:
             connection.close()
             raise
-        return connection
+        return connection, journal_mode
 
     def _get_many_sync(self, keys: list[str]) -> dict[str, str]:
         unique_keys = list(dict.fromkeys(keys))
@@ -139,33 +151,31 @@ class TranslationCache:
 
     async def once(self, key: str, make: Callable[[], Awaitable[TranslateResult]]) -> TranslateResult:
         """Deduplicate concurrent translations of the same key within this process."""
-        existing = self._inflight.get(key)
-        if existing is not None:
-            return await asyncio.shield(existing)
+        task = self._inflight.get(key)
+        if task is None:
 
-        future: asyncio.Future[TranslateResult] = asyncio.get_running_loop().create_future()
-        self._inflight[key] = future
-        try:
-            result = await make()
-        except asyncio.CancelledError:
-            if not future.done():
-                future.cancel()
-            raise
-        except BaseException as exc:
-            if not future.done():
-                future.set_exception(exc)
-                # Mark exception retrieved so an unawaited future does not emit a warning on GC.
-                future.exception()
-            raise
-        else:
-            if not future.done():
-                future.set_result(result)
-            return result
-        finally:
-            if self._inflight.get(key) is future:
-                del self._inflight[key]
+            async def _runner() -> TranslateResult:
+                try:
+                    return await make()
+                finally:
+                    if self._inflight.get(key) is task:
+                        del self._inflight[key]
 
-    def stats(self) -> dict[str, int]:
+            task = asyncio.create_task(_runner())
+            self._inflight[key] = task
+
+            def _cleanup(done_task: asyncio.Future[TranslateResult]) -> None:
+                if self._inflight.get(key) is done_task:
+                    del self._inflight[key]
+                # Retrieve exception when no caller remains awaiting to avoid warnings on GC.
+                if not done_task.cancelled():
+                    done_task.exception()
+
+            task.add_done_callback(_cleanup)
+
+        return await asyncio.shield(task)
+
+    def stats(self) -> CacheStats:
         with self._lock:
             row = self._connection.execute("SELECT COUNT(*) FROM translations").fetchone()
             row_count = int(row[0]) if row is not None else 0
@@ -176,7 +186,7 @@ class TranslationCache:
                     byte_size += candidate.stat().st_size
                 except OSError:
                     pass
-        return {"rows": row_count, "bytes": byte_size}
+        return {"rows": row_count, "bytes": byte_size, "journal_mode": self._journal_mode}
 
     def _match_clause(self, text_or_sha: str) -> tuple[str, tuple[str, ...]]:
         if _is_sha_prefix(text_or_sha):

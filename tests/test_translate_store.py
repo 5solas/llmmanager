@@ -35,6 +35,7 @@ class CacheTest(unittest.IsolatedAsyncioTestCase):
                 stats = reopened_cache.stats()
                 self.assertEqual(stats["rows"], 1)
                 self.assertGreater(stats["bytes"], 0)
+                self.assertEqual(stats["journal_mode"], "wal")
 
     def test_key_changes_with_prompt_version_model_direction(self) -> None:
         base_key = cache_key("ko-en", "gemma-4-26b", "테스트")
@@ -62,6 +63,88 @@ class CacheTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(mock_make.await_count, 1)
         self.assertEqual(results, [expected] * 10)
+
+    async def test_single_flight_leader_cancelled_waiter_still_gets_result(self) -> None:
+        cache = TranslationCache(None)
+        self.addCleanup(cache.close)
+        started = asyncio.Event()
+        release = asyncio.Event()
+        expected = TranslateResult(ok=True, text="survived leader cancel", ms=7)
+
+        async def slow_make() -> TranslateResult:
+            started.set()
+            await release.wait()
+            return expected
+
+        mock_make = AsyncMock(side_effect=slow_make)
+        key = cache_key("ko-en", "gemma-4-26b", "리더 취소")
+
+        leader = asyncio.create_task(cache.once(key, mock_make))
+        await started.wait()
+        waiter = asyncio.create_task(cache.once(key, mock_make))
+        await asyncio.sleep(0)
+
+        leader.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await leader
+
+        release.set()
+        self.assertEqual(await waiter, expected)
+        self.assertEqual(mock_make.await_count, 1)
+
+    async def test_single_flight_waiter_cancelled_leader_still_gets_result(self) -> None:
+        cache = TranslationCache(None)
+        self.addCleanup(cache.close)
+        started = asyncio.Event()
+        release = asyncio.Event()
+        expected = TranslateResult(ok=True, text="survived waiter cancel", ms=5)
+
+        async def slow_make() -> TranslateResult:
+            started.set()
+            await release.wait()
+            return expected
+
+        mock_make = AsyncMock(side_effect=slow_make)
+        key = cache_key("ko-en", "gemma-4-26b", "대기자 취소")
+
+        leader = asyncio.create_task(cache.once(key, mock_make))
+        await started.wait()
+        waiter = asyncio.create_task(cache.once(key, mock_make))
+        await asyncio.sleep(0)
+
+        waiter.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await waiter
+
+        release.set()
+        self.assertEqual(await leader, expected)
+        self.assertEqual(mock_make.await_count, 1)
+
+    async def test_single_flight_error_propagates_and_does_not_poison_key(self) -> None:
+        cache = TranslationCache(None)
+        self.addCleanup(cache.close)
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def failing_make() -> TranslateResult:
+            started.set()
+            await release.wait()
+            raise RuntimeError("translator boom")
+
+        key = cache_key("ko-en", "gemma-4-26b", "실패 키")
+        leader = asyncio.create_task(cache.once(key, failing_make))
+        await started.wait()
+        waiter = asyncio.create_task(cache.once(key, failing_make))
+        await asyncio.sleep(0)
+
+        release.set()
+        results = await asyncio.gather(leader, waiter, return_exceptions=True)
+        self.assertTrue(all(isinstance(item, RuntimeError) for item in results), results)
+
+        recovered = TranslateResult(ok=True, text="recovered", ms=3)
+        recovery_make = AsyncMock(return_value=recovered)
+        self.assertEqual(await cache.once(key, recovery_make), recovered)
+        self.assertEqual(recovery_make.await_count, 1)
 
     async def test_two_connections_wal(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -191,6 +274,7 @@ class LogTest(unittest.TestCase):
     def test_summarize_counts(self) -> None:
         records = [
             {
+                "model": "llmm-ko",
                 "kind": "alias",
                 "korean_turn": True,
                 "input": "cached",
@@ -204,6 +288,7 @@ class LogTest(unittest.TestCase):
                 "error": None,
             },
             {
+                "model": "llmm-ko",
                 "kind": "alias",
                 "korean_turn": True,
                 "input": "translated",
@@ -217,6 +302,7 @@ class LogTest(unittest.TestCase):
                 "error": None,
             },
             {
+                "model": "llmm-ko",
                 "kind": "alias",
                 "korean_turn": True,
                 "input": "failed:polarity",
@@ -230,6 +316,7 @@ class LogTest(unittest.TestCase):
                 "error": "client-disconnected",
             },
             {
+                "model": "llmm-ko-internal",
                 "kind": "internal",
                 "korean_turn": False,
                 "input": "none",
@@ -243,12 +330,15 @@ class LogTest(unittest.TestCase):
                 "error": "upstream-midstream:eof",
             },
         ]
-        summary = summarize(records, {"rows": 42, "bytes": 16384})
+        summary = summarize(records, {"rows": 42, "bytes": 16384, "journal_mode": "delete"})
 
-        # Request & kind counts
+        # Request, kind, and per-alias counts
         self.assertIn("total=4", summary)
         self.assertIn("alias=3", summary)
         self.assertIn("internal=1", summary)
+        self.assertIn("aliases:", summary)
+        self.assertIn("llmm-ko=3", summary)
+        self.assertIn("llmm-ko-internal=1", summary)
         # Input status, failure reason, and cache hit rate (1 cached / 3 attempts = 33.3%)
         self.assertIn("cached=1", summary)
         self.assertIn("translated=1", summary)
@@ -266,9 +356,10 @@ class LogTest(unittest.TestCase):
         self.assertIn("remedy:", summary)
         self.assertIn("translated=1", summary)
         self.assertIn("timeout=1", summary)
-        # Cache stats rows
+        # Cache stats rows, bytes, and journal_mode
         self.assertIn("rows=42", summary)
         self.assertIn("16384", summary)
+        self.assertIn("journal_mode=delete", summary)
 
     def test_read_records_missing_folder_and_empty_summary(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

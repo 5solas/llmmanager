@@ -9,9 +9,10 @@ import re
 import statistics
 import threading
 from collections import Counter
+from collections.abc import Mapping
 from datetime import date, datetime
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 
 from llmmanager.translate.common import RequestRecord
 
@@ -124,10 +125,11 @@ def read_records(folder: Path, days: int = 7, now: datetime | None = None) -> li
     return records
 
 
-def summarize(records: list[dict], cache_stats: dict[str, int] | None) -> str:
+def summarize(records: list[dict], cache_stats: Mapping[str, Any] | None) -> str:
     """Format the body of the ``== translation proxy ==`` section for feedback bundles."""
     total = len(records)
     kind_counts: Counter[str] = Counter()
+    alias_counts: Counter[str] = Counter()
     korean_turns = 0
 
     input_translated = 0
@@ -153,6 +155,10 @@ def summarize(records: list[dict], cache_stats: dict[str, int] | None) -> str:
     for record in records:
         kind = str(record.get("kind") or "unknown")
         kind_counts[kind] += 1
+
+        model_name = record.get("model")
+        if isinstance(model_name, str) and model_name:
+            alias_counts[model_name] += 1
 
         if record.get("korean_turn"):
             korean_turns += 1
@@ -267,11 +273,17 @@ def summarize(records: list[dict], cache_stats: dict[str, int] | None) -> str:
             int(cache_stats.get("rows", 0)),
             int(cache_stats.get("bytes", 0)),
         )
+        journal_mode = cache_stats.get("journal_mode")
+        if isinstance(journal_mode, str) and journal_mode:
+            cache_line += " journal_mode=%s" % journal_mode
     else:
         cache_line = "cache: (unavailable)"
 
+    aliases_line = "aliases: %s" % (_format_counter(alias_counts) if alias_counts else "(none)")
+
     lines = [
         "requests: total=%d %s" % (total, " ".join(kind_parts)),
+        aliases_line,
         "korean_turns: %d/%d (%.1f%%)" % (korean_turns, total, korean_pct),
         input_line,
         translate_ms_line,
