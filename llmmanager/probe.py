@@ -14,6 +14,7 @@ STATUS_OK = "ok"
 STATUS_FAIL = "fail"
 STATUS_WARN = "warn"
 STATUS_SKIP = "skip"
+TRANSLATION_SECTION = "translation"
 
 _TOOL_PARSE_SUGGESTION = "enable server-side tool-call parsing (vLLM: --enable-auto-tool-choice --tool-call-parser ...)"
 _PROBE_TOOL_NAME = "add_numbers"
@@ -401,7 +402,29 @@ def probe_site(
         if progress is not None:
             progress("probing %s (%s)..." % (alias, spec.model_id))
         results[alias] = probe_model(spec, timeout=timeout, progress=progress)
+    if site.translation_enabled():
+        if progress is not None:
+            progress("probing translation...")
+        results[TRANSLATION_SECTION] = probe_translation(site, timeout=timeout, progress=progress)
     return results
+
+
+def probe_translation(
+    site: Site,
+    *,
+    timeout: int = 60,
+    progress: Callable[[str], None] | None = None,
+) -> list[ProbeCheck]:
+    """The translator and the running proxy (design 5.9). A proxy that is not running is not a failure."""
+    from llmmanager.translate import check
+
+    checks = [
+        ProbeCheck(f.name, f.status, f.detail, f.suggestion) for f in check.translation_findings(site, float(timeout))
+    ]
+    if progress is not None:
+        for item in checks:
+            progress("%s/%s: %s" % (TRANSLATION_SECTION, item.name, item.status))
+    return checks
 
 
 def has_failures(results: dict[str, list[ProbeCheck]]) -> bool:
@@ -418,22 +441,25 @@ def _ascii_cell(text: str) -> str:
     return single_line.encode("ascii", errors="replace").decode("ascii")
 
 
+def _plain_cell(text: str) -> str:
+    return " ".join(text.splitlines()).strip()
+
+
 def format_report(results: dict[str, list[ProbeCheck]]) -> str:
     """Render probe results as a plain ASCII table per model."""
     sections: list[str] = []
     headers = ("check", "status", "detail", "suggestion")
     for alias, checks in results.items():
-        rows = [
-            (_ascii_cell(c.name), _ascii_cell(c.status), _ascii_cell(c.detail), _ascii_cell(c.suggestion))
-            for c in checks
-        ]
+        # The translation section is Korean text; the console streams never crash on a character they cannot encode.
+        fmt = _plain_cell if alias == TRANSLATION_SECTION else _ascii_cell
+        rows = [(fmt(c.name), fmt(c.status), fmt(c.detail), fmt(c.suggestion)) for c in checks]
         widths = [len(header) for header in headers]
         for row in rows:
             for index, cell in enumerate(row):
                 if len(cell) > widths[index]:
                     widths[index] = len(cell)
 
-        lines = ["Model: %s" % _ascii_cell(alias)]
+        lines = ["Model: %s" % fmt(alias)]
         lines.append(" | ".join(headers[i].ljust(widths[i]) for i in range(len(headers))).rstrip())
         lines.append("-+-".join("-" * widths[i] for i in range(len(headers))))
         for row in rows:

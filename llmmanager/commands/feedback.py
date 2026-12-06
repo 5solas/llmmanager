@@ -12,6 +12,8 @@ from llmmanager.errors import LlmManagerError
 _VERSION_TOOLS = ("opencode", "hermes", "omo")
 _VERSION_TIMEOUT_S = 15
 _PROBE_TIMEOUT_S = 30
+_ERROR_TAIL = 5
+_ERROR_LINE_CHARS = 300
 
 
 def _collect_tool_versions() -> dict[str, str]:
@@ -32,6 +34,36 @@ def _collect_probe_text(site) -> str:
         return probe.format_report(results)
     except Exception as exc:
         return "probe failed: %s" % (str(exc) or type(exc).__name__)
+
+
+def _error_tail(records: list[dict]) -> list[str]:
+    errors = [str(record["error"]) for record in records if record.get("error")]
+    return ["", "error lines (last %d):" % min(len(errors), _ERROR_TAIL)] + [
+        "  %s" % line[:_ERROR_LINE_CHARS] for line in errors[-_ERROR_TAIL:]
+    ]
+
+
+def _collect_proxy_summary(site, *, include_logs: bool) -> str:
+    """The proxy log summary of the last 7 days; error lines only with ``include_logs``."""
+    from llmmanager.commands.proxy import cache_path, log_folder
+    from llmmanager.translate.cache import TranslationCache
+    from llmmanager.translate.log import read_records, summarize
+
+    try:
+        records = read_records(log_folder(site))
+        cache_file = cache_path(site)
+        stats = None
+        if cache_file.exists():
+            with TranslationCache(cache_file) as cache:
+                stats = cache.stats()
+        if not records and stats is None:
+            return "(no proxy records)" if site.translation_enabled() else ""
+        text = summarize(records, stats)
+        if include_logs and any(record.get("error") for record in records):
+            text += "\n".join(_error_tail(records))
+        return text
+    except Exception as exc:
+        return "proxy summary failed: %s" % (str(exc) or type(exc).__name__)
 
 
 def _default_output_path(runs_dir: Path, run_id: str) -> Path:
@@ -57,6 +89,7 @@ def _run(args: argparse.Namespace) -> int:
         run_id=args.run_id,
         tool_versions=tool_versions,
         probe_text=probe_text,
+        proxy_summary=_collect_proxy_summary(site, include_logs=bool(args.include_logs)),
         include_logs=bool(args.include_logs),
     )
 

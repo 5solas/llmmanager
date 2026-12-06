@@ -22,7 +22,7 @@ from llmmanager.site import ALIASES, home_dir
 
 _NOTE = """\
 이 파일은 llmmanager 개선에 쓰는 피드백 묶음입니다. 공유하기 전에 반드시 직접 읽어 보십시오.
-들어 있는 것: 도구 버전, 사이트 파일 요약(모델 이름, 한도, 역할, 실행 명령), 점검 출력, 실행 결과(상태, 전략, 모델, 소요 시간, 실패 종류).
+들어 있는 것: 도구 버전, 사이트 파일 요약(모델 이름, 한도, 역할, 실행 명령, 번역 프록시 설정), 점검 출력, 번역 프록시 요약(요청 수, 번역·답변 판정 집계, 캐시 크기), 실행 결과(상태, 전략, 모델, 소요 시간, 실패 종류).
 작업 내용과 코드는 기본적으로 포함하지 않습니다. 작업 제목은 뺐고, 작업 이름은 task-1, task-2 ... 로 바꿨습니다.
 주소의 호스트 이름, 키, 홈 폴더 경로는 가렸습니다.
 %s
@@ -161,6 +161,24 @@ def _site_lines(site) -> list[str]:
         "engine prompt_mode: %s" % engine.get("prompt_mode"),
         "engine output: %s" % engine.get("output"),
     ]
+    translation = site.translation
+    answer = translation["answer"]
+    lines.append(
+        "translation: enabled=%s listen_port=%s translator=%s alias=%s internal_alias=%s hermes_cron=%s rule_in_files=%s "
+        "answer.enforce=%s answer.remedy=%s log_text=%s"
+        % (
+            translation["enabled"],
+            translation["listen_port"],
+            translation["translator"],
+            translation["alias"],
+            translation["internal_alias"],
+            translation["hermes_cron"],
+            translation["rule_in_files"],
+            answer["enforce"],
+            answer["remedy"],
+            translation["log_text"],
+        )
+    )
     return lines
 
 
@@ -393,6 +411,7 @@ def build_feedback(
     run_id: str | None = None,
     tool_versions: dict[str, str] | None = None,
     probe_text: str = "",
+    proxy_summary: str = "",
     check_outputs: dict[str, str] | None = None,
     max_log_chars: int = 2000,
     include_logs: bool = False,
@@ -413,6 +432,7 @@ def build_feedback(
     lines += ["%s: %s" % (name, str(value).strip()) for name, value in sorted((tool_versions or {}).items())]
     lines += ["", "== site =="] + _site_lines(site)
     lines += ["", "== probe ==", probe_text.strip() or "(not collected)"]
+    lines += ["", "== translation proxy ==", proxy_summary.strip() or "(not collected)"]
     lines += ["", "== config checks =="]
     if not check_outputs:
         lines.append("(not collected)")

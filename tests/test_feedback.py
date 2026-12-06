@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import os
 import platform
@@ -843,6 +844,78 @@ class BuildFeedbackTest(TempHomeCase):
         self.assertNotIn(str(self.home), text)
         self.assertIn("opencode: 2.0 (~)", text)
         self.assertIn("open ~%swork%sa.py failed" % (os.sep, os.sep), text)
+
+
+class ProxySectionTest(TempHomeCase):
+    def setUp(self):
+        super().setUp()
+        self.site = make_site(
+            {
+                "models": {"strong": {"base_url": BASE_URL}, "fast": {"base_url": BASE_URL}},
+                "translation": {"enabled": True},
+            }
+        )
+        self.runs = self.temp / "runs"
+
+    def write_records(self, *records):
+        from llmmanager.commands.proxy import log_folder
+        from llmmanager.translate.log import ProxyLog
+
+        log = ProxyLog(log_folder(self.site), False, io.StringIO())
+        for record in records:
+            log.write(record)
+
+    def collect(self, include_logs=False):
+        from llmmanager.commands.feedback import _collect_proxy_summary
+
+        return _collect_proxy_summary(self.site, include_logs=include_logs)
+
+    def record(self, **fields):
+        from llmmanager.translate.common import RequestRecord
+
+        record = RequestRecord(
+            ts="2026-12-07T10:00:00",
+            rid="r1",
+            model="nemotron-ko",
+            kind="alias",
+            stream=True,
+            path="/v1/chat/completions",
+        )
+        for name, value in fields.items():
+            setattr(record, name, value)
+        return record
+
+    def test_bundle_has_the_proxy_section_after_probe(self):
+        self.write_records(self.record(korean_turn=True, input="translated", answer="korean"))
+        text = build_feedback(self.site, runs_root=self.runs, probe_text="probe out", proxy_summary=self.collect())
+        self.assertIn("== translation proxy ==", text)
+        self.assertLess(text.index("== probe =="), text.index("== translation proxy =="))
+        self.assertIn("nemotron-ko", text)
+        self.assertIn("translation: enabled=True", text)
+
+    def test_section_without_records_says_not_collected(self):
+        text = build_feedback(self.site, runs_root=self.runs)
+        self.assertIn("== translation proxy ==\n(not collected)", text)
+
+    def test_error_lines_only_with_include_logs(self):
+        self.write_records(self.record(error="upstream: boom in secret-task-words"))
+        self.assertNotIn("secret-task-words", self.collect())
+        with_logs = self.collect(include_logs=True)
+        self.assertIn("secret-task-words", with_logs)
+
+    def test_source_text_is_not_in_the_bundle_by_default(self):
+        self.write_records(self.record(input_text="비밀 원문", input_chars=4))
+        self.assertNotIn("비밀 원문", self.collect(include_logs=True))
+
+    def test_proxy_address_is_redacted(self):
+        text = build_feedback(
+            self.site, runs_root=self.runs, proxy_summary="listening http://10.9.8.7:8790/v1 requests=1"
+        )
+        self.assertNotIn("10.9.8.7", text)
+        self.assertIn("http://<host>:", text.replace("http://<host>/", "http://<host>:"))
+
+    def test_note_mentions_the_section(self):
+        self.assertIn("번역 프록시 요약", build_feedback(self.site, runs_root=self.runs))
 
 
 if __name__ == "__main__":
