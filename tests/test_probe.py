@@ -18,6 +18,7 @@ from llmmanager import httpapi, probe
 from llmmanager.cli import EXIT_FAILED, EXIT_OK, EXIT_USAGE, main
 from llmmanager.errors import LlmManagerError
 from tests.fakes.fake_openai_server import FakeOpenAIServer
+from tests.fakes.fake_proxy import FakeProxy
 from tests.support import example_site_dict, make_site
 
 
@@ -356,6 +357,12 @@ class ProbeTest(unittest.TestCase):
 
 
 class ProbeCommandTest(unittest.TestCase):
+    def setUp(self):
+        # Whether uv is on PATH depends on the machine; the tests that want the warning patch it themselves.
+        patcher = mock.patch("llmmanager.commands.probe.uv_warning", return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def _write_site_file(self, folder: Path, base_url: str) -> Path:
         data = example_site_dict()
         for alias in ("strong", "fast"):
@@ -455,6 +462,120 @@ class ProbeCommandTest(unittest.TestCase):
             self.assertIn("strong/models: ok", events[1])
             self.assertTrue(events[6].startswith("probing fast"))
             self.assertIn("fast/image: ok", events[-1])
+
+    def test_uv_warning_goes_to_stderr_with_json(self):
+        with tempfile.TemporaryDirectory() as tmp, FakeOpenAIServer() as server:
+            site_path = self._write_site_file(Path(tmp), server.base_url)
+            with mock.patch("llmmanager.commands.probe.uv_warning", return_value="uv를 찾지 못했습니다"):
+                code, out, err = self._run_cli(["probe", "--site", str(site_path), "--timeout", "5", "--json"])
+            self.assertEqual(code, EXIT_OK, err)
+            json.loads(out)
+            self.assertIn("uv를 찾지 못했습니다", err)
+            self.assertNotIn("uv를", out)
+
+    def test_uv_warning_is_printed_in_the_table_output(self):
+        with tempfile.TemporaryDirectory() as tmp, FakeOpenAIServer() as server:
+            site_path = self._write_site_file(Path(tmp), server.base_url)
+            with mock.patch("llmmanager.commands.probe.uv_warning", return_value="uv를 찾지 못했습니다"):
+                code, out, err = self._run_cli(["probe", "--site", str(site_path), "--timeout", "5"])
+            self.assertEqual(code, EXIT_OK, err)
+            self.assertIn("uv를 찾지 못했습니다", out)
+
+
+def _free_port() -> int:
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+class ProbeTranslationTest(unittest.TestCase):
+    def _site(self, server, port):
+        return make_site(
+            {
+                "models": {
+                    "strong": {"base_url": server.base_url, "api_key_env": ""},
+                    "fast": {"base_url": server.base_url, "api_key_env": ""},
+                },
+                "translation": {"enabled": True, "listen_port": port},
+            }
+        )
+
+    def _translation_checks(self, site):
+        results = probe.probe_site(site, timeout=5)
+        self.assertIn("translation", results)
+        return results, _checks_by_name(results["translation"])
+
+    def test_probe_translation_section(self):
+        with FakeOpenAIServer() as server:
+            site = self._site(server, _free_port())
+            results, checks = self._translation_checks(site)
+            self.assertEqual(checks["translator"].status, "ok")
+            self.assertEqual(checks["proxy"].status, "skip")
+            self.assertIn("프록시 꺼짐", checks["proxy"].detail)
+            self.assertFalse(probe.has_failures(results))
+            self.assertIn("프록시 꺼짐", probe.format_report(results))
+
+    def test_translation_section_absent_when_disabled(self):
+        with FakeOpenAIServer() as server:
+            site = _site_for_server(server.base_url)
+            self.assertNotIn("translation", probe.probe_site(site, timeout=5))
+
+    def test_probe_warns_about_a_proxy_of_another_site(self):
+        port = _free_port()
+        with FakeOpenAIServer() as server, FakeProxy(fingerprint="another-site", user="someone", port=port):
+            _, checks = self._translation_checks(self._site(server, port))
+        self.assertEqual(checks["proxy"].status, "warn")
+        self.assertIn("another-site", checks["proxy"].detail)
+
+    def test_probe_checks_alias_models_and_hermes_context(self):
+        port = _free_port()
+        site_models = [{"id": "nemotron-ko", "max_model_len": 131072}, {"id": "nemotron-en", "max_model_len": 32768}]
+        with FakeOpenAIServer() as server:
+            site = self._site(server, port)
+            with FakeProxy(fingerprint=site.fingerprint, user=probe_user(), models=site_models, port=port):
+                results, checks = self._translation_checks(site)
+        self.assertEqual(checks["proxy"].status, "ok")
+        self.assertEqual(checks["proxy-models"].status, "warn")
+        self.assertIn("64K", checks["proxy-models"].detail)
+        self.assertIn("nemotron-en=32768", checks["proxy-models"].detail)
+        self.assertFalse(probe.has_failures(results))
+
+    def test_probe_reports_a_missing_alias(self):
+        port = _free_port()
+        with FakeOpenAIServer() as server:
+            site = self._site(server, port)
+            with FakeProxy(fingerprint=site.fingerprint, user=probe_user(), models=[{"id": "nemotron-ko"}], port=port):
+                _, checks = self._translation_checks(site)
+        self.assertEqual(checks["proxy-models"].status, "warn")
+        self.assertIn("nemotron-en", checks["proxy-models"].detail)
+
+    def test_translator_failure_counts_as_failure(self):
+        with FakeOpenAIServer() as upstream, FakeOpenAIServer(fail_status=500) as translator:
+            site = make_site(
+                {
+                    "models": {
+                        "strong": {"base_url": upstream.base_url, "api_key_env": "", "provider_id": "up"},
+                        "fast": {"base_url": translator.base_url, "api_key_env": "", "provider_id": "tr"},
+                    },
+                    "translation": {"enabled": True, "listen_port": _free_port()},
+                }
+            )
+            results, checks = self._translation_checks(site)
+        self.assertEqual(checks["translator"].status, "fail")
+        self.assertTrue(probe.has_failures(results))
+
+    def test_probe_works_without_httpx(self):
+        with FakeOpenAIServer() as server, mock.patch.dict("sys.modules", {"httpx": None}):
+            _, checks = self._translation_checks(self._site(server, _free_port()))
+        self.assertEqual(checks["translator"].status, "ok")
+
+
+def probe_user() -> str:
+    from llmmanager.translate import check
+
+    return check.current_user()
 
 
 if __name__ == "__main__":
