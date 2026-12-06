@@ -76,6 +76,9 @@ def _settings(site: Site) -> list[HermesSetting]:
         HermesSetting("model.provider", "custom"),
         HermesSetting("model.default", strong.model_id),
         HermesSetting("model.base_url", strong.base_url),
+        # `hermes model` writes this too; without it the first session ran differently from one where
+        # the user had picked the model again by hand (company feedback, 2026-12-06).
+        HermesSetting("model.api_mode", "chat_completions"),
     ]
     if strong.api_key_env:
         settings.append(HermesSetting("model.key_env", strong.api_key_env))

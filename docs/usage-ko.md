@@ -675,6 +675,16 @@ python -m llmmanager feedback --no-probe --out feedback.txt
 
 ## 9. 문제 해결
 
+**Hermes가 `duplicate field reasoning_content`(HTTP 400)로 실패할 때**
+
+예: `litellm.BadRequestError: ... Failed to deserialize the JSON body into the target type: duplicate field reasoning_content`
+
+Hermes가 앞선 답의 추론 내용을 다음 요청에 다시 실어 보낼 때, 한 메시지에 `reasoning`과 `reasoning_content`를 함께 넣으면 일부 서버(LiteLLM 뒤의 추론 모델)가 같은 필드가 두 번 왔다고 거절합니다. 오류 위치가 수만 글자 뒤(`column 58391` 등)라면 대화 기록 안의 이전 답에서 난 것입니다.
+
+1. 서버가 어떤 형식을 받는지 확인합니다. `python -m llmmanager probe`의 `reasoning_replay` 항목이 받는 필드와 거절하는 조합을 알려 줍니다.
+2. 임시 조치: Hermes에서 모델을 다시 고르거나(`/model`) 새 세션을 시작합니다.
+3. 원인 확인용 자료: 모델을 다시 고르기 전과 후의 `hermes config get model` 출력, 그리고 `HERMES_DUMP_REQUESTS=1`로 실행했을 때 실패한 요청의 assistant 메시지 하나를 `feedback` 묶음과 함께 보내 주세요. 어느 설정이 차이를 만드는지 확인해 설치 설정에 반영합니다.
+
 **Git Bash/MSYS에서 `opencode run`이나 `omo run`이 작업 폴더로 이동하지 못할 때 (chdir 오류)**
 
 Git Bash가 넘긴 `PWD` 환경 변수(`/d/work/...` 같은 MSYS 경로, 또는 실행을 시작한 폴더)를 에이전트가 작업 폴더로 쓰려다 실패한 것입니다. `llmmanager`가 띄우는 에이전트에는 `PWD`를 실제 작업 폴더의 Windows 경로로 바꿔 넘기므로 이 문제가 생기지 않습니다. Git Bash에서 직접 실행할 때는 `PWD`를 Windows 경로로 바꿔 실행하거나 PowerShell에서 실행합니다.

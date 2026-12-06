@@ -2,6 +2,7 @@
 
 ## 미출시
 
+- **Hermes 첫 연결 실패 대응**: Hermes 설정에 `model.api_mode: chat_completions`를 추가했습니다(`hermes model`이 쓰는 값). `probe`에 `reasoning_replay` 점검을 추가해 서버가 이전 답의 추론 필드(`reasoning`, `reasoning_content`, 둘 다)를 받는지 확인합니다.
 - **Python 3.14 이상 필요**: `requires-python`을 3.14로 올렸습니다. 3.14 미만에서는 명령이 오류로 끝나고, free-threaded 빌드에서는 경고합니다.
 - **ruff·ty 기본 적용**: `pyproject.toml`에 ruff(줄 길이 120, pyupgrade·bugbear·import 정렬)와 ty 설정을 넣고 저장소 전체가 두 검사를 통과하게 했습니다. 예외를 바꿔 다시 던질 때 원래 예외를 연결합니다.
 - **`llmm-draft` 스킬 추가**: 작업 전에 요청 문서를 사용자와 함께 씁니다. 빈 곳은 한 번에 하나씩 묻고, 승인 후 `plan`으로 넘깁니다. OpenCode `/llmm-spec`도 빈 곳을 먼저 묻습니다.

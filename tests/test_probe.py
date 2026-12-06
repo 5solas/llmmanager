@@ -183,7 +183,9 @@ class ProbeTest(unittest.TestCase):
             self.assertEqual(list(results.keys()), ["strong", "fast"])
             self.assertFalse(probe.has_failures(results))
             for alias, checks in results.items():
-                self.assertEqual([c.name for c in checks], ["models", "chat", "tools", "thinking", "image"])
+                self.assertEqual(
+                    [c.name for c in checks], ["models", "chat", "tools", "thinking", "image", "reasoning_replay"]
+                )
                 for check in checks:
                     self.assertEqual(check.status, "ok", (alias, check))
 
@@ -213,7 +215,9 @@ class ProbeTest(unittest.TestCase):
         ) as server:
             site = _site_for_server(server.base_url)
             checks = probe.probe_model(site.model("strong"), timeout=5)
-            self.assertEqual([c.name for c in checks], ["models", "chat", "tools", "thinking", "image"])
+            self.assertEqual(
+                [c.name for c in checks], ["models", "chat", "tools", "thinking", "image", "reasoning_replay"]
+            )
             by_name = _checks_by_name(checks)
             self.assertEqual(by_name["models"].status, "fail")
             self.assertIn("actual-model-a", by_name["models"].detail + by_name["models"].suggestion)
@@ -297,6 +301,42 @@ class ProbeTest(unittest.TestCase):
             by_name = _checks_by_name(probe.probe_model(site.model("strong"), timeout=5))
             self.assertEqual(by_name["thinking"].status, "skip")
 
+    def test_reasoning_replay_all_accepted_ok(self):
+        with FakeOpenAIServer() as server:
+            site = _site_for_server(server.base_url)
+            by_name = _checks_by_name(probe.probe_model(site.model("strong"), timeout=5))
+            self.assertEqual(by_name["reasoning_replay"].status, "ok")
+            replays = [
+                req["messages"][1]
+                for req in server.requests
+                if len(req.get("messages", [])) == 3 and req["messages"][1].get("role") == "assistant"
+            ]
+            self.assertEqual(len(replays), 3)
+
+    def test_reasoning_replay_both_rejected_singles_accepted_warns(self):
+        with FakeOpenAIServer(reject_dual_reasoning=True) as server:
+            site = _site_for_server(server.base_url)
+            by_name = _checks_by_name(probe.probe_model(site.model("strong"), timeout=5))
+            check = by_name["reasoning_replay"]
+            self.assertEqual(check.status, "warn")
+            self.assertIn("duplicate field reasoning_content", check.detail)
+            self.assertIn("agents must replay only reasoning_content", check.suggestion)
+            self.assertIn("docs/usage-ko.md", check.suggestion)
+
+    def test_reasoning_replay_singles_rejected_warns_no_replay(self):
+        with FakeOpenAIServer(reject_any_reasoning=True) as server:
+            site = _site_for_server(server.base_url)
+            by_name = _checks_by_name(probe.probe_model(site.model("strong"), timeout=5))
+            check = by_name["reasoning_replay"]
+            self.assertEqual(check.status, "warn")
+            self.assertIn("must not replay reasoning at all", check.suggestion)
+
+    def test_reasoning_replay_skipped_when_thinking_none(self):
+        with FakeOpenAIServer() as server:
+            site = _site_for_server(server.base_url, strong_overrides={"thinking": "none"})
+            by_name = _checks_by_name(probe.probe_model(site.model("strong"), timeout=5))
+            self.assertEqual(by_name["reasoning_replay"].status, "skip")
+
     def test_image_rejected_fails(self):
         with FakeOpenAIServer(image_ok=False) as server:
             site = _site_for_server(server.base_url, strong_overrides={"image_input": True})
@@ -317,7 +357,7 @@ class ProbeTest(unittest.TestCase):
 
         site = _site_for_server(dead_url)
         checks = probe.probe_model(site.model("strong"), timeout=2)
-        self.assertEqual([c.name for c in checks], ["models", "chat", "tools", "thinking", "image"])
+        self.assertEqual([c.name for c in checks], ["models", "chat", "tools", "thinking", "image", "reasoning_replay"])
         for check in checks:
             self.assertEqual(check.status, "fail", check)
         self.assertTrue(probe.has_failures({"strong": checks}))
@@ -380,7 +420,7 @@ class ProbeCommandTest(unittest.TestCase):
                 parsed = json.loads(out)
                 self.assertIn("strong", parsed)
                 self.assertIn("fast", parsed)
-                self.assertEqual(len(parsed["strong"]), 5)
+                self.assertEqual(len(parsed["strong"]), 6)
                 self.assertTrue(all(item["status"] == "ok" for item in parsed["strong"]))
 
     def test_probe_command_json_failure_exit_code_1(self):
@@ -426,7 +466,7 @@ class ProbeCommandTest(unittest.TestCase):
                 code, out, err = self._run_cli(["probe", "--site", str(site_path), "--timeout", "5", "--json"])
                 self.assertEqual(code, EXIT_FAILED, err)
                 parsed = json.loads(out)
-                self.assertEqual(len(parsed["strong"]), 5)
+                self.assertEqual(len(parsed["strong"]), 6)
                 self.assertTrue(all(item["status"] == "fail" for item in parsed["strong"]), parsed["strong"])
                 self.assertTrue(all("base_url" in item["suggestion"] for item in parsed["strong"]), parsed["strong"])
                 self.assertTrue(all(item["status"] == "ok" for item in parsed["fast"]), parsed["fast"])
@@ -450,11 +490,11 @@ class ProbeCommandTest(unittest.TestCase):
             site = _site_for_server(server.base_url)
             events = []
             probe.probe_site(site, timeout=5, progress=events.append)
-            self.assertEqual(len(events), 12)  # 2 model headers + 10 checks
+            self.assertEqual(len(events), 14)  # 2 model headers + 12 checks
             self.assertTrue(events[0].startswith("probing strong"))
             self.assertIn("strong/models: ok", events[1])
-            self.assertTrue(events[6].startswith("probing fast"))
-            self.assertIn("fast/image: ok", events[-1])
+            self.assertTrue(events[7].startswith("probing fast"))
+            self.assertIn("fast/reasoning_replay: ok", events[-1])
 
 
 if __name__ == "__main__":

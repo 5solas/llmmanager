@@ -64,7 +64,11 @@ class FakeOpenAIServer:
         chat_content: str | None = "OK",
         non_json_body: str | None = None,
         delay_s: float = 0.0,
+        reject_dual_reasoning: bool = False,
+        reject_any_reasoning: bool = False,
     ) -> None:
+        self.reject_dual_reasoning = reject_dual_reasoning
+        self.reject_any_reasoning = reject_any_reasoning
         self.models: list[dict[str, Any]] = (
             [dict(entry) for entry in DEFAULT_MODELS] if models is None else [dict(entry) for entry in models]
         )
@@ -85,6 +89,21 @@ class FakeOpenAIServer:
         self._thread: threading.Thread | None = None
         self.port: int = 0
         self.base_url: str = ""
+
+    def _replay_error(self, messages: Any) -> str:
+        """Return an error message when an assistant message carries rejected reasoning fields."""
+        if not isinstance(messages, list):
+            return ""
+        for message in messages:
+            if not isinstance(message, dict) or message.get("role") != "assistant":
+                continue
+            has_both = "reasoning" in message and "reasoning_content" in message
+            has_any = "reasoning" in message or "reasoning_content" in message
+            if self.reject_dual_reasoning and has_both:
+                return "Failed to deserialize the JSON body: duplicate field reasoning_content"
+            if self.reject_any_reasoning and has_any:
+                return "unknown field in assistant message"
+        return ""
 
     def start(self) -> FakeOpenAIServer:
         """Start listening on an ephemeral port on 127.0.0.1."""
@@ -161,6 +180,11 @@ class FakeOpenAIServer:
                     return
                 with owner._lock:
                     owner.requests.append(body)
+
+                replay_error = owner._replay_error(body.get("messages"))
+                if replay_error:
+                    self._send_json(400, {"error": {"message": replay_error}})
+                    return
 
                 if _has_image_part(body.get("messages")):
                     if not owner.image_ok:
