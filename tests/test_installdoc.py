@@ -82,6 +82,17 @@ class ProxySectionTest(unittest.TestCase):
         self.assertIn("opencode-translate", text)
         self.assertIn("systemd", text)
 
+    def test_en_prefix_keeps_input_translation(self) -> None:
+        text = _section(_doc(_enabled()), "번역 프록시")
+        self.assertIn("입력 번역은 그대로 하고, 그 턴의 한국어 답변 강제만 끕니다", text)
+        self.assertNotIn("번역하지 않고", text)
+
+    def test_on_site_notes(self) -> None:
+        text = _section(_doc(_enabled()), "번역 프록시")
+        self.assertIn("NO_PROXY=127.0.0.1,localhost", text)
+        self.assertIn("translation.answer.timeout_s", text)
+        self.assertIn("한 텍스트 조각", text)
+
     def test_hermes_cron_modes(self) -> None:
         direct = _section(_doc(_enabled(hermes_cron="direct")), "번역 프록시")
         self.assertIn("덮어쓰", direct)
