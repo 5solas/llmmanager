@@ -117,7 +117,7 @@ def _serve(site: Site) -> int:
         flush=True,
     )
     try:
-        uvicorn.run(app, host=host, port=port, log_level="warning")
+        uvicorn.run(app, host=host, port=port, log_level="warning", server_header=False, date_header=False)
     except KeyboardInterrupt:
         pass
     finally:

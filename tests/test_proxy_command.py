@@ -128,7 +128,10 @@ class ServeTest(ProxyCase):
             code, out, _ = self.run_cli(["proxy", "--site", str(site_path)])
         self.assertEqual(code, EXIT_OK)
         run.assert_called_once()
-        self.assertEqual(run.call_args.kwargs, {"host": "127.0.0.1", "port": port, "log_level": "warning"})
+        self.assertEqual(
+            run.call_args.kwargs,
+            {"host": "127.0.0.1", "port": port, "log_level": "warning", "server_header": False, "date_header": False},
+        )
         create_app.assert_called_once()
         for expected in (
             "127.0.0.1:%d" % port,
