@@ -2,6 +2,12 @@
 
 ## 미출시
 
+- **업그레이드 후 재생성 필요**: 호출 문자열이 uv 기준으로 바뀌어 사이트 지문이 달라졌습니다. 새 버전을 받은 뒤 `uv sync --frozen`, `render`, `install`을 다시 실행하세요. 하지 않으면 `run`의 `preflight`가 낡은 설치 파일이라며 멈춥니다. 번역 프록시를 쓴다면 `install` 뒤에 프록시를 다시 시작합니다.
+- **uv 가상환경 실행으로 통일**: 생성되는 모든 파일(OpenCode 명령, Hermes 스킬, OmO `SETUP.md`, 작업 규약, 공용 스킬)이 `uv run --project <도구 폴더> --frozen llmmanager` 호출을 씁니다. `pip install -e .`와 `PYTHONPATH` 안내를 없앴습니다. 사이트 파일에 `uv_path`와 `invocation`이 생겼습니다. `uv.lock`과 `.python-version`(3.14)을 커밋하고 `required-version = ">=0.9"`를 적었습니다. 이 도구는 이제 `httpx`, `starlette`, `uvicorn`을 제3자 의존성으로 가지며(번역 프록시용), "표준 라이브러리 전용"이 아닙니다.
+- **한국어 입력 번역 프록시(선택)**: 사이트 파일의 `translation` 절(기본 꺼짐)과 `proxy`, `proxy cache` 명령. 대화형 에이전트의 한국어 입력을 영어로 번역해 모델에 보내고 영어 답을 한국어로 바로잡습니다. 메시지 맨 앞의 `!en `으로 그 턴만 영어 답을 받을 수 있고, `probe`와 `feedback`이 프록시 상태를 보여 줍니다. 하네스 경로(`run`, `plan`, 전략 명령)는 프록시를 쓰지 않습니다.
+- **INSTALL.md 개편**: "사용 전 준비"를 uv 기준으로(최소 uv 버전, `uv sync --frozen`, `--no-editable` 금지, 오프라인 절차), "업그레이드" 절, 프록시를 켠 사이트의 "번역 프록시" 절, "되돌리기"의 `LLMM_ALLOW_NO_VENV=1` 안내를 추가했습니다.
+- **가상환경 밖 복구**: `LLMM_ALLOW_NO_VENV=1`을 설정하면 `restore`와 `--version`만 uv 가상환경 밖에서도 실행됩니다.
+- **오프라인 묶음 스크립트**: `scripts/make-offline-bundle.py`가 Windows와 Linux용 휠과 `setuptools`를 한 폴더에 받습니다(`--dry-run`으로 명령만 확인).
 - **Python 3.14 이상 필요**: `requires-python`을 3.14로 올렸습니다. 3.14 미만에서는 명령이 오류로 끝나고, free-threaded 빌드에서는 경고합니다.
 - **ruff·ty 기본 적용**: `pyproject.toml`에 ruff(줄 길이 120, pyupgrade·bugbear·import 정렬)와 ty 설정을 넣고 저장소 전체가 두 검사를 통과하게 했습니다. 예외를 바꿔 다시 던질 때 원래 예외를 연결합니다.
 - **`llmm-draft` 스킬 추가**: 작업 전에 요청 문서를 사용자와 함께 씁니다. 빈 곳은 한 번에 하나씩 묻고, 승인 후 `plan`으로 넘깁니다. OpenCode `/llmm-spec`도 빈 곳을 먼저 묻습니다.
