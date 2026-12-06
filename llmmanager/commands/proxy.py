@@ -101,22 +101,22 @@ def _serve(site: Site) -> int:
     logs = log_folder(site)
     cache_file.parent.mkdir(parents=True, exist_ok=True)
     cache = TranslationCache(cache_file)
-    log = ProxyLog(logs, bool(site.translation["log_text"]), sys.stderr)
-    app = create_app(site, cache=cache, log=log, user=check.current_user() or None)
-    translator = site.model(str(site.translation["translator"]))
-    print(
-        "번역 프록시 시작: 듣는 주소 %s, upstream %s, 번역기 %s, 캐시 %s, 로그 폴더 %s, 사이트 지문 %s"
-        % (
-            site.proxy_base_url(),
-            site.model("strong").base_url,
-            translator.model_id,
-            cache_file,
-            logs,
-            site.fingerprint,
-        ),
-        flush=True,
-    )
     try:
+        log = ProxyLog(logs, bool(site.translation["log_text"]), sys.stderr)
+        app = create_app(site, cache=cache, log=log, user=check.current_user() or None)
+        translator = site.model(str(site.translation["translator"]))
+        print(
+            "번역 프록시 시작: 듣는 주소 %s, upstream %s, 번역기 %s, 캐시 %s, 로그 폴더 %s, 사이트 지문 %s"
+            % (
+                site.proxy_base_url(),
+                site.model("strong").base_url,
+                translator.model_id,
+                cache_file,
+                logs,
+                site.fingerprint,
+            ),
+            flush=True,
+        )
         uvicorn.run(app, host=host, port=port, log_level="warning", server_header=False, date_header=False)
     except KeyboardInterrupt:
         pass
@@ -173,6 +173,18 @@ def _run(args: argparse.Namespace) -> int:
 def _run_cache(args: argparse.Namespace) -> int:
     from llmmanager.translate.cache import TranslationCache
 
+    given = [
+        name
+        for name, value in (
+            ("--host", args.host),
+            ("--port", args.port),
+            ("--check", args.check),
+            ("--health", args.health),
+        )
+        if value not in (None, False)
+    ]
+    if given:
+        raise LlmManagerError("%s does not apply to 'proxy cache'; give the options after 'cache'" % ", ".join(given))
     site = site_from_args(args)
     path = cache_path(site)
     if not path.exists():
@@ -195,6 +207,13 @@ def _run_cache(args: argparse.Namespace) -> int:
                 print("찾지 못했습니다: %s" % args.show)
             return EXIT_OK if found else EXIT_FAILED
         if args.forget is not None:
+            found = cache.find(args.forget)
+            # A key prefix that fits several rows must not delete them unseen; an exact source text may.
+            if len(found) > 1 and not any(source == args.forget for _, source, _ in found):
+                print("키 앞자리 %s 에 맞는 행이 %d개입니다. 더 긴 앞자리를 주세요:" % (args.forget, len(found)))
+                for key, source, _ in found:
+                    print("  %s  %s" % (key, source[:60].replace("\n", " ")))
+                return EXIT_FAILED
             count = cache.forget(args.forget)
             print("삭제한 행: %d" % count)
             return EXIT_OK if count else EXIT_FAILED

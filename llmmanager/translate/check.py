@@ -14,6 +14,7 @@ from typing import Any
 
 from llmmanager import httpapi
 from llmmanager.site import Site
+from llmmanager.translate.common import build_request_body
 from llmmanager.translate.hangul import hangul_share
 
 HEALTH_PATH = "/llmm/health"  # the value app.HEALTH_PATH has (Shared Contracts)
@@ -27,7 +28,6 @@ SKIP = "skip"
 _PROBE_SENTENCE = "이 파일만 수정하고 다른 파일은 건드리지 마세요."
 _CHAT_SENTENCE = "안녕하세요. 한 문장으로 간단히 인사해 주세요."
 _CHAT_MIN_TIMEOUT_S = 30.0
-_TRANSLATOR_SYSTEM = "Translate the user's Korean text into English. Output only the translation, with no commentary."
 
 
 @dataclass(frozen=True)
@@ -57,8 +57,8 @@ def proxy_root_url(site: Site) -> str:
 
 
 def _is_off(error: httpapi.HttpError) -> bool:
-    # No answer at all: refused, or (Windows retries a closed loopback port for seconds) timed out.
-    return error.status is None
+    # Only a refused connection means nothing listens; a read timeout means something holds the port.
+    return error.status is None and error.message.startswith("connection failed")
 
 
 def fetch_health(site: Site, timeout: float) -> tuple[str, Any]:
@@ -68,6 +68,8 @@ def fetch_health(site: Site, timeout: float) -> tuple[str, Any]:
     except httpapi.HttpError as exc:
         if _is_off(exc):
             return "off", None
+        if exc.status is None:
+            return "silent", str(exc)
         return "error", str(exc)
     if not isinstance(data, dict) or "fingerprint" not in data:
         return "error", "응답이 번역 프록시의 /llmm/health 형식이 아닙니다"
@@ -81,19 +83,17 @@ def describe_foreign(health: dict[str, Any]) -> str:
 def translator_findings(site: Site, timeout: float = 30.0) -> list[Finding]:
     """Make the translator model translate a short Korean sentence once."""
     spec = site.model(str(site.translation["translator"]))
-    messages = [{"role": "system", "content": _TRANSLATOR_SYSTEM}, {"role": "user", "content": _PROBE_SENTENCE}]
+    # The very request the proxy's Translator sends (same prompt, sampling, temperature and output limit).
+    body = build_request_body(spec, dict(site.translation["input"]), _PROBE_SENTENCE, "ko-en")
     started = time.monotonic()
     try:
-        response = httpapi.chat(
-            spec,
-            messages,
-            extra={"chat_template_kwargs": {"enable_thinking": False}, "temperature": 0.2},
-            max_tokens=min(spec.output, 256),
-            timeout=timeout,
+        response = httpapi.post_json(
+            spec.base_url.rstrip("/") + "/chat/completions", body, api_key=spec.api_key(), timeout=timeout
         )
     except httpapi.HttpError as exc:
         return [Finding("translator", FAIL, "번역기 %s 호출 실패: %s" % (spec.model_id, exc))]
     ms = int((time.monotonic() - started) * 1000)
+    response = response if isinstance(response, dict) else {}
     choice = (response.get("choices") or [{}])[0]
     choice = choice if isinstance(choice, dict) else {}
     message = choice.get("message")
@@ -128,6 +128,10 @@ def proxy_findings(site: Site, timeout: float = 5.0) -> tuple[bool | None, list[
     address = site.proxy_base_url()
     if state == "off":
         return None, [Finding("proxy", SKIP, "프록시 꺼짐 (%s)" % address)]
+    if state == "silent":
+        return False, [
+            Finding("proxy", WARN, "%s 에서 응답 없음: 포트는 열려 있으나 답하지 않습니다 (%s)" % (address, health))
+        ]
     if state == "error":
         return False, [Finding("proxy", WARN, "%s 에 응답하는 것이 이 프록시가 아닙니다: %s" % (address, health))]
     findings: list[Finding] = []
@@ -220,6 +224,8 @@ def health(site: Site, timeout: float = 5.0) -> tuple[bool, str]:
     address = site.proxy_base_url()
     if state == "off":
         return False, "프록시가 떠 있지 않습니다 (%s)" % address
+    if state == "silent":
+        return False, "%s 에서 응답 없음: 포트는 열려 있으나 답하지 않습니다 (%s)" % (address, data)
     if state == "error":
         return False, "%s 의 응답이 프록시가 아닙니다: %s" % (address, data)
     if data.get("fingerprint") != site.fingerprint:

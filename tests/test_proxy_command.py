@@ -8,6 +8,7 @@ import json
 import socket
 import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -143,6 +144,22 @@ class ServeTest(ProxyCase):
         ):
             self.assertIn(expected, out)
 
+    def test_cache_is_closed_when_create_app_raises(self):
+        create_app = self.fake_app_module()
+        create_app.side_effect = RuntimeError("boom")
+        site = self.write_site(port=free_port())
+        closed = []
+        real_close = TranslationCache.close
+
+        def spy(cache):
+            closed.append(True)
+            real_close(cache)
+
+        with mock.patch.object(TranslationCache, "close", spy), mock.patch("uvicorn.run"):
+            with self.assertRaises(RuntimeError):
+                self.run_cli(["proxy", "--site", str(site)])
+        self.assertEqual(closed, [True])
+
     def test_ctrl_c_exits_0(self):
         self.fake_app_module()
         site = self.write_site(port=free_port())
@@ -197,12 +214,46 @@ class CheckTest(ProxyCase):
         self.assertEqual(code, EXIT_FAILED, err)
         self.assertIn("[fail] translator", out)
 
+    def test_check_sends_the_request_the_translator_sends(self):
+        import asyncio
+
+        import httpx
+
+        from llmmanager.translate.translator import Translator
+
+        with FakeOpenAIServer(responder=translator_response) as server:
+            site_path = self.write_site(strong_url=server.base_url, fast_url=server.base_url)
+            site = load_site(site_path)
+            self.assertEqual(check.check_translator(site, timeout=5.0)[0][:4], "[ok]")
+
+            async def translate():
+                async with httpx.AsyncClient() as client:
+                    translator = Translator(site.model("fast"), site.translation, client, None)
+                    await translator.translate(check._PROBE_SENTENCE, "ko-en", time.monotonic() + 10)
+
+            asyncio.run(translate())
+        self.assertEqual(len(server.requests), 2)
+        self.assertEqual(server.requests[0], server.requests[1])
+
     def test_check_translator_function_returns_lines(self):
         with FakeOpenAIServer(responder=translator_response) as server:
             site = load_site(self.write_site(strong_url=server.base_url, fast_url=server.base_url))
             lines = check.check_translator(site, timeout=5.0)
         self.assertEqual(len(lines), 1)
         self.assertTrue(lines[0].startswith("[ok] translator"))
+
+    def test_a_silent_open_port_is_a_warning_not_off(self):
+        with socket.socket() as holder:
+            holder.bind(("127.0.0.1", 0))
+            holder.listen()
+            site = load_site(self.write_site(port=holder.getsockname()[1]))
+            same, lines = check.check_running_proxy(site, timeout=1.0)
+            ok, message = check.health(site, timeout=1.0)
+        self.assertFalse(same)
+        self.assertIn("응답 없음", lines[0])
+        self.assertTrue(lines[0].startswith("[warn]"))
+        self.assertFalse(ok)
+        self.assertIn("응답 없음", message)
 
     def test_check_running_proxy_compares_fingerprint(self):
         port = free_port()
@@ -247,6 +298,36 @@ class CacheCommandTest(ProxyCase):
         self.assertIn("삭제한 행: 1", out)
         code, out, _ = self.run_cli(base + ["--stats"])
         self.assertIn("행 수: 0", out)
+
+    def test_forget_refuses_an_ambiguous_key_prefix(self):
+        import asyncio
+
+        site_path = self.write_site()
+        path = load_site(site_path).path("state_dir").resolve() / "translation-cache.sqlite3"
+        path.parent.mkdir(parents=True)
+
+        async def fill():
+            with TranslationCache(path) as cache:
+                await cache.put("abcd1111", "ko-en", "하나", "One")
+                await cache.put("abcd2222", "ko-en", "둘", "Two")
+
+        asyncio.run(fill())
+        base = ["proxy", "cache", "--site", str(site_path)]
+        code, out, _ = self.run_cli(base + ["--forget", "abcd"])
+        self.assertEqual(code, EXIT_FAILED)
+        self.assertIn("abcd1111", out)
+        self.assertIn("abcd2222", out)
+        code, out, _ = self.run_cli(base + ["--stats"])
+        self.assertIn("행 수: 2", out)
+        code, out, _ = self.run_cli(base + ["--forget", "abcd1111"])
+        self.assertEqual(code, EXIT_OK)
+        self.assertIn("삭제한 행: 1", out)
+
+    def test_cache_rejects_proxy_level_options(self):
+        site_path = self.write_site()
+        code, _, err = self.run_cli(["proxy", "--site", str(site_path), "--port", "1", "cache", "--stats"])
+        self.assertEqual(code, EXIT_USAGE)
+        self.assertIn("--port", err)
 
     def test_cache_without_a_file_does_not_create_one(self):
         site_path = self.write_site()
