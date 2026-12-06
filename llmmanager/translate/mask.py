@@ -6,7 +6,7 @@ import bisect
 import re
 from dataclasses import dataclass
 
-from llmmanager.translate.common import HANGUL_RANGES, Direction
+from llmmanager.translate.common import Direction
 
 PLACEHOLDER = "⟦{}⟧"
 
@@ -82,11 +82,6 @@ _ASCII_LETTER_RE = re.compile(r"[A-Za-z]")
 class Masked:
     text: str
     spans: tuple[str, ...]
-
-
-def _is_hangul_char(character: str) -> bool:
-    codepoint = ord(character)
-    return any(low <= codepoint <= high for low, high in HANGUL_RANGES)
 
 
 def _overlaps(occupied: list[tuple[int, int]], start: int, end: int) -> bool:
@@ -242,7 +237,7 @@ def _claim_urls(text: str, occupied: list[tuple[int, int]]) -> None:
             start, end = match.span()
             scheme_sep = text.find("://", start, end)
             min_end = scheme_sep + 3 if scheme_sep != -1 else start
-            while end > min_end and (text[end - 1] in ".,;:!?" or _is_hangul_char(text[end - 1])):
+            while end > min_end and text[end - 1] in ".,;:!?":
                 end -= 1
             if end > min_end:
                 _claim(occupied, start, end)

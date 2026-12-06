@@ -274,15 +274,17 @@ class MaskTest(unittest.TestCase):
         masked_ko = self._assert_roundtrip(ko_text, direction="ko-en")
         self.assertIn(ko_fence, masked_ko.spans)
 
-    def test_url_trims_trailing_korean_particle_while_hangul_path_stays_whole(self) -> None:
-        url_text = "https://github.com/a/b를 봐"
-        masked_url = self._assert_roundtrip(url_text)
-        self.assertIn("https://github.com/a/b", masked_url.spans)
-        self.assertTrue(masked_url.text.endswith("를 봐"))
-
-        path_text = "~/설정에서 확인해 줘"
-        masked_path = self._assert_roundtrip(path_text)
-        self.assertIn("~/설정에서", masked_path.spans)
+    def test_korean_urls_and_hangul_path_masked_whole(self) -> None:
+        cases = (
+            ("https://google.com/search?q=한글검색 결과", "https://google.com/search?q=한글검색"),
+            ("https://ko.wikipedia.org/wiki/한글 문서", "https://ko.wikipedia.org/wiki/한글"),
+            ("https://github.com/a/b를 봐", "https://github.com/a/b를"),
+            ("~/설정에서 확인해 줘", "~/설정에서"),
+        )
+        for text, expected_span in cases:
+            with self.subTest(text=text):
+                masked = self._assert_roundtrip(text)
+                self.assertIn(expected_span, masked.spans)
 
     def test_en_ko_prose_at_line_not_masked_as_stack_frame(self) -> None:
         prose_line = "at main.py:42 is where it fails"
