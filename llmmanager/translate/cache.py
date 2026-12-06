@@ -53,7 +53,8 @@ class TranslationCache:
 
     def __init__(self, path: Path | None) -> None:
         self._lock = threading.Lock()
-        self._inflight: dict[str, asyncio.Future[TranslateResult]] = {}
+        self._inflight: dict[str, asyncio.Task[TranslateResult]] = {}
+        self._inflight_waiters: dict[asyncio.Task[TranslateResult], int] = {}
         self._path: Path | None = None
         self.memory_fallback: bool = False
         self._journal_mode: str = "memory"
@@ -149,31 +150,39 @@ class TranslationCache:
     async def put(self, key: str, direction: Direction, source: str, target: str) -> None:
         await asyncio.to_thread(self._put_sync, key, direction, source, target)
 
+    @staticmethod
+    def _consume_task_result(done_task: asyncio.Task[TranslateResult]) -> None:
+        # Retrieve any exception when no caller remains awaiting to avoid warnings on GC.
+        if not done_task.cancelled():
+            done_task.exception()
+
     async def once(self, key: str, make: Callable[[], Awaitable[TranslateResult]]) -> TranslateResult:
         """Deduplicate concurrent translations of the same key within this process."""
         task = self._inflight.get(key)
-        if task is None:
+        if task is None or task.done():
 
             async def _runner() -> TranslateResult:
-                try:
-                    return await make()
-                finally:
-                    if self._inflight.get(key) is task:
-                        del self._inflight[key]
+                return await make()
 
             task = asyncio.create_task(_runner())
             self._inflight[key] = task
+            self._inflight_waiters[task] = 0
+            task.add_done_callback(self._consume_task_result)
 
-            def _cleanup(done_task: asyncio.Future[TranslateResult]) -> None:
-                if self._inflight.get(key) is done_task:
+        self._inflight_waiters[task] += 1
+        try:
+            return await asyncio.shield(task)
+        finally:
+            remaining = self._inflight_waiters.get(task, 0) - 1
+            if remaining <= 0:
+                self._inflight_waiters.pop(task, None)
+                if not task.done():
+                    task.cancel()
+            else:
+                self._inflight_waiters[task] = remaining
+            if remaining <= 0 or task.done():
+                if self._inflight.get(key) is task:
                     del self._inflight[key]
-                # Retrieve exception when no caller remains awaiting to avoid warnings on GC.
-                if not done_task.cancelled():
-                    done_task.exception()
-
-            task.add_done_callback(_cleanup)
-
-        return await asyncio.shield(task)
 
     def stats(self) -> CacheStats:
         with self._lock:

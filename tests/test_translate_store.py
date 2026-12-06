@@ -146,6 +146,44 @@ class CacheTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await cache.once(key, recovery_make), recovered)
         self.assertEqual(recovery_make.await_count, 1)
 
+    async def test_single_flight_all_callers_cancelled_cancels_make(self) -> None:
+        cache = TranslationCache(None)
+        self.addCleanup(cache.close)
+        started = asyncio.Event()
+        release = asyncio.Event()
+        make_cancelled = asyncio.Event()
+        make_completed = False
+
+        async def slow_make() -> TranslateResult:
+            nonlocal make_completed
+            started.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                make_cancelled.set()
+                raise
+            make_completed = True
+            return TranslateResult(ok=True, text="should not complete", ms=10)
+
+        key = cache_key("ko-en", "gemma-4-26b", "모두 취소")
+        callers = [asyncio.create_task(cache.once(key, slow_make)) for _ in range(3)]
+        await started.wait()
+        await asyncio.sleep(0)
+
+        for caller in callers:
+            caller.cancel()
+        results = await asyncio.gather(*callers, return_exceptions=True)
+        self.assertTrue(all(isinstance(item, asyncio.CancelledError) for item in results), results)
+
+        await asyncio.wait_for(make_cancelled.wait(), timeout=1.0)
+        self.assertFalse(make_completed)
+        self.assertNotIn(key, cache._inflight)
+
+        fresh_result = TranslateResult(ok=True, text="fresh after cancel", ms=4)
+        fresh_make = AsyncMock(return_value=fresh_result)
+        self.assertEqual(await cache.once(key, fresh_make), fresh_result)
+        self.assertEqual(fresh_make.await_count, 1)
+
     async def test_two_connections_wal(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = Path(tmpdir) / "shared.sqlite3"
